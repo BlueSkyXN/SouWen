@@ -8,7 +8,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0a4-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.0a5-orange)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0a5)
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
@@ -25,7 +25,7 @@ SouWen does exactly two things:
 - **`search(query, domain, limit)`** — concurrently queries several free sources in one
   domain, merges and dedupes by normalized URL, and falls through to the next batch of
   sources on failure. Domains: `web`, `news`, `paper`, `patent`, `book`, `code`,
-  `community`, `wiki`, `images`, `videos`.
+  `community`, `wiki`, `videos`.
 - **`fetch(url, max_chars, start)`** — retrieves a page's main content (Markdown); long
   pages continue via `start`. A site handler (arxiv paper pages) runs first, then generic
   fetch, with wayback as the unreachable-page fallback.
@@ -50,7 +50,7 @@ stdio (Claude Code, Codex, and other hosts):
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/BlueSkyXN/SouWen@agent-first", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a5/souwen-3.0.0a5-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -63,7 +63,7 @@ resource.
 ## HTTP API
 
 ```bash
-pip install "souwen[server,mcp]"   # or docker (below)
+# Install the HTTP service option below, then start the server
 souwen serve --port 8000
 ```
 
@@ -91,13 +91,14 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Install & deploy
 
-Find prerelease packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases).
+Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases).
 
 ```bash
-pip install "souwen[tls,web]"          # library
-pip install "souwen[mcp]"              # MCP server
-pip install "souwen[server,tls,web,robots,scraper]"  # HTTP service (incl. /mcp)
-pip install "souwen[browser]" && playwright install chromium  # browser egress
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a5/souwen-3.0.0a5-py3-none-any.whl"
+python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
+python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
+python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP service with /mcp
+python -m pip install "souwen[browser] @ ${wheel_url}" && playwright install chromium  # optional browser egress
 
 docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=... souwen
 ```
@@ -113,11 +114,10 @@ activate once their key is configured.
 
 ## Sources & census
 
-36 surviving sources (32 search + 4 fetch) are probed weekly by `census.yml` in the
-authoritative environment (image build, WARP on, zero keys): sources / domains / fetch
-modes with PASS/WARN/FAIL verdicts; the reports feed
-[docs/sources.md](docs/sources.md). Sources that fail their retests are deleted — this
-repository does not keep sources it has not verified.
+Pushes to `main` and `agent-first` and a weekly Sunday schedule run the zero-key census
+in the root image. The reports list per-source results, successful queries by domain,
+and successful page fetches with WARP on and off. The source table names the commit and
+run it covers. [Latest runs](https://github.com/BlueSkyXN/SouWen/actions/workflows/census.yml) · [Source table](docs/sources.md)
 
 ## Architecture
 

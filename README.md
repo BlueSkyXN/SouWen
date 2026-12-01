@@ -7,7 +7,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0a4-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.0a5-orange)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0a5)
 
 **作者**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **项目地址**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **协议**: [GPLv3](LICENSE)
 
@@ -36,7 +36,7 @@ SouWen 只做两件事：
 
 - **`search(query, domain, limit)`** —— 在一个领域里并发调用多个免费源，按规范化 URL
   去重合并，失败自动换下一批源。领域：`web`、`news`、`paper`、`patent`、`book`、
-  `code`、`community`、`wiki`、`images`、`videos`。
+  `code`、`community`、`wiki`、`videos`。
 - **`fetch(url, max_chars, start)`** —— 抓一个 URL 的正文（Markdown），长页用 `start`
   续读；站点处理器（arxiv 论文页）优先，之后是通用抓取，页面不可达时走 wayback 兜底。
 
@@ -59,7 +59,7 @@ stdio 方式（Claude Code、Codex 等宿主）：
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/BlueSkyXN/SouWen@agent-first", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a5/souwen-3.0.0a5-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -76,7 +76,7 @@ MCP 恰好暴露两个工具：
 ## HTTP API
 
 ```bash
-pip install "souwen[server,mcp]"   # 或 docker（见下）
+# 安装下文的 HTTP 服务选项后启动
 souwen serve --port 8000
 ```
 
@@ -103,17 +103,14 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## 安装与部署
 
-预发行包和校验文件下载见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases)。
+在虚拟环境中按用途安装。预发行包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases)。
 
 ```bash
-# 库（搜索 + 抓取）
-pip install "souwen[tls,web]"
-# MCP server
-pip install "souwen[mcp]"
-# HTTP 服务（含 /mcp）
-pip install "souwen[server,tls,web,robots,scraper]"
-# 无头浏览器级出口
-pip install "souwen[browser]" && playwright install chromium
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a5/souwen-3.0.0a5-py3-none-any.whl"
+python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python 库
+python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
+python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP 服务（含 /mcp）
+python -m pip install "souwen[browser] @ ${wheel_url}" && playwright install chromium  # 可选浏览器出口
 
 # Docker（内置 WARP 组件与 Chromium）
 docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=... souwen
@@ -128,10 +125,9 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 
 ## 源与体检
 
-36 个存活源（32 搜索 + 4 抓取）每周由 `census.yml` 在权威环境（构建镜像、WARP 开、
-零 Key）自动体检：sources / domains / fetch 三种模式，PASS/WARN/FAIL 判定，报告即
-[docs/sources.md](docs/sources.md) 的数据来源。体检判死的源按规则删除——本仓库不保留
-没验证过能用的源。
+`main`、`agent-first` 的推送和每周日的定时任务都会在根镜像中运行零 Key 体检。报告分别列出
+开启和关闭 WARP 时的单源结果、各领域成功查询数和抓取成功页数。仓库内的源状态表标明了
+对应的提交和运行编号。[最新体检](https://github.com/BlueSkyXN/SouWen/actions/workflows/census.yml) · [源状态表](docs/sources.md)
 
 ## 架构
 

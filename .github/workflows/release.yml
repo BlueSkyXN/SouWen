@@ -77,16 +77,31 @@ jobs:
           "$venv/bin/python" -m pip install "${PWD}/dist/${wheel}[mcp]"
           cd "$RUNNER_TEMP"
           "$venv/bin/python" - <<'PY'
+          import asyncio
           import os
+          import sys
           from importlib.metadata import version
+          from pathlib import Path
 
+          from mcp import ClientSession, StdioServerParameters
+          from mcp.client.stdio import stdio_client
           from souwen import __version__
 
           expected = os.environ["RELEASE_VERSION"]
           if __version__ != expected or version("souwen") != expected:
               raise SystemExit(f"安装包与运行时应使用版本 {expected}")
+
+          async def verify_tools():
+              params = StdioServerParameters(command=str(Path(sys.executable).with_name("souwen")), args=["mcp"])
+              async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                  await session.initialize()
+                  names = sorted(tool.name for tool in (await session.list_tools()).tools)
+                  if names != ["fetch", "search"]:
+                      raise SystemExit(f"安装包应提供 fetch 和 search，实际为 {names}")
+                  print(f"Installed souwen {expected}: {', '.join(names)}")
+
+          asyncio.run(asyncio.wait_for(verify_tools(), timeout=30))
           PY
-          "$venv/bin/souwen" mcp --help
       - uses: actions/upload-artifact@v4
         with:
           name: python-release-packages

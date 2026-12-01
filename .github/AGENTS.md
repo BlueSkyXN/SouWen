@@ -6,7 +6,7 @@ Type: Domain card. Read when changing workflows.
   `agent-first` pushes; plus `hfs-image`, the deploy-time check of the image the
   Space actually builds (see `cloud/AGENTS.md`). `hfs-image` runs on branch pushes,
   because its Dockerfile fetches the source by SHA from the public repo.
-- `census.yml` — authoritative census on `agent-first` pushes (build image, WARP on/off
+- `census.yml` — authoritative census on `main` and `agent-first` pushes and weekly on the default branch (build image, WARP on/off
   legs, sources/domains/fetch + `/mcp` probe + `doctor --live`; report artifacts).
 - `release.yml` — push `v<version>` on the reviewed commit, matching `pyproject.toml`.
   It runs CI, builds and smoke-tests the wheel, and publishes the wheel, sdist and

@@ -1,11 +1,11 @@
 # 权威环境体检：构建根镜像，分别在 WARP 关/开下跑 sources/domains/fetch 三种模式并上传报告。
-# 触发：agent-first 分支 push、手动、每周日 UTC。只用 contents: read，不用任何 secret。
+# 触发：main 和 agent-first 分支 push、手动、每周日 UTC。
 
 name: census
 
 on:
   push:
-    branches: [agent-first]
+    branches: [main, agent-first]
   workflow_dispatch:
     inputs:
       sha:
@@ -63,7 +63,7 @@ jobs:
           WARP_FLAG=0
           if [ "${{ matrix.warp }}" = "on" ]; then WARP_FLAG=1; fi
           docker run -d --name souwen \
-            -p 127.0.0.1:${HOST_PORT}:49265 \
+            -p "127.0.0.1:${HOST_PORT}:49265" \
             -e PORT=49265 \
             -e SOUWEN_USER_PASSWORD="$CENSUS_TOKEN" \
             -e WARP_ENABLED="$WARP_FLAG" \
@@ -98,7 +98,7 @@ jobs:
           # PRD 第 7 节：WARP 起不来时改以 WARP 关闭跑，并在报告注明
           docker rm -f souwen
           docker run -d --name souwen \
-            -p 127.0.0.1:${HOST_PORT}:49265 \
+            -p "127.0.0.1:${HOST_PORT}:49265" \
             -e PORT=49265 \
             -e SOUWEN_USER_PASSWORD="$CENSUS_TOKEN" \
             -e WARP_ENABLED=0 \
