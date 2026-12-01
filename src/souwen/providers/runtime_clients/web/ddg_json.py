@@ -13,6 +13,7 @@ import logging
 from typing import Any
 
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+from souwen.common_runtime.transport.errors import SourceUnavailableError
 from souwen.providers.runtime_clients.web.ddg_utils import extract_vqd, parse_next_offset
 
 logger = logging.getLogger("souwen.providers.runtime_clients.web.ddg_json")
@@ -101,7 +102,9 @@ class DDGJsonClient(BaseScraper):
 
         for page in range(pages):
             data = await self._fetch_json_page(params)
-            if data is None:
+            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                if not all_results:
+                    raise SourceUnavailableError("DuckDuckGo 未返回有效的搜索结果页，请稍后重试")
                 break
 
             results = data.get("results")

@@ -11,6 +11,7 @@ import logging
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
+from souwen.common_runtime.transport.errors import SourceUnavailableError
 from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import HttpOperation, client_scraper_spec, ScraperSearchProvider
 from souwen.providers.runtime_clients.models import WebSearchResult, WebSearchResponse
@@ -77,13 +78,7 @@ class DuckDuckGoNewsClient(DDGJsonClient):
         """
         vqd = await self._get_vqd(query)
         if not vqd:
-            logger.warning("无法获取 VQD token，返回空结果")
-            return WebSearchResponse(
-                query=query,
-                source="duckduckgo_news",
-                results=[],
-                total_results=0,
-            )
+            raise SourceUnavailableError("DuckDuckGo 未能初始化新闻查询，请稍后重试")
 
         params: dict[str, str] = {
             "l": region,

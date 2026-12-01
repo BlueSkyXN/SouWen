@@ -79,6 +79,35 @@ class _RecordingManager(_Manager):
         return await super().execute(adapter_id, request, request_context, execution)
 
 
+@pytest.mark.parametrize(
+    ("body", "quality"),
+    [("Loading…", "low"), ("A" * 201, "high"), ("unusable " * 100, "low")],
+)
+async def test_browser_keeps_better_static_content(body, quality):
+    class Browser(_BrowserExecutor):
+        async def fetch(self, request, request_context, execution):
+            result = await super().fetch(request, request_context, execution)
+            return result.model_copy(
+                update={
+                    "content": body,
+                    "content_metadata": result.content_metadata.model_copy(
+                        update={"quality": quality}
+                    ),
+                }
+            )
+
+    browser = Browser()
+    target = "https://example.org/article"
+    batch = await FetchModuleService(_Manager(), browser_executor=browser).fetch(
+        FetchRequest(targets=(target,)),
+        RequestContext(request_id="render"),
+        ExecutionContext.with_timeout(5),
+    )
+    assert browser.targets
+    assert batch.items[0].content == "long enough canonical content " * 8
+    assert [entry.attempt for entry in batch.items[0].provenance] == [None, 2]
+
+
 @pytest.mark.asyncio
 async def test_module_keeps_order_and_marks_low_or_failed_items_partial() -> None:
     context = RequestContext(request_id="fetch-module-v2")

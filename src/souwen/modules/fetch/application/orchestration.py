@@ -44,6 +44,11 @@ def _body_may_improve(result: FetchResult) -> bool:
     return len((result.content or "").strip()) < _MIN_USABLE_BODY_CHARS
 
 
+def _body_rank(result: FetchResult) -> tuple[bool, int]:
+    metadata = result.content_metadata
+    return metadata is not None and metadata.quality == "high", len((result.content or "").strip())
+
+
 @dataclass(frozen=True, slots=True)
 class _TargetOutcome:
     result: FetchResult
@@ -297,28 +302,14 @@ class FetchModuleService:
                 selection.provider_id,
                 browser_error,
             )
-        if builtin_result.status == "success":
-            if browser_result.status == "success":
-                return _TargetOutcome(
-                    browser_result.model_copy(
-                        update={
-                            "provenance": builtin_result.provenance + browser_result.provenance,
-                        }
-                    )
-                )
-            return _TargetOutcome(
-                builtin_result.model_copy(
-                    update={
-                        "provenance": builtin_result.provenance + browser_result.provenance,
-                    }
-                )
-            )
+        provenance = builtin_result.provenance + browser_result.provenance
+        if builtin_result.status == "success" and (
+            browser_result.status != "success"
+            or _body_rank(builtin_result) > _body_rank(browser_result)
+        ):
+            return _TargetOutcome(builtin_result.model_copy(update={"provenance": provenance}))
         return _TargetOutcome(
-            browser_result.model_copy(
-                update={
-                    "provenance": builtin_result.provenance + browser_result.provenance,
-                }
-            ),
+            browser_result.model_copy(update={"provenance": provenance}),
             browser_error,
         )
 
