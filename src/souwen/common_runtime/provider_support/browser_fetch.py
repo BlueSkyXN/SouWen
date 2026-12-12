@@ -68,9 +68,10 @@ def chromium_available() -> bool:
         import playwright  # noqa: F401
     except Exception:
         return False
-    browsers_root = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
-        Path.home() / ".cache" / "ms-playwright"
-    )
+    import sys
+
+    cache = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+    browsers_root = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(cache / "ms-playwright")
     base = Path(browsers_root)
     if not base.is_dir():
         return False
@@ -154,8 +155,40 @@ async def _validated_page(
             if final_target is None:
                 raise BrowserAcquisitionError("policy_blocked")
             yield page, response
+            if policy_blocked:
+                raise BrowserAcquisitionError("policy_blocked")
+            if str(page.url) != final_url:
+                current, _reason = await resolve_fetch_target_async(str(page.url))
+                if current is None:
+                    raise BrowserAcquisitionError("policy_blocked")
     finally:
         await pinned.close()
+
+
+async def _rendered_text(page, timeout_seconds: float) -> str:
+    """异步内容出现后再读取，短页最多额外等待两秒。"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + min(2.0, timeout_seconds / 3)
+    body = page.locator("body")
+    text = (await body.inner_text()).strip()
+    stable = 0
+    while loop.time() < deadline and (len(text) < 500 or stable < 1):
+        await asyncio.sleep(min(0.25, max(0, deadline - loop.time())))
+        current = (await body.inner_text()).strip()
+        stable = stable + 1 if current == text else 0
+        if current:
+            text = current
+    # 优先使用页面标注的正文区域，避免导航和页脚挤占正文。
+    main = page.locator("main:visible, [role=main]:visible, article:visible")
+    if await main.count():
+        try:
+            candidate = (await main.first.inner_text(timeout=750)).strip()
+        except Exception:
+            # 组件可能在两次读取之间重新挂载，仍保留已取得的可见文本。
+            candidate = ""
+        if len(candidate) >= 500:
+            return candidate
+    return text
 
 
 async def fetch_page_content(
@@ -172,7 +205,7 @@ async def fetch_page_content(
             page,
             response,
         ):
-            content = (await page.locator("body").inner_text()).strip()
+            content = await _rendered_text(page, timeout_seconds)
             if not content:
                 raise BrowserAcquisitionError("empty_content")
             truncated = len(content) > max_code_points

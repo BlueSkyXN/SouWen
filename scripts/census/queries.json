@@ -180,6 +180,10 @@
       "kind": "search",
       "domain": "code"
     },
+    "google_news": {
+      "kind": "search",
+      "domain": "news"
+    },
     "hal": {
       "kind": "search",
       "domain": "paper"

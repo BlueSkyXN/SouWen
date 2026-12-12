@@ -759,8 +759,10 @@ async def test_disabled_eric_keeps_crossref_default_and_never_constructs_eric(mo
     assert "eric-search" not in runtime.manager.eligible_adapter_ids
 
     default_page = await runtime.services.search.search(_request(), _context(), _execution())
-    # 候选列表含禁用的 eric；它不执行，crossref 产出结果。
-    assert default_page.meta.requested == ("eric", "crossref")
+    # 禁用源不占默认候选名额，也不应导致结果被标为部分失败。
+    assert default_page.meta.requested == ("crossref",)
+    assert not default_page.meta.partial
+    assert not default_page.meta.failed
     assert default_page.meta.succeeded == ("crossref",)
     assert default_page.items[0].id == "doi:10.1000/default"
 

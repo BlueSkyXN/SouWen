@@ -91,7 +91,7 @@ async def test_init_with_token_sets_auth_header():
 async def test_search_returns_results(httpx_mock):
     """正常搜索：返回结果并映射字段"""
     httpx_mock.add_response(
-        url="https://api.github.com/search/repositories?q=fastapi&sort=stars&order=desc&per_page=10",
+        url="https://api.github.com/search/repositories?q=fastapi&per_page=10",
         json=_sample_response(
             items=[
                 _sample_repo(name="tiangolo/fastapi", description="FastAPI framework", stars=70000),
@@ -123,7 +123,7 @@ async def test_search_returns_results(httpx_mock):
 async def test_search_empty_items(httpx_mock):
     """空结果不崩溃"""
     httpx_mock.add_response(
-        url="https://api.github.com/search/repositories?q=zzznoresult&sort=stars&order=desc&per_page=10",
+        url="https://api.github.com/search/repositories?q=zzznoresult&per_page=10",
         json=_sample_response(items=[]),
     )
 
@@ -137,7 +137,7 @@ async def test_search_empty_items(httpx_mock):
 async def test_search_skips_invalid_items(httpx_mock):
     """缺少 full_name 或 html_url 的条目被跳过"""
     httpx_mock.add_response(
-        url="https://api.github.com/search/repositories?q=mixed&sort=stars&order=desc&per_page=10",
+        url="https://api.github.com/search/repositories?q=mixed&per_page=10",
         json=_sample_response(
             items=[
                 {"full_name": "", "html_url": "https://github.com/x/y"},  # 空 name
@@ -157,7 +157,7 @@ async def test_search_skips_invalid_items(httpx_mock):
 async def test_search_respects_max_results(httpx_mock):
     """max_results 限制返回条数（即便 API 返回更多）"""
     httpx_mock.add_response(
-        url="https://api.github.com/search/repositories?q=many&sort=stars&order=desc&per_page=2",
+        url="https://api.github.com/search/repositories?q=many&per_page=2",
         json=_sample_response(items=[_sample_repo(name=f"user/repo{i}") for i in range(5)]),
     )
 
@@ -170,7 +170,7 @@ async def test_search_respects_max_results(httpx_mock):
 async def test_search_invalid_json_raises_parse_error(httpx_mock):
     """非 JSON 响应抛 ParseError"""
     httpx_mock.add_response(
-        url="https://api.github.com/search/repositories?q=bad&sort=stars&order=desc&per_page=10",
+        url="https://api.github.com/search/repositories?q=bad&per_page=10",
         content=b"<html>not json</html>",
         headers={"Content-Type": "text/html"},
     )
@@ -191,3 +191,58 @@ async def test_search_custom_sort_and_order(httpx_mock):
         resp = await client.search("q", sort="forks", order="asc")
 
     assert len(resp.results) == 1
+
+
+async def test_chinese_readme_search_bounds_descriptions_and_keeps_valid_rows(httpx_mock):
+    from souwen.providers.information_sources.github.source import _project
+    from souwen.platform.provider_spi import RequestContext
+
+    httpx_mock.add_response(
+        json=_sample_response(
+            [
+                _sample_repo(name="demo/large", description="x" * 65000),
+                None,
+                {"full_name": "demo/bad", "html_url": "file:///etc"},
+                _sample_repo(name="demo/good"),
+            ]
+        )
+    )
+    async with GitHubClient(token="") as client:
+        result = await client.search("Python 装饰器 原理", max_results=5)
+    assert result.query == "Python 装饰器 原理"
+    (first,) = httpx_mock.get_requests()
+    assert "sort" not in first.url.params
+    assert first.url.params["q"] == "Python 装饰器 原理 in:name,description,readme"
+    page = _project(result, 5, RequestContext(request_id="test"))
+    assert [item.title for item in page.items] == ["demo/large", "demo/good"]
+    assert len(page.items[0].snippet) == 500
+
+
+async def test_plain_english_empty_query_expands_once_and_preserves_qualifiers(httpx_mock):
+    for _ in range(3):
+        httpx_mock.add_response(json=_sample_response([]))
+    async with GitHubClient(token="") as client:
+        result = await client.search("rust tutorial")
+        await client.search("rust language:rust")
+    assert result.query == "rust tutorial"
+    assert [req.url.params["q"] for req in httpx_mock.get_requests()] == [
+        "rust tutorial",
+        "rust tutorial in:name,description,readme",
+        "rust language:rust",
+    ]
+
+
+def test_github_permission_denied_is_distinct_from_exhausted_quota(monkeypatch):
+    import httpx
+    from souwen.common_runtime.transport.errors import AuthError, RateLimitError
+
+    monkeypatch.setattr(
+        "souwen.providers.information_sources.github.source.time.time", lambda: 1000
+    )
+    with pytest.raises(AuthError):
+        GitHubClient._check_response(httpx.Response(403, headers={"X-RateLimit-Remaining": "1"}))
+    with pytest.raises(RateLimitError) as caught:
+        GitHubClient._check_response(
+            httpx.Response(403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1015"})
+        )
+    assert caught.value.retry_after == 15

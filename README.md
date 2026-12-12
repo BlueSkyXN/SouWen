@@ -46,8 +46,8 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
 对应级别自动跳过。
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **36 个内置 Provider v2 package**，共 **36 个 capability adapter**。
-  - Search：**32** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
+- **37 个内置 Provider v2 package**，共 **37 个 capability adapter**。
+  - Search：**33** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
 
 ## 接入 MCP
@@ -83,10 +83,14 @@ souwen serve --port 8000
 | 路由 | 说明 |
 |---|---|
 | `POST /search` | `{"query": "...", "domain": "web", "limit": 8}` → `{"results": [...], "sources": [...], "partial": bool}` |
-| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress"}` |
+| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress", "sources"}` |
 | `GET /sources` | 每个源的领域与可用性 |
 | `GET /healthz` | 探针 |
 | `/mcp` | MCP streamable HTTP |
+
+`/fetch` 每次最多返回 20 万字符。把 `next_start` 作为下一次的 `start`，直到它为 `null`。
+`total_chars` 是已取得的正文长度，上限为 100 万字符。若原文还有未取得的部分，响应额外包含
+`"truncated": true`。当 `sources` 包含 `wayback` 时，正文来自历史快照。
 
 鉴权：配置 `user_password`（环境变量 `SOUWEN_USER_PASSWORD`）后，所有请求需
 `Authorization: Bearer <password>` 或 `X-SouWen-Token`。未配置或无效凭据一律 401
@@ -120,8 +124,12 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 
 最小配置即可运行（全部零 Key 源）。`souwen.example.yaml` 是完整模板：
 搜索候选顺序（`search_defaults`，随体检更新）、WARP 模式（wireproxy / usque / external）、
-按源的频道覆盖（`sources.<id>.{enabled, proxy, timeout, api_key, ...}`）。
-需免费 Key 的源（patentsview、epo_ops、uspto_odp、youtube）默认关闭，配置对应 key 才启用。
+按源设置启用状态、代理和凭据。单源尝试可用 `sources.<id>.timeout` 限时，整次请求仍受总预算限制。
+
+- `news` 默认使用 DuckDuckGo News 和 Google 新闻 RSS。后者返回的链接可能经聚合页跳转。
+- `patent` 和 `videos` 默认候选为空。配置对应的免费凭据、启用源，并将源名填进模板的
+  `search_defaults.patent` 或 `search_defaults.videos`，才可按领域搜索。
+- `souwen doctor` 检查本地配置和可用源。用 `souwen doctor --live --only google_news` 联网检查指定源。
 
 ## 源与体检
 

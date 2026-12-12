@@ -423,3 +423,46 @@ async def test_browser_failure_keeps_low_quality_builtin_partial() -> None:
     assert batch.items[0].content_metadata.quality == "low"
     assert [item.outcome for item in batch.items[0].provenance] == ["success", "failed"]
     assert batch.meta.partial is True
+
+
+async def test_fetch_timeout_allows_fallback_and_records_actual_provider():
+    import asyncio
+
+    class Manager(_Manager):
+        async def execute(self, adapter_id, request, request_context, execution):
+            if adapter_id == "builtin-fetch":
+                await asyncio.Event().wait()
+            return await super().execute(adapter_id, request, request_context, execution)
+
+    service = FetchModuleService(
+        Manager(),
+        provider_timeouts={"builtin-fetch": 0.03},
+        last_resort_providers=(("archive", "archive-fetch"),),
+    )
+    result = await asyncio.wait_for(
+        service.fetch(
+            FetchRequest(targets=("https://example.org/page",)),
+            RequestContext(request_id="timeout"),
+            ExecutionContext.with_timeout(5),
+        ),
+        1,
+    )
+    assert [(p.provider, p.outcome) for p in result.items[0].provenance] == [
+        ("builtin-fetch", "failed"),
+        ("archive", "success"),
+    ]
+
+
+async def test_failed_fallback_reports_final_provider():
+    class Manager:
+        async def execute(self, *args):
+            raise ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE)
+
+    service = FetchModuleService(Manager(), last_resort_providers=(("archive", "archive-fetch"),))
+    with pytest.raises(ProviderError) as caught:
+        await service.fetch(
+            FetchRequest(targets=("https://example.org/page",)),
+            RequestContext(request_id="failed"),
+            ExecutionContext.with_timeout(5),
+        )
+    assert caught.value.provider_id == "archive"

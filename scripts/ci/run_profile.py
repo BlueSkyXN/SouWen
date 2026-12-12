@@ -24,21 +24,6 @@ from scripts._functional_common import Outcome, ResultRecorder  # noqa: E402
 DEFAULT_TIMEOUT_SECONDS = 300.0
 OUTPUT_TAIL_CHARS = 4000
 PYTHON = sys.executable or "python"
-PROVIDER_RUNTIME_CODE = "\n".join(
-    [
-        "import asyncio",
-        "from souwen.config import SouWenConfig",
-        "from souwen.providers.catalog import builtin_provider_manifests",
-        "from souwen.server.v2_runtime import build_target_runtime",
-        "manifests = builtin_provider_manifests()",
-        "runtime = build_target_runtime(SouWenConfig())",
-        "assert {item.id for item in runtime.manager.registry.packages} == "
-        "{item.id for item in manifests}",
-        "assert sum(len(item.adapters) for item in manifests) == 110",
-        "asyncio.run(runtime.close())",
-        "print('Provider v2 manifests and runtime composition OK')",
-    ]
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +43,8 @@ PROFILE_COMMANDS: Mapping[str, tuple[CommandSpec, ...]] = {
                 "-m",
                 "pytest",
                 "tests/test_server",
-                "tests/test_hf_space_smoke.py",
+                "tests/test_agent_api_v2.py",
+                "tests/test_hfs_image_check.py",
                 "-v",
                 "--tb=short",
             ),

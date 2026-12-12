@@ -1041,3 +1041,42 @@ async def test_limit_truncation_reaches_entries_when_the_first_batch_deduplicate
     assert len(http_payload["results"]) == 3
     assert content_blocks[0].text == format_search_summary(python_summary)
     assert [r["url"] for r in http_payload["results"]] == [r.url for r in python_summary.results]
+
+
+@pytest.mark.parametrize(
+    ("route", "payload"),
+    [
+        ("search", {"query": "  "}),
+        ("search", {"query": "q", "providers": ["github", "github"]}),
+        ("search", {"query": "q", "providers": ["invalid name"]}),
+        ("search", {"query": "q", "domain": "images"}),
+        ("fetch", {"url": "this is not a URL"}),
+        ("fetch", {"url": "https://example.com/", "provider": "bad id"}),
+    ],
+)
+def test_invalid_agent_input_is_a_client_error(route, payload):
+    assert _app().post("/" + route, json=payload).status_code == 422
+
+
+async def test_empty_paper_defaults_and_inprocess_browser_shutdown(monkeypatch):
+    from souwen.server.browser_executor import InProcessBrowserFetchExecutor
+    from souwen.server import v2_runtime
+
+    monkeypatch.setattr(v2_runtime, "_browser_client", InProcessBrowserFetchExecutor)
+    config = SouWenConfig(search_defaults={**SouWenConfig().search_defaults, "paper": []})
+    runtime = build_target_runtime(config)
+    assert runtime.services.search._selector.select_default(
+        SearchRequest(query="ok", domains=("web",))
+    )
+    await runtime.close()
+
+
+def test_http_only_adds_truncation_flag_when_upstream_limited():
+    from dataclasses import replace
+
+    runtime = _FakeAgentRuntime()
+    runtime.page = replace(runtime.page, truncated=True)
+    assert (
+        _app(runtime).post("/fetch", json={"url": "https://example.com/a"}).json()["truncated"]
+        is True
+    )

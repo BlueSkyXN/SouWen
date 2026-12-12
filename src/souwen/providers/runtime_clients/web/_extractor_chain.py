@@ -12,6 +12,8 @@ import asyncio
 import logging
 from typing import Any
 
+from souwen.common_runtime.content import is_interstitial
+
 logger = logging.getLogger("souwen.providers.runtime_clients.web.extractor_chain")
 
 # SPEC 4.3：提取正文短于该阈值视为失败，触发升级
@@ -149,6 +151,8 @@ def looks_like_blocked_content(html: str, content: str | None) -> bool:
     """
 
     body = (content or "").strip()
+    if is_interstitial(body):
+        return True
     if body and len(body) >= MIN_BODY_CHARS:
         return False
     haystack = f"{body}\n{html[:4000]}".lower()
@@ -159,19 +163,9 @@ def looks_like_blocked_content(html: str, content: str | None) -> bool:
 
 
 def content_quality(content: str | None, *, html: str | None = None) -> str:
-    """Shared production quality gate (SPEC 4.3 replaces the old 63-char rule).
-
-    正文达到 200 字阈值即 high；短正文只有在拿不到原始 HTML（非 HTML
-    抓取链路）时才按长度判 low，否则交给 looks_like_blocked_content
-    （验证页 / JS 空壳 / 短正文统一升级判定）。
-    """
-
+    """短正文和验证提示都不能作为高质量候选。"""
     body = (content or "").strip()
-    if len(body) >= MIN_BODY_CHARS:
-        return "high"
-    if html is not None and looks_like_blocked_content(html, body):
-        return "low"
-    return "low" if body else "low"
+    return "high" if len(body) >= MIN_BODY_CHARS and not is_interstitial(body) else "low"
 
 
 __all__ = [

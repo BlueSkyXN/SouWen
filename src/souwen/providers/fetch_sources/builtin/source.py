@@ -243,6 +243,9 @@ def _canonical_result(
                 else None
             ),
             quality=content_quality(content),
+            egress=raw.get("egress")
+            if raw.get("egress") in ("direct", "impersonate", "proxy", "browser")
+            else None,
         ),
         provenance=(
             Provenance(

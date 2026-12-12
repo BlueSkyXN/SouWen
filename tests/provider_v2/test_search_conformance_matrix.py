@@ -160,6 +160,7 @@ _BATCH_FIVE_SEARCH_IDS = (
     "brave",
     "coolapk",
     "duckduckgo_news",
+    "google_news",
     "juejin",
     "yahoo",
 )

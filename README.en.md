@@ -37,8 +37,8 @@ the process remembers the last working level per host. Missing Chromium or a pro
 skips that level.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **36 built-in Provider v2 packages** and **36 capability adapters**.
-  - Search: **32** packages · LLM Search: **0** · Fetch: **4**.
+- **37 built-in Provider v2 packages** and **37 capability adapters**.
+  - Search: **33** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
 ## MCP
@@ -70,10 +70,15 @@ souwen serve --port 8000
 | Route | Description |
 |---|---|
 | `POST /search` | `{"query": "...", "domain": "web", "limit": 8}` → `{"results": [...], "sources": [...], "partial": bool}` |
-| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress"}` |
+| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress", "sources"}` |
 | `GET /sources` | per-source domain and availability |
 | `GET /healthz` | probe |
 | `/mcp` | MCP streamable HTTP |
+
+Each `/fetch` request returns up to 200,000 characters. Pass `next_start` as `start`
+until it is `null`. `total_chars` counts retrieved text, up to 1,000,000 characters.
+The optional `"truncated": true` flag indicates that part of the original was unavailable.
+A `wayback` entry in `sources` identifies an archived snapshot.
 
 Auth: set `user_password` (env `SOUWEN_USER_PASSWORD`) and send
 `Authorization: Bearer <password>` or `X-SouWen-Token`. Unset or invalid credentials
@@ -107,10 +112,14 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 
 Zero-key sources run with no configuration. `souwen.example.yaml` is the full template:
 search candidate order (`search_defaults`, refreshed from the census), WARP modes
-(wireproxy / usque / external), and per-source overrides
-(`sources.<id>.{enabled, proxy, timeout, api_key, ...}`).
-Needs-free-key sources (patentsview, epo_ops, uspto_odp, youtube) ship disabled and
-activate once their key is configured.
+(wireproxy / usque / external), and per-source settings for activation, proxies and
+credentials. `sources.<id>.timeout` limits one attempt within the overall request budget.
+
+- `news` uses DuckDuckGo News and Google News RSS. Google News links may redirect.
+- `patent` and `videos` have empty default lists. Configure the free credentials, enable
+  the provider and add its ID to `search_defaults.patent` or `search_defaults.videos`.
+- Run `souwen doctor` to check local settings or `souwen doctor --live --only google_news`
+  to check a source over the network.
 
 ## Sources & census
 

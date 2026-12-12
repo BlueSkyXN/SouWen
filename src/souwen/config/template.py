@@ -106,26 +106,25 @@ jina_fallback_enabled: false
 # 必须覆盖 SEARCH_DOMAINS 的每一个领域。空列表表示该领域当前没有可用源。
 search_defaults:
   web: [yahoo, baidu, brave]
-  news: [duckduckgo_news]
+  news: [duckduckgo_news, google_news]
   paper: [huggingface, crossref, openalex, datacite, zenodo, eric, pubmed, figshare, europepmc, hal, doaj, iacr, arxiv, openaire, osti]
   patent: []
   book: [library_of_congress, open_library, internet_archive]
   code: [stackoverflow, github]
   community: [juejin, coolapk]
   wiki: [wikipedia]
-  images: []
   videos: []
 
 # ===== 数据源频道配置 =====
 # 按源名称配置,覆盖全局默认值.
-# 可用字段: enabled, proxy, http_backend, base_url, timeout, api_key, headers, params
+# enabled 控制是否启用。搜索源 timeout 限制单次调用，仍受总预算约束。
+# proxy、api_key 和自建源 base_url 仅对声明支持的源有效。
 # proxy 取值: inherit(继承全局) | none | warp | socks5://... | http://...
 # 示例:
 # sources:
 #   baidu:
 #     enabled: true
 #     proxy: warp
-#     http_backend: curl_cffi
 #   patentsview:
 #     enabled: false
 """

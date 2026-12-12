@@ -106,7 +106,7 @@ def render(
         "",
         "> 由 `tools/gen_sources_doc.py` 从最近的 census 报告生成；不要手改本文件。",
         "> 判定口径：PASS = 3 查询 ≥2 有效；WARN = 1；FAIL = 0。取两次 leg 中较好的一次。",
-        "> NOT PROBED = 零 Key 镜像里不可用（需免费 Key 且未配置或自建实例未配），不是失败。",
+        "> NOT PROBED 表示这次报告没有覆盖该源。可能是尚未接入、缺少免费 Key 或未配置自建实例。",
     ]
     if provenance:
         lines.extend(f"> {line}" for line in provenance)
@@ -127,8 +127,8 @@ def render(
             f"{verdict['valid_count']}/{verdict['total']} | {note} |"
         )
     for label, refs in sorted(unprobed.items()):
-        needed = ", ".join(refs) if refs else "deployment configuration"
-        lines.append(f"| `{label}` | NOT PROBED | – | needs free key: {needed} |")
+        note = "needs free key: " + ", ".join(refs) if refs else "not covered by this run"
+        lines.append(f"| `{label}` | NOT PROBED | – | {note} |")
     counts: dict[str, int] = {}
     for verdict in best.values():
         counts[verdict["outcome"]] = counts.get(verdict["outcome"], 0) + 1

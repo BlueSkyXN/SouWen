@@ -38,6 +38,7 @@ class HttpTransport:
         follow_redirects: bool,
     ) -> None:
         self.base_url = base_url
+        self._proxy = proxy
         self.timeout = timeout
         self.max_retries = max_retries
         self._client = httpx.AsyncClient(

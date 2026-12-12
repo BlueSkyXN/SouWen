@@ -11,6 +11,8 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 
+from pydantic import ValidationError
+
 from souwen.config import SouWenConfig, get_config
 from souwen.modules.fetch.application.reader import (
     DEFAULT_MAX_CHARS,
@@ -25,9 +27,10 @@ from souwen.modules.search.application.projection import (
     format_search_summary,
     project_search_page,
 )
-from souwen.platform.provider_spi import ProviderError
 from souwen.platform.provider_spi import (
     ExecutionContext,
+    ProviderError,
+    ProviderErrorCode,
     ProviderRef,
     RequestContext,
     SearchPageRequest,
@@ -74,16 +77,19 @@ class AgentRuntime:
         limit: int = 8,
         providers: tuple[str, ...] | None = None,
     ) -> CompactSearchSummary:
-        request = SearchRequest(
-            query=query,
-            domains=(domain,),
-            page=SearchPageRequest(limit=limit),
-            providers=(
-                tuple(ProviderRef(id=provider_id, kind="search") for provider_id in providers)
-                if providers is not None
-                else None
-            ),
-        )
+        try:
+            request = SearchRequest(
+                query=query,
+                domains=(domain,),
+                page=SearchPageRequest(limit=limit),
+                providers=(
+                    tuple(ProviderRef(id=provider_id, kind="search") for provider_id in providers)
+                    if providers is not None
+                    else None
+                ),
+            )
+        except ValidationError:
+            raise ProviderError(ProviderErrorCode.INVALID_REQUEST) from None
         page = await self._runtime.services.search.search(
             request,
             self._context(),

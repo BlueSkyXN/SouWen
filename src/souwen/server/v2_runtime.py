@@ -35,7 +35,6 @@ from souwen.platform.provider_spi import (
     ProviderRef,
     Provenance,
     RequestContext,
-    SearchRequest,
 )
 
 
@@ -190,7 +189,9 @@ def search_source_hosts() -> dict[str, str]:
     return hosts
 
 
-def _build_search_selector(config: SouWenConfig) -> OrderedSearchProviderSelector:
+def _build_search_selector(
+    config: SouWenConfig, eligible: set[str] | None = None
+) -> OrderedSearchProviderSelector:
     """Resolve the configured ordered defaults against reviewed Provider declarations."""
 
     declared: dict[str, tuple[str, str]] = {}
@@ -221,6 +222,8 @@ def _build_search_selector(config: SouWenConfig) -> OrderedSearchProviderSelecto
                 raise RuntimeError(
                     f"Search default provider {provider_id} belongs to {provider_domain}, not {domain}"
                 )
+            if eligible is not None and adapter_id not in eligible:
+                continue
             selections.append(
                 SearchProviderSelection(
                     provider=ProviderRef(id=provider_id, kind="search"),
@@ -507,11 +510,17 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
     # 导致 browser 级永远拿不到执行证据。
     _publish_egress_bounds(discovered_manifests)
 
-    search_selector = _build_search_selector(config)
+    search_selector = _build_search_selector(config, set(manager.eligible_adapter_ids))
+    provider_timeouts = {
+        name: channel.timeout
+        for name, channel in config.sources.items()
+        if channel.timeout is not None
+    }
     search = SearchModuleService(
         manager,
         search_selector,
         provider_timeout=config.search_provider_timeout,
+        provider_timeouts=provider_timeouts,
         request_budget=config.search_request_budget,
         demote_after=config.search_demote_after,
         demote_seconds=config.search_demote_seconds,
@@ -544,14 +553,13 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
     fetch = FetchModuleService(
         manager,
         provider_adapter_ids=fetch_adapter_ids,
+        provider_timeouts=provider_timeouts,
         browser_executor=browser_client,
         site_handlers=site_handlers,
         last_resort_providers=tuple(last_resort),
     )
-    paper_primary = search_selector.select_default(
-        SearchRequest(query="readiness", domains=("paper",))
-    )[0]
-    required_adapters = {paper_primary.adapter_id}
+    required_adapters: set[str] = set()
+    # 允许仅启用部分领域。就绪检查只依赖声明为必需的适配器。
     # 必须就绪的抓取适配器由源声明（READINESS_REQUIRED），不在源外写 id。
     required_adapters.update(
         fetch_adapter_ids[module.MANIFEST.id]

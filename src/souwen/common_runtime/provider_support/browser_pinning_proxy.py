@@ -25,7 +25,6 @@ ResolveTarget = Callable[[str], Awaitable[tuple[ResolvedFetchTarget | None, str]
 _MAX_HEADER_BYTES = 64 * 1024
 _MAX_PROXY_CONNECTIONS = 32
 _SOCKS5_TIMEOUT_SECONDS = 10.0
-_SOCKS5_REPLY_LEN = 10
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -57,10 +56,6 @@ def _parse_authority(value: str) -> tuple[str, int]:
     if port is None:
         raise BrowserAcquisitionError("policy_blocked")
     return parsed.hostname.lower().rstrip("."), port
-
-
-def _ipv6_literal(address: str) -> bool:
-    return ":" in address and not address.startswith("[")
 
 
 def _upstream_parts(upstream_proxy: str) -> tuple[str, str, int]:
@@ -108,13 +103,16 @@ async def _connect_via_socks5(
     request = b"\x05\x01\x00" + address_bytes + port.to_bytes(2, "big")
     upstream_writer.write(request)
     await upstream_writer.drain()
-    reply = await asyncio.wait_for(
-        upstream_reader.readexactly(_SOCKS5_REPLY_LEN), _SOCKS5_TIMEOUT_SECONDS
-    )
-    # reply: VER REP RSV ATYP BND.ADDR BND.PORT — 固定按 IPv4 长度读取，
-    # 域名/IPv6 的 BND.ADDR 均为占位，长度差异只影响尾部字节。
-    if reply[0] != 0x05 or reply[1] != 0x00:
+    # 完整消费代理返回的绑定地址和端口，避免剩余字节进入目标协议。
+    reply = await asyncio.wait_for(upstream_reader.readexactly(4), _SOCKS5_TIMEOUT_SECONDS)
+    if reply[:3] != bytes((5, 0, 0)):
         raise BrowserAcquisitionError("worker_unavailable")
+    size = {1: 4, 4: 16}.get(reply[3])
+    if reply[3] == 3:
+        size = (await asyncio.wait_for(upstream_reader.readexactly(1), _SOCKS5_TIMEOUT_SECONDS))[0]
+    if not size:
+        raise BrowserAcquisitionError("worker_unavailable")
+    await asyncio.wait_for(upstream_reader.readexactly(size + 2), _SOCKS5_TIMEOUT_SECONDS)
 
 
 class PinnedLoopbackProxy:
@@ -159,7 +157,7 @@ class PinnedLoopbackProxy:
         sockets = self._server.sockets or ()
         if len(sockets) != 1:
             await self.close()
-            raise BrowserAcquisitionError("worker_unavailable", retryable=True)
+            raise BrowserAcquisitionError("worker_unavailable")
         self._port = int(sockets[0].getsockname()[1])
 
     async def _open_upstream(self, pinned_address: str, port: int):
@@ -167,19 +165,21 @@ class PinnedLoopbackProxy:
 
         if self._upstream_proxy is None:
             return await asyncio.open_connection(
-                pinned_address if not _ipv6_literal(pinned_address) else f"[{pinned_address}]",
+                pinned_address,
                 port,
             )
         scheme, upstream_host, upstream_port = _upstream_parts(self._upstream_proxy)
-        reader, writer = await asyncio.open_connection(upstream_host, upstream_port)
-        if scheme.startswith("socks5"):
-            await _connect_via_socks5(reader, writer, pinned_address, port)
-            return reader, writer
-        if scheme in {"http", "https"}:
-            # HTTP 上游代理：把 pinning 代理变成链式绝对 URI 代理。
-            # Chromium 的 CONNECT 隧道不经过本分支（见 _handle）。
+        if not scheme.startswith("socks5"):
             raise BrowserAcquisitionError("policy_blocked")
-        raise BrowserAcquisitionError("policy_blocked")
+        reader, writer = await asyncio.open_connection(upstream_host, upstream_port)
+        try:
+            await _connect_via_socks5(reader, writer, pinned_address, port)
+        except BaseException:
+            writer.close()
+            with suppress(Exception):
+                await writer.wait_closed()
+            raise
+        return reader, writer
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -310,14 +310,16 @@ class PinnedLoopbackProxy:
         client_to_upstream = asyncio.create_task(pump(client_reader, upstream_writer))
         upstream_to_client = asyncio.create_task(pump(upstream_reader, client_writer))
         try:
-            done, pending = await asyncio.wait(
+            await asyncio.wait(
                 {client_to_upstream, upstream_to_client},
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*done, *pending, return_exceptions=True)
         finally:
+            # 页面关闭会取消整个隧道，两个方向的读写任务同样需要回收。
+            for task in (client_to_upstream, upstream_to_client):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(client_to_upstream, upstream_to_client, return_exceptions=True)
             upstream_writer.close()
             with suppress(Exception):
                 await upstream_writer.wait_closed()

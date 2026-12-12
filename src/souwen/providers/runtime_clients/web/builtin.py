@@ -432,6 +432,14 @@ class BuiltinFetcherClient(BaseScraper):
 
             final_url = current_url
 
+            if enforce_target_contract and resp.status_code >= 400:
+                return FetchResult(
+                    url=url,
+                    final_url=final_url,
+                    source=self.PROVIDER_NAME,
+                    error=f"目标页面返回 HTTP {resp.status_code}",
+                    raw={"status_code": resp.status_code, "target_error_code": "upstream_error"},
+                )
             # 大小保护一：响应头声明的 Content-Length
             content_length_header = resp.headers.get("content-length") or resp.headers.get(
                 "Content-Length"

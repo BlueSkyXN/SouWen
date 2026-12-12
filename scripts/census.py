@@ -56,6 +56,7 @@ class ProbeOutcome:
     duration_seconds: float = 0.0
     served_by: list[str] = field(default_factory=list)
     category: str = ""  # fetch URL category: static | js | anticrawl
+    egress: str = ""
 
 
 @dataclass(slots=True)
@@ -285,10 +286,17 @@ def run_fetch_probe(
         outcome.error = _error_code(payload)
         return outcome
     outcome.valid = fetch_content_success(payload, min_chars=min_chars)
+    if isinstance(payload, dict):
+        outcome.egress = str(payload.get("egress") or "")
+        outcome.served_by = list(payload.get("sources") or [])
     content = payload.get("content") if isinstance(payload, dict) else None
     outcome.result_count = len(content) if isinstance(content, str) else 0
     if not outcome.valid and not outcome.error:
-        outcome.error = f"content {outcome.result_count} chars"
+        outcome.error = (
+            f"content {outcome.result_count} chars"
+            if outcome.result_count < min_chars
+            else "verification or error page"
+        )
     return outcome
 
 
@@ -390,15 +398,18 @@ def run_plan(client: Client, plan: list[dict[str, Any]]) -> list[ProbeOutcome]:
         outcome.category = entry.get("category", "")
         outcomes.append(outcome)
         marker = "ok " if outcome.valid else "MISS"
+        unit = "chars" if entry["kind"] == "fetch" else "results"
+        detail = outcome.error or f"{outcome.result_count} {unit}"
         print(
-            f"[{marker}] {entry['target']} :: {entry['query'][:60]} :: "
-            f"{outcome.error or f'{outcome.result_count} results'}",
+            f"[{marker}] {entry['target']} :: {entry['query'][:60]} :: {detail}"
+            f" | sources={','.join(outcome.served_by) or '-'} egress={outcome.egress or '-'}"
+            f" duration={outcome.duration_seconds:.2f}s",
             file=sys.stderr,
         )
     return outcomes
 
 
-def aggregate(outcomes: list[ProbeOutcome]) -> list[SourceVerdict]:
+def aggregate(outcomes: list[ProbeOutcome], *, mode: str = "sources") -> list[SourceVerdict]:
     verdicts: list[SourceVerdict] = []
     grouped: dict[str, list[ProbeOutcome]] = {}
     for outcome in outcomes:
@@ -412,7 +423,13 @@ def aggregate(outcomes: list[ProbeOutcome]) -> list[SourceVerdict]:
         detail = errors or (
             f"{valid}/{len(group)} valid" if valid < len(group) else "all probes valid"
         )
-        verdicts.append(verdict_from_counts(label, valid, len(group), detail=detail))
+        if mode == "sources":
+            verdicts.append(verdict_from_counts(label, valid, len(group), detail=detail))
+        else:
+            passed = valid >= 9 and len(group) == 10 if mode == "domains" else valid == len(group)
+            verdicts.append(
+                SourceVerdict(label, "PASS" if passed else "FAIL", valid, len(group), detail)
+            )
     return verdicts
 
 
@@ -428,6 +445,12 @@ def render_markdown(report: dict[str, Any]) -> str:
         "| Target | Outcome | Valid | Detail |",
         "|---|---|---|---|",
     ]
+    if report["mode"] == "fetch":
+        lines.insert(4, f"- Valid pages: {report['valid_count']}/{report['total']} (target: 24/30)")
+    elif report["mode"] == "domains":
+        lines.insert(
+            4, "- Core domains: web, news, paper, code, community, wiki (target: 9/10 each)"
+        )
     for verdict in report["verdicts"]:
         lines.append(
             f"| `{verdict['label']}` | {verdict['outcome']} | "
@@ -454,7 +477,7 @@ def build_report(
     base_url: str,
     outcomes: list[ProbeOutcome],
 ) -> dict[str, Any]:
-    verdicts = aggregate(outcomes)
+    verdicts = aggregate(outcomes, mode=mode)
     ordered = {"FAIL": 0, "WARN": 1, "PASS": 2, "SKIP": 3}
     verdicts.sort(key=lambda item: (ordered[item.outcome], item.label))
     if any(item.outcome == "FAIL" for item in verdicts):
@@ -465,9 +488,19 @@ def build_report(
         overall = "PASS"
     else:
         overall = "SKIP"
+    # 领域验收只看六个零 Key 核心领域，另列需配置的扩展领域。
+    if mode == "domains":
+        required = {"web", "news", "paper", "code", "community", "wiki"}
+        passed = {v.label for v in verdicts if v.outcome == "PASS"}
+        overall = "PASS" if required <= passed else "FAIL"
+    valid_count = sum(probe.valid for probe in outcomes)
+    if mode == "fetch":
+        overall = "PASS" if len(outcomes) == 30 and valid_count >= 24 else "FAIL"
     return {
         "schema_version": 1,
         "script": "census",
+        "valid_count": valid_count,
+        "total": len(outcomes),
         "mode": mode,
         "label": label,
         "base_url": base_url.rstrip("/"),
@@ -515,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=args.request_timeout,
         min_interval=args.min_interval,
     )
+    started_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     started = time.perf_counter()
     outcomes = run_plan(client, plan)
     report = build_report(
@@ -523,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
         base_url=args.base_url,
         outcomes=outcomes,
     )
+    report["started_at"] = started_at
     report["duration_seconds"] = round(time.perf_counter() - started, 1)
     markdown = render_markdown(report)
     if args.json_file:
@@ -541,6 +576,7 @@ def main(argv: list[str] | None = None) -> int:
         counts[verdict["outcome"]] = counts.get(verdict["outcome"], 0) + 1
     print(
         f"census {args.mode} [{args.label}]: overall={report['overall']} "
+        f"valid={report['valid_count']}/{report['total']} "
         + " ".join(f"{key}={value}" for key, value in sorted(counts.items())),
         file=sys.stderr,
     )

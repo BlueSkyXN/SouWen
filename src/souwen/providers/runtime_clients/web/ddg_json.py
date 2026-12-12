@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import logging
+import json
+from bs4 import BeautifulSoup
 from typing import Any
 
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
@@ -42,6 +44,10 @@ class DDGJsonClient(BaseScraper):
             **kwargs,
         )
 
+    def _validate_search_response(self, response) -> None:
+        if response.status_code != 200:
+            raise SourceUnavailableError("新闻搜索暂时不可用")
+
     async def _get_vqd(self, keywords: str) -> str | None:
         """从 DuckDuckGo 首页获取 VQD token（per-query）"""
         try:
@@ -73,6 +79,9 @@ class DDGJsonClient(BaseScraper):
                 return None
             if resp.status_code != 200:
                 return None
+            if (getattr(resp, "extensions", None) or {}).get("souwen_egress") == "browser":
+                pre = BeautifulSoup(resp.text, "lxml").find("pre")
+                return json.loads(pre.get_text()) if pre else None
             return resp.json()
         except Exception as e:
             logger.warning("DDG JSON 请求失败: %s", e)

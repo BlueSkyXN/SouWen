@@ -66,6 +66,9 @@ def test_run_profiles_records_success(monkeypatch, tmp_path):
 
     assert exit_code == 0
     assert len(calls) == len(run_profile.PROFILE_COMMANDS["server-contract"])
+    targets = [arg for call in calls for arg in call if arg.startswith("tests/")]
+    assert "tests/test_agent_api_v2.py" in targets
+    assert all((REPO_ROOT / target).exists() for target in targets)
     payload = json.loads(json_report.read_text(encoding="utf-8"))
     assert payload["script"] == "ci_profile_runner"
     assert payload["mode"] == "server-contract"

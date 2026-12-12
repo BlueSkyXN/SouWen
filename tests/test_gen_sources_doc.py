@@ -26,7 +26,7 @@ def _verdict(label: str, outcome: str, valid: int, total: int, detail: str = "")
 
 def test_declared_sources_covers_every_retained_module_with_manifest_ids():
     declared = gen_sources_doc.declared_sources()
-    assert len(declared) == 36
+    assert len(declared) == 37
     # 目录名与 manifest id 不一致的那个源必须用 manifest id
     assert "builtin-fetch" in declared
     assert "builtin" not in declared
@@ -65,7 +65,7 @@ def test_render_lists_unprobed_sources_instead_of_dropping_them():
     assert "共 3 源" in text
     assert "NOT PROBED 2" in text
     assert "| `patentsview` | NOT PROBED | – | needs free key: PATENTSVIEW_API_KEY |" in text
-    assert "| `searxng` | NOT PROBED | – | needs free key: deployment configuration |" in text
+    assert "| `searxng` | NOT PROBED | – | not covered by this run |" in text
 
 
 def test_render_records_run_sha_and_environment():
@@ -94,4 +94,4 @@ def test_checked_in_sources_doc_covers_all_retained_sources():
     declared = gen_sources_doc.declared_sources()
     for source_id in declared:
         assert f"`{source_id}`" in text, f"{source_id} missing from docs/sources.md"
-    assert "共 36 源" in text
+    assert "共 37 源" in text

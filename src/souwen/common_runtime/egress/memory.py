@@ -39,7 +39,9 @@ class EgressMemory:
             state = self._get(host)
             if state is None:
                 return bounds.min_level
-            level = bounds.clamp(state.best_level or bounds.min_level)
+            level = bounds.clamp(
+                state.best_level if state.best_level is not None else bounds.min_level
+            )
             while level in state.failed_levels and int(level) < int(bounds.max_level):
                 level = EgressLevel(int(level) + 1)
             return level
@@ -67,7 +69,9 @@ class EgressMemory:
                 return {"best_level": None, "last_failure": None}
             fresh = self._clock() - state.updated_at <= self._ttl
             return {
-                "best_level": state.best_level.label if fresh and state.best_level else None,
+                "best_level": state.best_level.label
+                if fresh and state.best_level is not None
+                else None,
                 "last_failure": (
                     max(state.failed_levels).label if fresh and state.failed_levels else None
                 ),
@@ -80,7 +84,7 @@ class EgressMemory:
         return state
 
     def _ensure(self, host: str) -> _HostState:
-        state = self._states.get(host)
+        state = self._get(host)
         if state is None:
             state = _HostState()
             self._states[host] = state

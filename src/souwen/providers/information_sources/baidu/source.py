@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from bs4 import BeautifulSoup
+from souwen.common_runtime.transport.errors import SourceUnavailableError
 from collections.abc import Mapping
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
@@ -42,7 +43,7 @@ class BaiduClient(BaseScraper):
 
     百度搜索引擎，中文搜索首选。
     通过 CSS 选择器解析搜索结果。
-    注意：百度使用重定向 URL，直接使用 href 值。
+    优先使用结果卡片提供的原文链接。
     """
 
     ENGINE_NAME = "baidu"
@@ -51,6 +52,16 @@ class BaiduClient(BaseScraper):
     def __init__(self, **kwargs):
         # 初始化爬虫配置：最小延迟 1.0s、最大延迟 3.0s、最多重试 3 次
         super().__init__(min_delay=1.0, max_delay=3.0, max_retries=3, **kwargs)
+
+    def _validate_search_response(self, response) -> None:
+        if response.status_code != 200:
+            raise SourceUnavailableError("搜索页不可用")
+        soup = BeautifulSoup(response.text, "lxml")
+        if (
+            not soup.select_one("div.c-container[id]")
+            and "没有找到与" not in soup.get_text(" ", strip=True).casefold()
+        ):
+            raise SourceUnavailableError("搜索页缺少结果和无结果提示")
 
     async def search(self, query: str, max_results: int = 20) -> WebSearchResponse:
         """搜索 Baidu
@@ -80,11 +91,13 @@ class BaiduClient(BaseScraper):
 
                 title = title_el.get_text(strip=True)
                 # 百度使用重定向 URL，直接使用 href
-                raw_url = title_el.get("href", "")
+                raw_url = element.get("mu") or title_el.get("href", "")
+                if not str(raw_url).startswith(("https://", "http://")):
+                    continue
 
                 # 提取 snippet（描述文本），尝试多个选择器
                 snippet = ""
-                snippet_el = element.select_one(".c-abstract")
+                snippet_el = element.select_one(".c-abstract, [data-module=abstract]")
                 if snippet_el is None:
                     snippet_el = element.select_one(".c-span-last")
                 if snippet_el is None:

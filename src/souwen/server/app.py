@@ -211,6 +211,8 @@ def _status_to_code(status_code: int) -> str:
         403: "forbidden",
         404: "not_found",
         422: "validation_error",
+        413: "payload_too_large",
+        415: "unsupported_media_type",
         429: "rate_limited",
         500: "internal_error",
         502: "bad_gateway",

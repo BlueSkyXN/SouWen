@@ -1,4 +1,4 @@
-"""Search candidate order from the latest authoritative census.
+"""默认候选顺序，具体源的体检结果见 docs/sources.md。
 
 Round 3 (run 43469882784, both legs direct): PASS before WARN, then mean
 latency of valid probes. Sources failing every query stay off this list.
@@ -9,7 +9,7 @@ brave（本轮 PASS）与 baidu（本轮 PASS）重新入列。
 
 CENSUS_CANDIDATE_ORDER: dict[str, tuple[str, ...]] = {
     "web": ("yahoo", "baidu", "brave"),
-    "news": ("duckduckgo_news",),
+    "news": ("duckduckgo_news", "google_news"),
     "paper": (
         "huggingface",
         "crossref",

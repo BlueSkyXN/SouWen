@@ -39,6 +39,9 @@ class _FakePage:
     def locator(self, selector):
         return self
 
+    async def count(self):
+        return 0
+
     async def inner_text(self):
         return self._html
 
@@ -159,3 +162,45 @@ def test_executor_maps_policy_and_returns_fetch_result(monkeypatch) -> None:
             )
         )
     assert exc2.value.code is ProviderErrorCode.INVALID_REQUEST
+
+
+@pytest.mark.parametrize("bound", [b"\x01" + bytes(4), b"\x04" + bytes(16), b"\x03\x03abc"])
+async def test_proxy_consumes_complete_socks_reply(bound):
+    from unittest.mock import AsyncMock, Mock
+    from souwen.common_runtime.provider_support.browser_pinning_proxy import _connect_via_socks5
+
+    stream = asyncio.StreamReader()
+    stream.feed_data(b"\x05\x00\x05\x00\x00" + bound + b"\x00\x50body")
+    stream.feed_eof()
+    writer = Mock(drain=AsyncMock())
+    await _connect_via_socks5(stream, writer, "192.0.2.1", 443)
+    assert await stream.read() == b"body"
+    assert writer.write.call_args.args[0] == b"\x05\x01\x00\x01\xc0\x00\x02\x01\x01\xbb"
+
+
+async def test_proxy_drains_both_directions_on_cancel():
+    from unittest.mock import AsyncMock, Mock
+    from souwen.common_runtime.provider_support.browser_pinning_proxy import PinnedLoopbackProxy
+
+    proxy = PinnedLoopbackProxy(target_url="https://example.org/")
+    reading = set()
+    ready = asyncio.Event()
+
+    class Reader:
+        async def read(self, _size):
+            reading.add(self)
+            if len(reading) == 2:
+                ready.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                reading.remove(self)
+
+    writer = Mock(wait_closed=AsyncMock())
+    task = asyncio.create_task(proxy._tunnel(Reader(), Mock(), Reader(), writer))
+    await asyncio.wait_for(ready.wait(), 1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not reading
+    writer.close.assert_called_once()

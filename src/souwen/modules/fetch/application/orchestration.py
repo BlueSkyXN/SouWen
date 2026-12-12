@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from souwen.common_runtime.content import is_interstitial
 from souwen.platform.provider_spi import (
     ErrorDetail,
     ExecutionContext,
@@ -101,6 +102,7 @@ class FetchModuleService:
         provider_adapter_ids: Mapping[str, str] | None = None,
         browser_executor: BrowserFetchExecutor | None = None,
         *,
+        provider_timeouts: Mapping[str, float] | None = None,
         site_handlers: tuple[SiteHandler, ...] = (),
         last_resort_providers: tuple[tuple[str, str], ...] = (),
     ) -> None:
@@ -118,6 +120,7 @@ class FetchModuleService:
         ):
             raise ValueError("provider and adapter IDs must not be blank")
         self._browser_executor = browser_executor
+        self._provider_timeouts = provider_timeouts or {}
         self._site_handlers = site_handlers
         self._last_resort = tuple(
             _ProviderSelection(provider_id, adapter_id)
@@ -156,7 +159,7 @@ class FetchModuleService:
         items = [outcome.result for outcome in outcomes]
         execution.raise_if_cancelled_or_expired()
         if not any(item.status == "success" for item in items):
-            raise _all_failed_error(outcomes, selections)
+            raise _all_failed_error(outcomes)
         partial = any(
             item.status != "success"
             or item.content_metadata is None
@@ -256,13 +259,22 @@ class FetchModuleService:
             policy=request.policy,
         )
         try:
-            builtin_result = await self._manager.execute(
-                adapter_id,
-                target_request,
-                context,
-                execution,
-            )
+            timeout = self._provider_timeouts.get(selection.provider_id)
+            attempt = self._manager.execute(adapter_id, target_request, context, execution)
+            if timeout is None:
+                builtin_result = await attempt
+            else:
+                builtin_result = await asyncio.wait_for(
+                    attempt, min(timeout, execution.remaining_seconds)
+                )
             builtin_error = None
+        except asyncio.TimeoutError:
+            builtin_error = ProviderError(
+                ProviderErrorCode.DEADLINE_EXCEEDED, provider_id=selection.provider_id
+            )
+            builtin_result = _failed_result(
+                target_request, context, selection.provider_id, builtin_error
+            )
         except ProviderError as exc:
             builtin_error = exc
             builtin_result = _failed_result(target_request, context, selection.provider_id, exc)
@@ -275,17 +287,38 @@ class FetchModuleService:
                 builtin_error,
             )
 
+        if builtin_result.status == "success" and is_interstitial(
+            builtin_result.content, builtin_result.title
+        ):
+            builtin_error = ProviderError(
+                ProviderErrorCode.INVALID_UPSTREAM_RESPONSE, provider_id=selection.provider_id
+            )
+            builtin_result = _failed_result(
+                target_request, context, selection.provider_id, builtin_error
+            )
+
         if adapter_id != self._adapter_id or not self._should_try_browser(
             target_request, builtin_result
         ):
             return _TargetOutcome(builtin_result, builtin_error)
         try:
-            browser_result = await self._browser_executor.fetch(
-                target_request,
-                context,
-                execution,
+            # 给结果选优和返回留出余量，浏览器超时后仍可交付已有静态正文。
+            remaining = execution.remaining_seconds - 0.05
+            if remaining <= 0:
+                return _TargetOutcome(builtin_result, builtin_error)
+            browser_result = await asyncio.wait_for(
+                self._browser_executor.fetch(target_request, context, execution), timeout=remaining
             )
+            if browser_result.status == "success" and is_interstitial(
+                browser_result.content, browser_result.title
+            ):
+                raise ProviderError(ProviderErrorCode.INVALID_UPSTREAM_RESPONSE)
             browser_error = None
+        except asyncio.TimeoutError:
+            browser_error = ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED)
+            browser_result = _failed_result(
+                target_request, context, selection.provider_id, browser_error
+            )
         except ProviderError as exc:
             browser_error = exc
             browser_result = _failed_result(
@@ -388,9 +421,7 @@ def _safe_error_message(code: str) -> str:
     }[code]
 
 
-def _all_failed_error(
-    outcomes: list[_TargetOutcome], selections: tuple[_ProviderSelection, ...]
-) -> ProviderError:
+def _all_failed_error(outcomes: list[_TargetOutcome]) -> ProviderError:
     errors = [outcome.error for outcome in outcomes if outcome.error is not None]
     codes = {error.code for error in errors}
     provider_code = next(iter(codes)) if len(codes) == 1 else ProviderErrorCode.PROVIDER_UNAVAILABLE
@@ -402,7 +433,11 @@ def _all_failed_error(
         retry_after = max(retry_values) if retry_values else None
     return ProviderError(
         provider_code,
-        provider_id=selections[0].provider_id if len(selections) == 1 else None,
+        provider_id=(
+            outcomes[0].result.provenance[-1].provider
+            if len(outcomes) == 1 and outcomes[0].result.provenance
+            else None
+        ),
         retry_after_seconds=retry_after,
     )
 

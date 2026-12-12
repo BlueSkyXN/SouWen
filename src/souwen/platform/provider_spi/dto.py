@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, TypeAlias
 
+from souwen.common_runtime.content import is_interstitial
+
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -338,9 +340,13 @@ class FetchResult(CanonicalModel):
                 raise ValueError("successful fetch requires non-empty content and metadata")
             if self.error is not None:
                 raise ValueError("successful fetch cannot include an error")
-            expected_quality = "high" if len(self.content.strip()) >= 200 else "low"
+            expected_quality = (
+                "high"
+                if len(self.content.strip()) >= 200 and not is_interstitial(self.content)
+                else "low"
+            )
             if self.content_metadata.quality != expected_quality:
-                raise ValueError("content quality must match normalized content length")
+                raise ValueError("content quality must match normalized content")
         else:
             if self.error is None:
                 raise ValueError("failed or blocked fetch requires an item error")

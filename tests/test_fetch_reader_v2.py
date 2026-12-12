@@ -222,6 +222,10 @@ def test_format_page_header_and_tail() -> None:
     )
     assert "start=" not in complete_text
     assert "(untitled)" in complete_text
+    from dataclasses import replace
+
+    archived = format_fetch_page(replace(complete, sources=("wayback",)))
+    assert "sources: wayback" in archived.splitlines()[0]
 
 
 def test_cache_bounds_entries_fifo() -> None:
@@ -253,3 +257,52 @@ def test_cache_bounds_entries_fifo() -> None:
     asyncio.run(scenario())
     assert module.calls == urls + [urls[0]]
     assert set(reader._cache.keys()) == {urls[0], urls[2]}
+
+
+async def test_same_url_concurrent_read_uses_one_snapshot_and_reports_upstream_limit():
+    import asyncio
+
+    url = "https://example.com/long"
+
+    class Module:
+        calls = 0
+
+        async def fetch(self, request, context, execution):
+            self.calls += 1
+            assert request.content.max_code_points >= 250000
+            await asyncio.sleep(0)
+            item = _result(url, "a" * 250000)
+            item = item.model_copy(
+                update={
+                    "content_metadata": item.content_metadata.model_copy(update={"truncated": True})
+                }
+            )
+            return FetchBatch(items=(item,), meta=FetchMeta(), context=context)
+
+    module = Module()
+    reader = FetchReaderService(module)
+
+    def read(start):
+        return reader.read(url, start=start, context=_context(), execution=_execution())
+
+    a, b = await asyncio.gather(read(0), read(100))
+    assert module.calls == 1
+    assert a.total_chars == b.total_chars == 250000
+    assert a.next_start == 20000
+    assert b.truncated
+    tail = await read(240000)
+    assert tail.content == "a" * 10000 and tail.next_start is None
+    assert "source truncated" in format_fetch_page(tail)
+    assert "250001-250000" not in format_fetch_page(await read(250000))
+
+
+async def test_login_interstitial_is_not_cached_or_returned():
+    url = "https://example.com/article"
+    module = _FakeModule(_result(url, "x" * 600, title="Sign in to continue"))
+    reader = _reader(module)
+    with pytest.raises(ProviderError):
+        await reader.read(url, context=_context(), execution=_execution())
+    module.result = _result(url, "正文" * 300)
+    page = await reader.read(url, context=_context(), execution=_execution())
+    assert page.content == "正文" * 300
+    assert len(module.calls) == 2

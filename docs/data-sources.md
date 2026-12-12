@@ -8,9 +8,9 @@
 
 | 指标 | 数量 |
 |---|---:|
-| Provider packages | **36** |
-| Provider adapters | **36** |
-| Search packages | **32** |
+| Provider packages | **37** |
+| Provider adapters | **37** |
+| Search packages | **33** |
 | LLM Search packages | **0** |
 | Fetch packages | **4** |
 
@@ -33,6 +33,7 @@
 | `europepmc` | `search` | `search:configured` | none | `www.ebi.ac.uk` | no | no |
 | `figshare` | `search` | `search:configured` | none | `api.figshare.com` | no | no |
 | `github` | `search` | `search:always` | optional: `GITHUB_TOKEN` | `api.github.com` | no | no |
+| `google_news` | `search` | `search:configured` | none | `news.google.com` | no | no |
 | `hal` | `search` | `search:configured` | none | `api.archives-ouvertes.fr` | no | no |
 | `huggingface` | `search` | `search:configured` | none | `huggingface.co` | no | no |
 | `iacr` | `search` | `search:configured` | none | `eprint.iacr.org` | no | no |

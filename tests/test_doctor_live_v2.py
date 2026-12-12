@@ -446,3 +446,26 @@ def test_report_used_level_uses_actual_not_requested(live_census_env, monkeypatc
         f"used_level must be the executed level (proxy), got {yahoo.used_level!r}"
     )
     assert "clamped" in yahoo.detail or "bypasses" in yahoo.detail
+
+
+def test_only_limits_network_and_uses_current_config(live_census_env, monkeypatch):
+    from souwen.common_runtime.egress import planner
+
+    previous = planner._planner
+    config = doctor.SouWenConfig(search_provider_timeout=4)
+    monkeypatch.setattr(doctor, "get_config", lambda: config)
+    seen = []
+    real = doctor.build_target_runtime
+
+    def build(cfg):
+        seen.append(cfg)
+        return real(cfg)
+
+    monkeypatch.setattr(doctor, "build_target_runtime", build)
+    reports = doctor.run_live_census(["direct"], only={"brave"})
+    assert seen == [config]
+    assert [v.source for v in reports[0].verdicts] == ["brave"]
+    assert planner._planner is previous
+    with pytest.raises(ValueError, match="Unknown source"):
+        doctor.run_live_census(["direct"], only={"unknown"})
+    assert planner._planner is previous
