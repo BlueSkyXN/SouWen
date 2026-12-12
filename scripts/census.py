@@ -409,6 +409,52 @@ def run_plan(client: Client, plan: list[dict[str, Any]]) -> list[ProbeOutcome]:
     return outcomes
 
 
+def verify_continuation(client: Client, outcomes: list[ProbeOutcome]) -> str:
+    """用本轮已抓到的长页逐段比对全文，续读不计作额外的探测样本。"""
+    sample = next((p for p in outcomes if p.valid and 20_000 < p.result_count < 200_000), None)
+    if sample is None:
+        return "FAIL no long page available"
+
+    def fetch(start: int, size: int) -> dict:
+        status, page = client.json_request(
+            "/fetch",
+            method="POST",
+            payload={"url": sample.query, "start": start, "max_chars": size},
+        )
+        if status != 200 or not isinstance(page, dict):
+            raise CensusError("failed to read page")
+        return page
+
+    try:
+        reference = fetch(0, 200_000)
+        text = reference.get("content")
+        if (
+            not isinstance(text, str)
+            or len(text) != sample.result_count
+            or reference.get("total_chars") != len(text)
+            or reference.get("truncated")
+            or reference.get("next_start") is not None
+        ):
+            return "FAIL incomplete reference"
+        pages = 0
+        for start in range(0, len(text), 20_000):
+            page = fetch(start, 20_000)
+            end = min(start + 20_000, len(text))
+            if (
+                page.get("start") != start
+                or page.get("total_chars") != len(text)
+                or page.get("content") != text[start:end]
+                or page.get("truncated")
+                or page.get("next_start") != (end if end < len(text) else None)
+                or "next_start" not in page
+            ):
+                return f"FAIL {sample.label} offset={start}"
+            pages += 1
+    except CensusError:
+        return f"FAIL {sample.label} read error"
+    return f"PASS {sample.label} chars={len(text)} pages={pages}"
+
+
 def aggregate(outcomes: list[ProbeOutcome], *, mode: str = "sources") -> list[SourceVerdict]:
     verdicts: list[SourceVerdict] = []
     grouped: dict[str, list[ProbeOutcome]] = {}
@@ -447,6 +493,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     ]
     if report["mode"] == "fetch":
         lines.insert(4, f"- Valid pages: {report['valid_count']}/{report['total']} (target: 24/30)")
+        if "continuation" in report:
+            lines.insert(5, f"- Continuation: {report['continuation']}")
     elif report["mode"] == "domains":
         lines.insert(
             4, "- Core domains: web, news, paper, code, community, wiki (target: 9/10 each)"
@@ -523,6 +571,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--label", default="", help="Environment label recorded in the report")
     parser.add_argument("--json-file", type=Path, default=None)
     parser.add_argument("--markdown-report", type=Path, default=None)
+    parser.add_argument(
+        "--verify-continuation", action="store_true", help="Verify long-page slices in fetch mode"
+    )
     parser.add_argument("--request-timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--min-interval", type=float, default=DEFAULT_MIN_INTERVAL_SECONDS)
     parser.add_argument(
@@ -557,6 +608,11 @@ def main(argv: list[str] | None = None) -> int:
         base_url=args.base_url,
         outcomes=outcomes,
     )
+    if args.mode == "fetch" and args.verify_continuation:
+        report["continuation"] = verify_continuation(client, outcomes)
+        print(f"continuation: {report['continuation']}", file=sys.stderr)
+        if report["continuation"].startswith("FAIL"):
+            report["overall"] = "FAIL"
     report["started_at"] = started_at
     report["duration_seconds"] = round(time.perf_counter() - started, 1)
     markdown = render_markdown(report)

@@ -235,6 +235,10 @@
       "kind": "search",
       "domain": "web"
     },
+    "so360": {
+      "kind": "search",
+      "domain": "web"
+    },
     "stackoverflow": {
       "kind": "search",
       "domain": "code"
@@ -247,6 +251,10 @@
       "domain": "wiki"
     },
     "yahoo": {
+      "kind": "search",
+      "domain": "web"
+    },
+    "yahoo_japan": {
       "kind": "search",
       "domain": "web"
     },

@@ -268,3 +268,36 @@ def test_each_fetch_and_whole_sample_use_separate_thresholds(valid, expected):
     assert report["overall"] == expected
     assert sum(v["outcome"] == "PASS" for v in report["verdicts"]) == valid
     assert f"{valid}/30" in census.render_markdown(report)
+
+
+@pytest.mark.parametrize("defect", [None, "gap", "content", "missing_end", "truncated"])
+def test_census_compares_all_continuation_slices_without_counting_extra_samples(defect):
+    text = "甲" * 20000 + "乙" * 20000 + "丙"
+
+    class Client:
+        def json_request(self, path, *, method, payload):
+            start = payload["start"]
+            end = min(start + payload["max_chars"], len(text))
+            result = dict(
+                content=text[start:end],
+                start=start,
+                total_chars=len(text),
+                next_start=end if end < len(text) else None,
+            )
+            if start == 20000:
+                if defect == "gap":
+                    result["next_start"] += 1
+                if defect == "content":
+                    result["content"] = "甲" * 20000
+                if defect == "truncated":
+                    result["truncated"] = True
+            if start == 40000 and defect == "missing_end":
+                result.pop("next_start")
+            return 200, result
+
+    probes = [census.ProbeOutcome("static[0]", "https://example.org", True, result_count=len(text))]
+    result = census.verify_continuation(Client(), probes)
+    assert result.startswith("FAIL" if defect else "PASS")
+    assert len(probes) == 1
+    if not defect:
+        assert "chars=40001 pages=3" in result

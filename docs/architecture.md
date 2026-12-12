@@ -5,7 +5,7 @@ SouWen 3.x 是给 AI Agent 用的免费搜索与抓取工具：只有 `search` �
 在 WARP、代理和无头浏览器下确实能用。
 
 <!-- BEGIN AUTO: REGISTRY SUMMARY -->
-**Provider v2 摘要**：Manifest Registry 从内置 package 发现 **37** 份 manifest、**37** 个 adapter。
+**Provider v2 摘要**：Manifest Registry 从内置 package 发现 **39** 份 manifest、**39** 个 adapter。
 
 Provider Manager 对 manifest、configuration、secret reference 和显式 factory 做 preflight，并按需构造 provider；旧 source registry 不参与启动、路由或文档生成。
 <!-- END AUTO: REGISTRY SUMMARY -->
@@ -68,7 +68,8 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 - 抓取正文路径（IP-pin 的 SSRF 安全请求）同样接入阶梯：direct 被拒升级 proxy，
   验证页、JS 空壳和不足 500 字符的正文可触发浏览器渲染。保留质量较好的正文，
   拒绝缓存验证页。缓存按 URL 和点名源区分，同一页的并发读取共用一次抓取。
-- 搜索按每批最多三个已启用的候选源执行。默认查询取足结果后再等至多 0.5 秒，
+- 搜索按每批最多三个已启用的候选源执行。降级源排在队尾，同批有健康源时最多延后 1 秒启动。
+  默认查询按所有批次累计的去重结果数判断是否取足，取足后再等至多 0.5 秒，
   显式指定多源时等待全部候选或超时。遇到明确的限流等待时间，在到期前暂停调用该源。
 - 浏览器级双重安全：页面级 route 策略（每个 URL 先过 SSRF 校验）+ 连接级
   `PinnedLoopbackProxy`（回环代理把流量 pin 到已校验 IP；配置了 WARP/用户代理时
@@ -90,6 +91,7 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
 在进程内逐出口级别点名探测（搜索源 + 三类抓取 URL），报告记录实际使用的级别；
 程序错误（ERROR）与上游失败（FAIL）分开呈现。单源三次探测中至少两次有效才通过。
 六个核心领域各需通过 10 次中的至少 9 次，抓取需通过 30 页中的至少 24 页。
+体检还会选取一篇已取得的长文，以每段 2 万字符续读到末尾，逐段比对原文和偏移。
 工作流执行成功表示完成了体检，产品是否达标要看报告中的分项判定。
 
 <!-- BEGIN AUTO: CROSS-DOMAIN FETCH SOURCES -->

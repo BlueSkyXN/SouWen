@@ -158,7 +158,7 @@ def test_every_batch_three_factory_dispatches_and_closes(monkeypatch) -> None:
 
     runtime = runtime_module.build_target_runtime(_configured())
     catalog = {item.provider: item for item in runtime.services.provider_items}
-    assert len(catalog) == 37
+    assert len(catalog) == 39
     assert all(catalog[provider_id].availability == "available" for provider_id in _CLIENT_GLOBALS)
 
     from souwen.server.v2_runtime import _discover_source_modules, search_domains_by_provider

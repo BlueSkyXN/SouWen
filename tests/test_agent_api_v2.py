@@ -751,7 +751,7 @@ def test_target_runtime_has_one_default_provider_for_every_public_search_domain(
     expected = {
         "paper": "huggingface",
         "book": "library_of_congress",
-        "web": "yahoo",
+        "web": "yahoo_japan",
         "news": "duckduckgo_news",
         "code": "stackoverflow",
         "community": "juejin",

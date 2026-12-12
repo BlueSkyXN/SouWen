@@ -165,10 +165,39 @@ async def _validated_page(
         await pinned.close()
 
 
+async def _application_text(page, text: str) -> str:
+    """图形应用常把工具名放在可访问标签中，innerText 只留下单个快捷键。"""
+    if not await page.locator("canvas:visible, [role=application]:visible").count():
+        return text
+    controls = page.locator(
+        "button[aria-label]:visible, [role=button][aria-label]:visible, "
+        "a[aria-label]:visible, img[alt]:visible"
+    )
+    labels = await controls.evaluate_all(
+        """nodes => nodes.filter(n => !n.closest('nav, [aria-hidden=true], [hidden]'))
+          .map(n => [(n.getAttribute('aria-label') || n.getAttribute('alt') || '').trim(),
+                     (n.innerText || '').trim()])
+          .filter(([name, key]) => name && name.length <= 160 && key.length <= 1)
+          .slice(0, 80)"""
+    )
+    lines = text.splitlines()
+    seen = {line.strip().casefold() for line in lines}
+    for label, key in labels:
+        if label.casefold() in seen:
+            continue
+        seen.add(label.casefold())
+        if key and lines.count(key) == 1:
+            lines[lines.index(key)] = f"{label} ({key})"
+        else:
+            lines.append(label)
+    return "\n".join(lines)
+
+
 async def _rendered_text(page, timeout_seconds: float) -> str:
-    """异步内容出现后再读取，短页最多额外等待两秒。"""
+    """短页先等两秒，内容仍在变化时最多等四秒。"""
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + min(2.0, timeout_seconds / 3)
+    start = loop.time()
+    deadline = start + min(2.0, timeout_seconds / 3)
     body = page.locator("body")
     text = (await body.inner_text()).strip()
     stable = 0
@@ -176,8 +205,9 @@ async def _rendered_text(page, timeout_seconds: float) -> str:
         await asyncio.sleep(min(0.25, max(0, deadline - loop.time())))
         current = (await body.inner_text()).strip()
         stable = stable + 1 if current == text else 0
-        if current:
+        if current and current != text:
             text = current
+            deadline = min(start + min(4.0, timeout_seconds / 3), loop.time() + 2.0)
     # 优先使用页面标注的正文区域，避免导航和页脚挤占正文。
     main = page.locator("main:visible, [role=main]:visible, article:visible")
     if await main.count():
@@ -188,7 +218,7 @@ async def _rendered_text(page, timeout_seconds: float) -> str:
             candidate = ""
         if len(candidate) >= 500:
             return candidate
-    return text
+    return await _application_text(page, text) if text else text
 
 
 async def fetch_page_content(

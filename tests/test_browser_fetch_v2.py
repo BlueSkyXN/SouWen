@@ -204,3 +204,22 @@ async def test_proxy_drains_both_directions_on_cancel():
         await task
     assert not reading
     writer.close.assert_called_once()
+
+
+async def test_canvas_controls_keep_shortcuts_with_their_names_only_on_graphical_pages():
+    from unittest.mock import AsyncMock, Mock
+
+    canvas = Mock(count=AsyncMock(return_value=1))
+    controls = Mock(
+        evaluate_all=AsyncMock(
+            return_value=[["Draw", "P"], ["Hand", ""], ["Draw", "P"], ["Open", ""]]
+        )
+    )
+    page = Mock()
+    page.locator.side_effect = lambda selector: (
+        canvas if selector.startswith("canvas") else controls
+    )
+    assert await browser_fetch._application_text(page, "Open\nP") == "Open\nDraw (P)\nHand"
+    canvas.count.return_value = 0
+    assert await browser_fetch._application_text(page, "Open\nP") == "Open\nP"
+    controls.evaluate_all.assert_awaited_once()

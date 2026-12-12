@@ -37,8 +37,8 @@ the process remembers the last working level per host. Missing Chromium or a pro
 skips that level.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **37 built-in Provider v2 packages** and **37 capability adapters**.
-  - Search: **33** packages · LLM Search: **0** · Fetch: **4**.
+- **39 built-in Provider v2 packages** and **39 capability adapters**.
+  - Search: **35** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
 ## MCP
@@ -115,6 +115,7 @@ search candidate order (`search_defaults`, refreshed from the census), WARP mode
 (wireproxy / usque / external), and per-source settings for activation, proxies and
 credentials. `sources.<id>.timeout` limits one attempt within the overall request budget.
 
+- `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave and Yahoo supplement sparse results. Explicitly configured source lists keep their order.
 - `news` uses DuckDuckGo News and Google News RSS. Google News links may redirect.
 - `patent` and `videos` have empty default lists. Configure the free credentials, enable
   the provider and add its ID to `search_defaults.patent` or `search_defaults.videos`.

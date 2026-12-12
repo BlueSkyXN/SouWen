@@ -46,8 +46,8 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
 对应级别自动跳过。
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **37 个内置 Provider v2 package**，共 **37 个 capability adapter**。
-  - Search：**33** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
+- **39 个内置 Provider v2 package**，共 **39 个 capability adapter**。
+  - Search：**35** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
 
 ## 接入 MCP
@@ -126,6 +126,7 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 搜索候选顺序（`search_defaults`，随体检更新）、WARP 模式（wireproxy / usque / external）、
 按源设置启用状态、代理和凭据。单源尝试可用 `sources.<id>.timeout` 限时，整次请求仍受总预算限制。
 
+- `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave 和 Yahoo。已有自定义候选列表的部署保留原配置。
 - `news` 默认使用 DuckDuckGo News 和 Google 新闻 RSS。后者返回的链接可能经聚合页跳转。
 - `patent` 和 `videos` 默认候选为空。配置对应的免费凭据、启用源，并将源名填进模板的
   `search_defaults.patent` 或 `search_defaults.videos`，才可按领域搜索。

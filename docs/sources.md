@@ -8,7 +8,7 @@
 > 源码 SHA：`8f9f0ac450353b8ac64d8a59a45b42720e909993`
 > WARP：`warp=on verified after 1 attempts`
 
-汇总：FAIL 2 · PASS 25 · WARN 6 · NOT PROBED 4，共 37 源（其中 33 源有体检结果）。
+汇总：FAIL 2 · PASS 25 · WARN 6 · NOT PROBED 6，共 39 源（其中 33 源有体检结果）。
 
 | 源 | 结果 | 有效/总数 | 备注 |
 |---|---|---|---|
@@ -47,5 +47,7 @@
 | `yahoo` | FAIL | 0/3 | [warp-on] bad_gateway; gateway_timeout |
 | `epo_ops` | NOT PROBED | – | needs free key: EPO_CONSUMER_KEY, EPO_CONSUMER_SECRET |
 | `patentsview` | NOT PROBED | – | needs free key: PATENTSVIEW_API_KEY |
+| `so360` | NOT PROBED | – | not covered by this run |
 | `uspto_odp` | NOT PROBED | – | needs free key: USPTO_API_KEY |
+| `yahoo_japan` | NOT PROBED | – | not covered by this run |
 | `youtube` | NOT PROBED | – | needs free key: YOUTUBE_API_KEY |

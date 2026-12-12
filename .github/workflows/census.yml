@@ -154,7 +154,7 @@ jobs:
             --base-url "http://127.0.0.1:${HOST_PORT}" \
             --bearer-token "$CENSUS_TOKEN" \
             --request-timeout 90 \
-            --mode fetch --label "${{ steps.label.outputs.label }}" \
+            --mode fetch --verify-continuation --label "${{ steps.label.outputs.label }}" \
             --json-file "reports/${{ steps.label.outputs.label }}/fetch.json" \
             --markdown-report "reports/${{ steps.label.outputs.label }}/fetch.md" \
             --summary-file "$GITHUB_STEP_SUMMARY" \
@@ -170,7 +170,9 @@ jobs:
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"census","version":"0"}}}' \
             "http://127.0.0.1:${HOST_PORT}/mcp")
           echo "mcp initialize status: $status"
-          grep -q '"serverInfo"' /tmp/mcp-probe.out && echo "mcp initialize payload OK"
+          test "$status" = "200"
+          grep -q '"serverInfo"' /tmp/mcp-probe.out
+          echo "mcp initialize payload OK"
           noauth=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
             -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"census","version":"0"}}}' \

@@ -887,3 +887,54 @@ async def test_rate_limit_is_remembered_immediately_and_not_extended_by_later_ca
     manager.outcomes[source.adapter_id] = _page(_context(), _item("one", provider="limited"))
     assert (await service.search(request, _context(), _execution())).items
     assert manager.calls == [source.adapter_id, source.adapter_id]
+
+
+async def test_healthy_result_does_not_call_demoted_source_when_already_full():
+    healthy, spare = _selection("healthy"), _selection("spare")
+    manager = _Manager({healthy.adapter_id: _page(_context(), _item("first", provider="healthy"))})
+    service = SearchModuleService(manager, _Selector((spare, healthy)))
+    service._demoted_until["spare"] = time.monotonic() + 60
+    page = await service.search(_limited_request(1), _context(), _execution())
+    assert manager.calls == [healthy.adapter_id]
+    assert page.meta.succeeded == ("healthy",)
+    assert not page.meta.partial
+
+
+async def test_demoted_source_starts_before_slow_peer_times_out():
+    healthy, spare = _selection("healthy"), _selection("spare")
+    fallback_started = asyncio.Event()
+
+    class Manager:
+        async def execute(self, adapter_id, request, context, execution):
+            if adapter_id == healthy.adapter_id:
+                await fallback_started.wait()
+            else:
+                fallback_started.set()
+            provider = adapter_id.removesuffix("-adapter")
+            return _page(context, _item(provider, provider=provider))
+
+    service = SearchModuleService(Manager(), _Selector((spare, healthy)), provider_timeout=0.3)
+    service._demoted_until["spare"] = time.monotonic() + 60
+    page = await service.search(_limited_request(2), _context(), _execution())
+    assert {i.id for i in page.items} == {"healthy", "spare"}
+    assert not page.meta.partial
+
+
+async def test_later_batch_can_stop_when_initial_and_new_results_together_fill_limit():
+    choices = tuple(_selection(x) for x in "abcde")
+    stopped = asyncio.Event()
+
+    class Manager:
+        async def execute(self, adapter_id, request, context, execution):
+            provider = adapter_id.removesuffix("-adapter")
+            if provider == "e":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+            return _page(context, _item(provider, provider=provider))
+
+    service = SearchModuleService(Manager(), _Selector(choices))
+    page = await asyncio.wait_for(service.search(_limited_request(4), _context(), _execution()), 2)
+    assert len(page.items) == 4 and not page.meta.partial
+    assert stopped.is_set()

@@ -162,7 +162,9 @@ _BATCH_FIVE_SEARCH_IDS = (
     "duckduckgo_news",
     "google_news",
     "juejin",
+    "so360",
     "yahoo",
+    "yahoo_japan",
 )
 _BATCH_SIX_SELF_HOSTED_IDS = ("searxng",)
 

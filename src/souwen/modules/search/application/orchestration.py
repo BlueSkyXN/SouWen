@@ -201,17 +201,19 @@ class SearchModuleService:
         execution.raise_if_cancelled_or_expired()
         selections = self._select(request)
         outcomes: list[_ProviderOutcome] = []
-        # 降级源留给补充批次，即便领域只有两三个源也能减少无效调用。
+        # 降级源排在健康源后面，仍共用每批的三个并发名额。
         if request.providers is not None:
             batches = [selections]
+            ready_count = len(selections)
         else:
             now = time.monotonic()
             ready = [s for s in selections if self._demoted_until.get(s.provider.id, 0) <= now]
             deferred = [s for s in selections if self._demoted_until.get(s.provider.id, 0) > now]
+            ordered = tuple(ready + deferred)
+            ready_count = len(ready)
             batches = [
-                tuple(group[i : i + DEFAULT_BATCH_SIZE])
-                for group in (ready, deferred)
-                for i in range(0, len(group), DEFAULT_BATCH_SIZE)
+                ordered[i : i + DEFAULT_BATCH_SIZE]
+                for i in range(0, len(ordered), DEFAULT_BATCH_SIZE)
             ]
         batched = len(batches) > 1
         wanted = request.page.limit if request.page is not None else 8
@@ -222,7 +224,15 @@ class SearchModuleService:
                 unrun.extend(selection for later in batches[index:] for selection in later)
                 break
             execution.raise_if_cancelled_or_expired()
-            current = await self._run_batch(batch, request, context, execution, deadline)
+            current = await self._run_batch(
+                batch,
+                request,
+                context,
+                execution,
+                deadline,
+                outcomes,
+                ready_count - index * DEFAULT_BATCH_SIZE,
+            )
             outcomes.extend(current)
             self._remember(current)
             # 是否继续下一批按去重后的唯一结果数判断：多个源返回同一 URL/标题
@@ -286,6 +296,8 @@ class SearchModuleService:
         context: RequestContext,
         execution: ExecutionContext,
         deadline: float,
+        previous: list[_ProviderOutcome],
+        ready_count: int,
     ) -> list[_ProviderOutcome]:
         """每个源独立计时，超时或上层取消时回收全部未完成任务。"""
 
@@ -310,26 +322,41 @@ class SearchModuleService:
                     selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED)
                 )
 
-        tasks = [asyncio.create_task(run(selection)) for selection in batch]
+        # 同批既有健康源又有降级源时，先给健康源一秒独占时间。提前收齐则
+        # 取消补查，健康源挂起时也不必等它超时才开始第二个十秒的等待。
+        initial = ready_count if 0 < ready_count < len(batch) else len(batch)
+        reserve = batch[initial:]
+        launch_at = time.monotonic() + min(1.0, self._provider_timeout / 3)
+        tasks = [asyncio.create_task(run(selection)) for selection in batch[:initial]]
         pending = set(tasks)
+        wanted = request.page.limit if request.page else 8
         satisfied = False
         try:
-            while pending:
+            while pending or reserve:
+                now = time.monotonic()
+                if reserve and (not pending or now >= launch_at):
+                    if now >= deadline:
+                        break
+                    for selection in reserve:
+                        task = asyncio.create_task(run(selection))
+                        tasks.append(task)
+                        pending.add(task)
+                    reserve = ()
+                until = min(launch_at, deadline) if reserve else deadline
                 done, pending = await asyncio.wait(
                     pending,
-                    timeout=max(0.0, deadline - time.monotonic()),
+                    timeout=max(0.0, until - time.monotonic()),
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                if not done:
+                if not done and time.monotonic() >= deadline:
                     break
-                if pending and request.providers is None:
+                if (pending or reserve) and request.providers is None:
                     finished = [
                         task.result() for task in tasks if task.done() and not task.cancelled()
                     ]
-                    wanted = request.page.limit if request.page else 8
-                    if len(_merge_items(_successful_pages(finished))) >= wanted:
-                        # 留一个短窗口收齐相近结果，避免单个慢源拖住整批。
+                    if len(_merge_items(_successful_pages(previous + finished))) >= wanted:
                         satisfied = True
+                        reserve = ()
                         deadline = min(deadline, time.monotonic() + 0.5)
         finally:
             for task in tasks:
@@ -340,8 +367,11 @@ class SearchModuleService:
             _ProviderOutcome(selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED))
             if task.cancelled() or task in pending
             else task.result()
-            for selection, task in zip(batch, tasks, strict=True)
+            for selection, task in zip(batch[: len(tasks)], tasks, strict=True)
             if not (satisfied and task in pending)
+        ] + [
+            _ProviderOutcome(selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED))
+            for selection in reserve
         ]
 
     async def _execute_selection(
