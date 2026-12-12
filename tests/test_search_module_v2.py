@@ -865,9 +865,13 @@ async def test_cancelled_search_drains_child_and_total_budget_caps_single_batch(
 async def test_rate_limit_is_remembered_immediately_and_not_extended_by_later_calls(monkeypatch):
     from types import SimpleNamespace
     from souwen.modules.search.application import orchestration
+    from souwen.platform.provider_spi import execution
 
+    # 调度器和请求截止时间使用同一时钟，避免依赖测试机已经运行多久。
     now = 100.0
-    monkeypatch.setattr(orchestration, "time", SimpleNamespace(monotonic=lambda: now))
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(orchestration, "time", clock)
+    monkeypatch.setattr(execution, "time", clock)
     source = _selection("limited")
     manager = _Manager(
         {source.adapter_id: ProviderError(ProviderErrorCode.RATE_LIMITED, retry_after_seconds=12)}
