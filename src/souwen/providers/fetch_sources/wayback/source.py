@@ -39,7 +39,10 @@ from souwen.providers.runtime_clients.models import (
     WaybackSaveResult,
     WaybackSnapshot,
 )
-from souwen.providers.runtime_clients.web._extractor_chain import content_quality
+from souwen.providers.runtime_clients.web._extractor_chain import (
+    content_quality,
+    recover_short_html,
+)
 from souwen.providers.runtime_clients.web._html_extract import extract_from_html
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -355,7 +358,9 @@ class WaybackClient(BaseScraper):
             html = snap_resp.text or ""
 
             # Step 4: 委托共享工具提取正文
-            extracted = extract_from_html(html, url)
+            if snap_resp.status_code >= 400:
+                raise ValueError("存档页面不可用")
+            extracted = recover_short_html(html, extract_from_html(html, url))
             content = extracted.get("content", "") or ""
             title = extracted.get("title", "") or ""
             content_format = extracted.get("content_format", "markdown") or "markdown"
@@ -379,6 +384,8 @@ class WaybackClient(BaseScraper):
                     "provider": "wayback",
                     "archive_url": snapshot_url,
                     "timestamp": timestamp,
+                    "egress": getattr(snap_resp, "souwen_egress", None)
+                    or (getattr(snap_resp, "extensions", None) or {}).get("souwen_egress"),
                 },
             )
         except Exception as exc:
@@ -625,6 +632,12 @@ def _project(
     if title is not None and not isinstance(title, str):
         raise ValueError("invalid Wayback title")
     now = datetime.now(timezone.utc)
+    raw = getattr(receipt, "raw", None)
+    egress = raw.get("egress") if isinstance(raw, dict) else None
+    limit = request.content.max_code_points if request.content else None
+    truncated = bool(limit and len(content) > limit)
+    if truncated:
+        content = content[:limit]
     return ProviderFetchResult(
         target=request.target,
         final_url=final,
@@ -634,7 +647,8 @@ def _project(
         content_metadata=ContentMetadata(
             media_type="text/html",
             retrieved_at=now,
-            truncated=False,
+            truncated=truncated,
+            egress=egress if egress in ("direct", "impersonate", "proxy", "browser") else None,
             content_length=len(content.encode()),
             quality=content_quality(content),
         ),

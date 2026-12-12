@@ -11,6 +11,7 @@ _NOTICE = re.compile(
     r"|enable javascript and cookies|(?:sign|log) in to continue|403 forbidden|404 not found"
     r"|please (?:complete|solve) (?:the )?captcha|captcha(?:[ :!]|$)|robot policy"
     r"|we have detected unusual traffic|our systems have detected unusual traffic"
+    r"|click the button below to continue shopping"
     r"|sorry, you have been blocked|there was a problem providing the content you requested"
     r"|page not found(?:$|[.!|])|error page$|sorry\s+something went wrong on our end"
     r"|请完成安全验证|请验证您是真人|请先登录后继续|访问受限(?:[，。 ]|$))",

@@ -140,7 +140,38 @@ async def extract_body(html: str, url: str) -> dict[str, Any]:
                 return third
 
     best = max(candidates, key=lambda item: len(item.get("content") or ""))
-    return best
+    return recover_short_html(html, best)
+
+
+def recover_short_html(html: str, extracted: dict[str, Any]) -> dict[str, Any]:
+    """正文算法会漏掉以文章目录为主体的页面，也会把空壳页的标题当正文。"""
+    from bs4 import BeautifulSoup
+
+    content = (extracted.get("content") or "").strip()
+    if _sufficient(content) or "<" not in html:
+        return extracted
+    doc = BeautifulSoup(html, "lxml")
+    body = doc.body
+    if body is None:
+        return extracted
+    for node in body.select("script, style, template, noscript, svg, [hidden], [aria-hidden=true]"):
+        node.decompose()
+    visible = body.get_text(" ", strip=True)
+    if not visible or is_interstitial(visible, extracted.get("title")):
+        return {**extracted, "content": ""}
+    if is_interstitial(content):
+        return extracted
+    for node in body.select("nav, header, footer, aside, [role=navigation]"):
+        node.decompose()
+    headings = {}
+    for entry in body.select("a[href] h2, a[href] h3, h2 a[href], h3 a[href]"):
+        title = " ".join(entry.stripped_strings)
+        if title and title not in content:
+            headings[title] = None
+    if len(headings) < 3:
+        return extracted
+    listing = "\n".join(f"- {title}" for title in headings)
+    return {**extracted, "content": f"{content}\n\n{listing}".strip()}
 
 
 def looks_like_blocked_content(html: str, content: str | None) -> bool:
