@@ -232,6 +232,42 @@ class _FakeResponse:
         self.extensions: dict[str, str] = {}
 
 
+@pytest.mark.parametrize("ladder", [True, False])
+async def test_429_backoff_counts_time_already_spent_waiting(monkeypatch, ladder):
+    from types import SimpleNamespace
+
+    from souwen.common_runtime.provider_support.scraper import base
+    from souwen.providers.fetch_sources.wayback.source import WaybackClient
+
+    now = 0.0
+    attempts = []
+
+    async def delay(seconds):
+        nonlocal now
+        now += seconds
+
+    async def send(*args, **kwargs):
+        attempts.append(now)
+        return _FakeResponse(429 if len(attempts) <= 2 else 200)
+
+    monkeypatch.setattr(base, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(
+        base, "asyncio", SimpleNamespace(sleep=delay, TimeoutError=asyncio.TimeoutError)
+    )
+    async with WaybackClient() as client:
+        client._egress_enabled = ladder
+        client.min_delay = client.max_delay = 1.0
+        client._backoff_multiplier = 4.0
+        monkeypatch.setattr(client, "_do_request", send)
+        await client._fetch("https://web.archive.org/web/one")
+        # 每个间隔已覆盖指数重试和自适应等待两者，不能再把它们相加。
+        assert attempts == [4.0, 12.0, 28.0]
+        now += 20.0
+        await client._fetch("https://web.archive.org/web/two")
+        # 前一个请求已结束 20 秒，仍保留普通请求的最小间隔。
+        assert attempts[-1] == 49.0
+
+
 class _ScraperHarness:
     """Drive BaseScraper._fetch with a fake _do_request per level."""
 

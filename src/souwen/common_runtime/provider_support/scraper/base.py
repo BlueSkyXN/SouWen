@@ -266,6 +266,7 @@ class BaseScraper:
         self.min_delay = min_delay
         self.max_delay = max_delay
         self._backoff_multiplier = 1.0  # 自适应退避系数，被 429 时翻倍，成功时逐步回落
+        self._last_response_at: float | None = None
         self._fingerprint = get_random_fingerprint()
         config = get_config()
         source_name = getattr(self, "ENGINE_NAME", None)
@@ -403,6 +404,10 @@ class BaseScraper:
         """
         base_delay = random.uniform(self.min_delay, self.max_delay)
         actual_delay = base_delay * self._backoff_multiplier
+        if self._last_response_at is not None and self._backoff_multiplier > 1:
+            # 指数重试、其他处理和空闲时间均已计入两次请求的间隔，保留基础礼貌延迟。
+            elapsed = time.monotonic() - self._last_response_at
+            actual_delay = max(base_delay, actual_delay - elapsed)
         logger.debug("礼貌等待 %.1f 秒", actual_delay)
         await asyncio.sleep(actual_delay)
 
@@ -599,6 +604,7 @@ class BaseScraper:
                 else:
                     resp = await self._do_request(method, url, params, request_headers, data=data)
 
+                self._last_response_at = time.monotonic()
                 if resp.status_code == 429:
                     _respect_retry_after(resp)
                     # 被限流：退避系数翻倍（上限 16x），大幅增加后续请求间隔
@@ -670,6 +676,7 @@ class BaseScraper:
                     )
                 else:
                     resp = await attempt_coro
+                self._last_response_at = time.monotonic()
                 if resp.status_code == 429:
                     _respect_retry_after(resp)
                     self._backoff_multiplier = min(self._backoff_multiplier * 2, 16.0)
