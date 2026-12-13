@@ -102,18 +102,8 @@ search_demote_seconds: 600
 # jina_reader 作为抓取最后兜底（第三方免费服务），默认关闭
 jina_fallback_enabled: false
 
-# ===== Search 有序默认 Provider =====
-# 必须覆盖 SEARCH_DOMAINS 的每一个领域。空列表表示该领域当前没有可用源。
-search_defaults:
-  web: [yahoo_japan, so360, baidu, brave, yahoo]
-  news: [duckduckgo_news, google_news]
-  paper: [huggingface, crossref, openalex, datacite, zenodo, eric, pubmed, figshare, europepmc, hal, doaj, iacr, arxiv, openaire, osti]
-  patent: []
-  book: [library_of_congress, open_library, internet_archive]
-  code: [stackoverflow, github]
-  community: [juejin, coolapk]
-  wiki: [wikipedia]
-  videos: []
+# 省略 search_defaults 时，候选源随版本更新。
+# 如需固定顺序，请复制 souwen.example.yaml 中完整的 search_defaults 表再调整。
 
 # ===== 数据源频道配置 =====
 # 按源名称配置,覆盖全局默认值.
