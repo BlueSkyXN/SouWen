@@ -103,7 +103,10 @@ WAYBACK_FETCH_PROVIDER_SPEC = ClientFetchProviderSpec(
         ClientTransportDeclaration(
             host="web.archive.org",
             protocol="multi_transport",
-            operations=(HttpOperation(method="GET", endpoint="/web/:snapshot/:target"),),
+            operations=(
+                HttpOperation(method="GET", endpoint="/web/:snapshot/:target"),
+                HttpOperation(method="GET", endpoint="/cdx/search/cdx"),
+            ),
         ),
     ),
     target_contract="public_url",
@@ -314,6 +317,40 @@ class WaybackClient(BaseScraper):
                 error=str(exc),
             )
 
+    async def _cdx_rows(self, params: dict[str, Any], timeout: float) -> list:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+            response = await client.get(f"{self.BASE_URL}/cdx/search/cdx", params=params)
+            if response.status_code == 429:
+                HttpTransport._check_response(response)
+            response.raise_for_status()
+            return response.json()
+
+    async def _last_html_capture(self, url: str, timeout: float) -> str | None:
+        """最近记录没有正文时，只查一次同一 URL 最新的成功 HTML 快照。"""
+        rows = await self._cdx_rows(
+            {
+                "url": url,
+                "output": "json",
+                "matchType": "exact",
+                "filter": ["statuscode:200", "mimetype:text/html"],
+                "limit": -1,
+            },
+            timeout,
+        )
+        if len(rows) != 2 or not all(isinstance(row, list) for row in rows):
+            return None
+        # 直接核对原始列。公开列表接口对缺失状态码的兼容默认值不能作为成功证据。
+        capture = dict(zip(rows[0], rows[1]))
+        timestamp = str(capture.get("timestamp", ""))
+        if (
+            capture.get("original") == url
+            and str(capture.get("statuscode")) == "200"
+            and capture.get("mimetype") == "text/html"
+            and re.fullmatch(r"[0-9]{14}", timestamp)
+        ):
+            return timestamp
+        return None
+
     async def fetch(self, url: str, timeout: float = 30.0) -> FetchResult:
         """查询最新存档快照并抓取原始 HTML
 
@@ -353,6 +390,13 @@ class WaybackClient(BaseScraper):
                     raw={"provider": "wayback"},
                 )
 
+            # Availability 会把 204/205 也标为 available，这些记录没有可读正文。
+            if str(closest.get("status")) in {"204", "205"}:
+                timestamp = await self._last_html_capture(url, timeout)
+                if not timestamp:
+                    raise ValueError("该 URL 没有可用的 HTML 存档")
+                snapshot_url = f"{self.BASE_URL}/web/{timestamp}/{url}"
+
             # Step 2: 注入 id_ 修饰符获取无注入的原始 HTML
             raw_snapshot_url = self._to_raw_snapshot_url(snapshot_url)
 
@@ -361,7 +405,7 @@ class WaybackClient(BaseScraper):
             html = snap_resp.text or ""
 
             # Step 4: 委托共享工具提取正文
-            if snap_resp.status_code >= 400:
+            if snap_resp.status_code != 200:
                 raise ValueError("存档页面不可用")
             extracted = recover_short_html(html, extract_from_html(html, url))
             content = extracted.get("content", "") or ""
@@ -512,13 +556,7 @@ class WaybackClient(BaseScraper):
                 params["collapse"] = collapse
 
             # 调用 CDX API
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.get(
-                    "https://web.archive.org/cdx/search/cdx",
-                    params=params,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            data = await self._cdx_rows(params, timeout)
 
             # 解析 CDX 响应
             # CDX JSON 格式：第一行是字段名数组，后续每行是值数组
