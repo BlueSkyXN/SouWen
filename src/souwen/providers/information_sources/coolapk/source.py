@@ -120,7 +120,7 @@ def build_provider(
         max_retries=config.max_retries,
     ):
         client = CoolapkClient(follow_redirects=False)
-    client._ddg_client = DuckDuckGoClient()
+        client._ddg_client = DuckDuckGoClient()
     return CoolapkSearchProvider(
         _RuntimeClientAdapter(client),
         enabled=bool(configuration["enabled"]),

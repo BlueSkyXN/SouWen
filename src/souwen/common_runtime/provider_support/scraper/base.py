@@ -325,7 +325,7 @@ class BaseScraper:
 
         self._egress_source_id = source_name
         self._egress_bounds = egress_bounds_for(source_name or "")
-        self._egress_planner = get_egress_planner()
+        self._egress_planner = get_egress_planner(proxy_provider=lambda: proxy)
         self._egress_enabled = True
         self._level_httpx_direct: httpx.AsyncClient | None = None
         self._level_curl_no_proxy: Any = None
@@ -336,12 +336,14 @@ class BaseScraper:
             self._curl_session = CurlAsyncSession(
                 impersonate=self._fingerprint.impersonate,
                 proxy=proxy,
+                trust_env=False,
                 timeout=request_timeout,
             )
         else:
             self._httpx_client = httpx.AsyncClient(
                 timeout=httpx.Timeout(request_timeout),
                 proxy=proxy,
+                trust_env=False,
                 follow_redirects=follow_redirects,
             )
 
@@ -460,8 +462,6 @@ class BaseScraper:
             bounds = self._egress_planner.effective_bounds(self._egress_bounds)
             decision = self._egress_planner.plan(urlsplit(url).hostname or "", self._egress_bounds)
             egress_level = decision.level
-            if decision.proxy is not None and egress_level is EgressLevel.PROXY:
-                self._proxy = decision.proxy
             # 解析请求的级别天花板是 PROXY（浏览器不属于本方法）；
             # 未解析请求原样走四级。起步级已达天花板时（如无代理环境
             # IMPERSONATE 即有效上限），解析请求没有可爬空间，直接走
@@ -530,7 +530,7 @@ class BaseScraper:
                             climbs += 1
                             egress_level = EgressLevel(int(egress_level) + 1)
                             if egress_level is EgressLevel.PROXY:
-                                # 初次计划可能只选了直连，升级时重新解析可用代理。
+                                # 当前源没有代理时，跳过代理级别。
                                 next_step = self._egress_planner.plan(
                                     urlsplit(url).hostname or "",
                                     EgressBounds(
@@ -538,8 +538,6 @@ class BaseScraper:
                                     ),
                                 )
                                 egress_level = next_step.level
-                                if next_step.proxy:
-                                    self._proxy = next_step.proxy
                             last_error = exc
                             logger.info(
                                 "egress 升级到 %s 重试 %s",
@@ -751,6 +749,7 @@ class BaseScraper:
             self._level_httpx_direct = httpx.AsyncClient(
                 timeout=httpx.Timeout(self._request_timeout),
                 proxy=None,
+                trust_env=False,
                 follow_redirects=self._follow_redirects,
             )
         return self._level_httpx_direct
@@ -765,6 +764,7 @@ class BaseScraper:
                 self._level_curl_no_proxy = CurlAsyncSession(
                     impersonate=self._fingerprint.impersonate,
                     proxy=None,
+                    trust_env=False,
                     timeout=self._request_timeout,
                 )
             return self._level_curl_no_proxy
@@ -772,6 +772,7 @@ class BaseScraper:
             self._level_curl_proxy = CurlAsyncSession(
                 impersonate=self._fingerprint.impersonate,
                 proxy=proxy,
+                trust_env=False,
                 timeout=self._request_timeout,
             )
         return self._level_curl_proxy
@@ -974,6 +975,7 @@ class BaseScraper:
                 )
             async with httpx.AsyncClient(
                 proxy=self._proxy,
+                trust_env=False,
                 timeout=self._request_timeout,
                 follow_redirects=self._follow_redirects,
             ) as client:

@@ -149,6 +149,34 @@ async def test_module_rejects_unknown_or_non_fetch_provider_override() -> None:
         assert caught.value.code is ProviderErrorCode.INVALID_REQUEST
 
 
+@pytest.mark.parametrize("strategy", ["fanout", "fallback"])
+async def test_disabled_fetch_adapter_does_not_drop_other_results(strategy):
+    browser = _BrowserExecutor()
+    manager = _RecordingManager()
+    service = FetchModuleService(
+        manager,
+        provider_adapter_ids={"other": "other-fetch"},
+        browser_executor=browser,
+        unavailable_adapters=frozenset({"builtin-fetch"}),
+    )
+    batch = await service.fetch(
+        FetchRequest(
+            targets=("https://example.com/article",),
+            providers=(
+                ProviderRef(id="builtin-fetch", kind="fetch"),
+                ProviderRef(id="other", kind="fetch"),
+            ),
+            strategy=strategy,
+        ),
+        RequestContext(request_id="mixed"),
+        ExecutionContext.with_timeout(5),
+    )
+    assert manager.adapter_ids == ["other-fetch"]
+    assert not browser.targets
+    assert batch.items[-1].status == "success"
+    assert batch.items[-1].provenance[-1].provider == "other"
+
+
 @pytest.mark.asyncio
 async def test_module_fanout_returns_one_outcome_per_target_and_provider() -> None:
     manager = _RecordingManager()
@@ -434,9 +462,11 @@ async def test_fetch_timeout_allows_fallback_and_records_actual_provider():
                 await asyncio.Event().wait()
             return await super().execute(adapter_id, request, request_context, execution)
 
+    browser = _BrowserExecutor()
     service = FetchModuleService(
         Manager(),
         provider_timeouts={"builtin-fetch": 0.03},
+        browser_executor=browser,
         last_resort_providers=(("archive", "archive-fetch"),),
     )
     result = await asyncio.wait_for(
@@ -451,6 +481,39 @@ async def test_fetch_timeout_allows_fallback_and_records_actual_provider():
         ("builtin-fetch", "failed"),
         ("archive", "success"),
     ]
+    assert not browser.targets
+
+
+async def test_static_and_browser_share_deadline_and_keep_existing_body():
+    import asyncio
+
+    deadlines = []
+
+    class Manager(_Manager):
+        async def execute(self, adapter_id, request, context, execution):
+            deadlines.append(execution.deadline_monotonic)
+            return await super().execute(adapter_id, request, context, execution)
+
+    class Browser:
+        async def fetch(self, request, context, execution):
+            deadlines.append(execution.deadline_monotonic)
+            await asyncio.Event().wait()
+
+    parent = ExecutionContext.with_timeout(10)
+    service = FetchModuleService(
+        Manager(), browser_executor=Browser(), provider_timeouts={"builtin-fetch": 0.25}
+    )
+    batch = await asyncio.wait_for(
+        service.fetch(
+            FetchRequest(targets=("https://example.org/short",)),
+            RequestContext(request_id="browser-deadline"),
+            parent,
+        ),
+        2,
+    )
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1] < parent.deadline_monotonic
+    assert batch.items[0].content == "short"
+    assert batch.items[0].provenance[-1].outcome == "failed"
 
 
 async def test_failed_fallback_reports_final_provider():

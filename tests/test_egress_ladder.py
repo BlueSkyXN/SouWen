@@ -109,6 +109,74 @@ def test_planner_ceiling_respects_max_level() -> None:
     assert planner.effective_bounds(bounds).max_level is EgressLevel.IMPERSONATE
 
 
+@pytest.mark.parametrize(
+    ("source", "global_proxy", "policy", "expected"),
+    [
+        *[
+            (name, "http://global.test:8000", "none", [None])
+            for name in (
+                "so360",
+                "yahoo_japan",
+                "baidu",
+                "brave",
+                "yahoo",
+                "google_news",
+                "coolapk",
+            )
+        ],
+        (
+            "so360",
+            "http://global.test:8000",
+            "http://source.test:8001",
+            [None, "http://source.test:8001"],
+        ),
+        ("so360", None, "http://source.test:8001", [None, "http://source.test:8001"]),
+        ("so360", "http://global.test:8000", "inherit", [None, "http://global.test:8000"]),
+    ],
+)
+async def test_runtime_proxy_policy_reaches_transport_on_403(
+    monkeypatch, source, global_proxy, policy, expected
+):
+    from unittest.mock import AsyncMock
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.egress import planner
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+    from souwen.config import SouWenConfig
+    from souwen.platform.provider_spi import ProviderError
+    from souwen.server.v2_runtime import build_target_runtime, search_domains_by_provider
+
+    calls = []
+    cfg = SouWenConfig(proxy=global_proxy, sources={source: {"proxy": policy}})
+    shared = EgressPlanner(
+        EgressMemory(), proxy_provider=cfg.get_proxy, browser_available=lambda: False
+    )
+    monkeypatch.setattr(planner, "_planner", shared)
+
+    def session(self, *, proxy):
+        calls.append(proxy)
+        return AsyncMock(request=AsyncMock(return_value=_FakeResponse(403)))
+
+    monkeypatch.setattr(BaseScraper, "_lazy_curl", session)
+    monkeypatch.setattr(BaseScraper, "_polite_delay", AsyncMock())
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        domain = search_domains_by_provider()[source]
+        for _ in range(2):
+            calls.clear()
+            try:
+                result = await runtime.search("query", domain=domain, providers=(source,))
+            except ProviderError:
+                pass
+            else:
+                assert not result.results
+            assert calls == expected
+            # 再次请求可能直接从上次失败后的最高级别开始。
+            expected = expected[-1:]
+    finally:
+        await runtime.close()
+
+
 def test_effective_bounds_lower_ceiling_without_browser() -> None:
     memory = EgressMemory(clock=lambda: 0.0)
     bounds = egress_bounds_for("duckduckgo")  # max = BROWSER
@@ -120,6 +188,20 @@ def test_effective_bounds_lower_ceiling_without_browser() -> None:
 
     # Chromium 缺失：browser 级不参与，天花板回到 PROXY
     assert planner.effective_bounds(bounds).max_level is EgressLevel.PROXY
+
+
+def test_warp_reload_applies_to_inherited_proxy_only(monkeypatch):
+    from souwen.config import SouWenConfig
+    from souwen.providers.information_sources.so360.source import MANIFEST
+    from souwen.server import v2_runtime
+
+    for policy in ("inherit", "none", "http://source.test:8001"):
+        config = SouWenConfig(warp_enabled=True, sources={"so360": {"proxy": policy}})
+        current = config
+        monkeypatch.setattr(v2_runtime, "get_config", lambda: current)
+        resolve = v2_runtime._proxy_resolver(config, MANIFEST)
+        current = config.model_copy(update={"proxy": "socks5://localhost:1080"})
+        assert resolve() == current.resolve_proxy("so360")
 
 
 class _FakeResponse:

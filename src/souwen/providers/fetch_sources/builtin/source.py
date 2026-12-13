@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
+from souwen.common_runtime.channel_overrides import without_source_channel_overrides
 from souwen.common_runtime.errors import SouWenError
 from souwen.common_runtime.transport.errors import RateLimitError, SourceUnavailableError
 from souwen.config import SouWenConfig
@@ -267,11 +268,10 @@ def build_provider(
     config: SouWenConfig,
     reviewed_proxy: str | None,
 ) -> Any:
-    del secrets, reviewed_proxy
-    return BuiltinFetchProvider(
-        BuiltinFetcherClient(respect_robots_txt=config.respect_robots_txt),
-        enabled=bool(configuration["enabled"]),
-    )
+    del secrets
+    with without_source_channel_overrides(proxy=reviewed_proxy, timeout_seconds=config.timeout):
+        client = BuiltinFetcherClient(respect_robots_txt=config.respect_robots_txt)
+    return BuiltinFetchProvider(client, enabled=bool(configuration["enabled"]))
 
 
 MANIFEST = BUILTIN_FETCH_MANIFEST

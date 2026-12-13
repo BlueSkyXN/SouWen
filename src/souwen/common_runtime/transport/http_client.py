@@ -46,6 +46,7 @@ class HttpTransport:
             headers=headers,
             timeout=httpx.Timeout(timeout),
             proxy=proxy,
+            trust_env=False,
             follow_redirects=follow_redirects,
             limits=httpx.Limits(
                 max_connections=100,

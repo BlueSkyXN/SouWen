@@ -6,6 +6,7 @@ import inspect
 import importlib
 import os
 import pkgutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -13,10 +14,10 @@ from pydantic import Field, model_validator
 
 from souwen import __version__
 from souwen.common_runtime.observability import get_request_id, get_source_sha
-from souwen.config import SouWenConfig
+from souwen.config import SouWenConfig, get_config
 from souwen.server.browser_executor import InProcessBrowserFetchExecutor
 from souwen.modules.fetch.api import FetchModuleService
-from souwen.modules.fetch.application.orchestration import SiteHandler
+from souwen.modules.fetch.application.orchestration import BUILTIN_FETCH_ADAPTER_ID, SiteHandler
 from souwen.modules.search.api import SearchModuleService
 from souwen.modules.search.application import (
     OrderedSearchProviderSelector,
@@ -338,7 +339,9 @@ def _secret_resolver(config: SouWenConfig):
     return resolve
 
 
-def _browser_client() -> InProcessBrowserFetchExecutor | None:
+def _browser_client(
+    *, proxy_provider: Callable[[], str | None]
+) -> InProcessBrowserFetchExecutor | None:
     """Browser Worker 已并入主进程（SPEC 5.6）：Playwright 可用即启用浏览器级。
 
     未安装 Playwright/Chromium 时返回 None，阶梯在前三级内工作，不报启动错误。
@@ -347,7 +350,7 @@ def _browser_client() -> InProcessBrowserFetchExecutor | None:
 
     if not chromium_available():
         return None
-    return InProcessBrowserFetchExecutor()
+    return InProcessBrowserFetchExecutor(proxy_provider=proxy_provider)
 
 
 def _validate_transport_configuration(configuration, *, provider_id: str) -> None:
@@ -468,6 +471,20 @@ def _publish_egress_bounds(manifests) -> None:
         return
 
 
+def _proxy_resolver(config: SouWenConfig, manifest: ProviderManifest) -> Callable[[], str | None]:
+    if not manifest.network.proxy_supported:
+        return lambda: None
+    proxy = config.resolve_proxy(manifest.id)
+    # 服务启动后 WARP 才可能就绪。只有继承全局设置的服务端来源跟随这次重载。
+    if (
+        config.warp_enabled
+        and config.get_source_config(manifest.id).proxy.strip().lower() == "inherit"
+        and config is get_config()
+    ):
+        return lambda: get_config().get_proxy()
+    return lambda: proxy
+
+
 def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
     manager = ProviderManager(
         config_resolver=_configuration_resolver(config),
@@ -478,28 +495,28 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
     # 它自己包里的 register.py；这里没有任何源 id 分支。
     register_modules = _discover_source_modules()
     fetch_adapter_ids: dict[str, str] = {}
+    fetch_proxies: dict[str, Callable[[], str | None]] = {}
     discovered_manifests: list[ProviderManifest] = []
     for module in register_modules:
         manifest = module.MANIFEST
         spec = getattr(module, "SPEC", None)
         if spec is not None:
             validate_spec_manifest(spec, manifest)
-        reviewed_proxy = (
-            config.resolve_proxy(manifest.id) if manifest.network.proxy_supported else None
-        )
+        resolve_proxy = _proxy_resolver(config, manifest)
         build_provider = module.build_provider
         provider_type = module.PROVIDER_TYPE
         for adapter in manifest.adapters:
             manager.register_factory(
                 package_id=manifest.id,
                 export=adapter.export,
-                factory=lambda configuration, secrets, build_provider=build_provider, cfg=config, proxy=reviewed_proxy: (
-                    build_provider(configuration, secrets, cfg, proxy)
+                factory=lambda configuration, secrets, build_provider=build_provider, cfg=config, proxy=resolve_proxy: (
+                    build_provider(configuration, secrets, cfg, proxy())
                 ),
                 provider_type=provider_type,
             )
             if adapter.capability == "fetch":
                 fetch_adapter_ids[manifest.id] = adapter.id
+                fetch_proxies[adapter.id] = resolve_proxy
         discovered_manifests.append(manifest)
 
     manager.discover(tuple(discovered_manifests))
@@ -510,7 +527,8 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
     # 导致 browser 级永远拿不到执行证据。
     _publish_egress_bounds(discovered_manifests)
 
-    search_selector = _build_search_selector(config, set(manager.eligible_adapter_ids))
+    eligible = set(manager.eligible_adapter_ids)
+    search_selector = _build_search_selector(config, eligible)
     provider_timeouts = {
         name: channel.timeout
         for name, channel in config.sources.items()
@@ -525,7 +543,7 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
         demote_after=config.search_demote_after,
         demote_seconds=config.search_demote_seconds,
     )
-    browser_client = _browser_client()
+    browser_client = _browser_client(proxy_provider=fetch_proxies[BUILTIN_FETCH_ADAPTER_ID])
 
     # 站点处理器与兜底顺序由源模块声明（SPEC 4.1/4.4、7），此处只做发现与组装。
     site_handlers = tuple(
@@ -553,6 +571,7 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
     fetch = FetchModuleService(
         manager,
         provider_adapter_ids=fetch_adapter_ids,
+        unavailable_adapters=frozenset(fetch_adapter_ids.values()) - eligible,
         provider_timeouts=provider_timeouts,
         browser_executor=browser_client,
         site_handlers=site_handlers,

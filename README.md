@@ -124,7 +124,14 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 
 最小配置即可运行（全部零 Key 源）。`souwen.example.yaml` 是完整模板：
 搜索候选顺序（`search_defaults`，随体检更新）、WARP 模式（wireproxy / usque / external）、
-按源设置启用状态、代理和凭据。单源尝试可用 `sources.<id>.timeout` 限时，整次请求仍受总预算限制。
+按源设置启用状态、代理和凭据。省略 `search_defaults` 即可跟随版本更新。加载仍含空
+`images` 项且整张候选表与历史默认模板一致的 YAML 时，程序使用当前默认表，保留原文件。
+自定义列表保留原顺序，论文列表中的已退役项 `semantic_scholar` 会跳过并提示。
+
+- `sources.<id>.proxy` 控制支持代理的源在升级出口时使用的代理。`inherit` 继承全局配置，
+  `none` 禁用代理，也可指定代理地址。浏览器上游支持 SOCKS5。
+- `sources.<id>.timeout` 限制单源尝试的秒数。`builtin-fetch` 的静态请求与浏览器渲染
+  共用这段时间。禁用该源后，浏览器也不会代它抓取。
 
 - `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave 和 Yahoo。已有自定义候选列表的部署保留原配置。
 - `news` 默认使用 DuckDuckGo News 和 Google 新闻 RSS。后者返回的链接可能经聚合页跳转。

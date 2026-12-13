@@ -113,7 +113,17 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 Zero-key sources run with no configuration. `souwen.example.yaml` is the full template:
 search candidate order (`search_defaults`, refreshed from the census), WARP modes
 (wireproxy / usque / external), and per-source settings for activation, proxies and
-credentials. `sources.<id>.timeout` limits one attempt within the overall request budget.
+credentials. Omit `search_defaults` to follow future defaults. When the entire YAML
+candidate table matches a previous template with an empty `images` entry, SouWen
+uses the current defaults without rewriting the file. Custom lists retain their order.
+The retired `semantic_scholar` entry in a paper list is skipped with a warning.
+
+- For proxy-capable sources, `sources.<id>.proxy` selects the proxy for fallback.
+  Use `inherit` for the global setting, `none` to disable proxies, or an explicit URL.
+  Browser requests support a SOCKS5 upstream.
+- `sources.<id>.timeout` limits one source attempt in seconds. Static retrieval and
+  browser rendering share the same `builtin-fetch` budget. Disabling this source also
+  disables its browser fallback.
 
 - `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave and Yahoo supplement sparse results. Explicitly configured source lists keep their order.
 - `news` uses DuckDuckGo News and Google News RSS. Google News links may redirect.

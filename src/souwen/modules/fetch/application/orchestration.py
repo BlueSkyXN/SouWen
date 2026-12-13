@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from souwen.common_runtime.content import is_interstitial
@@ -102,6 +103,7 @@ class FetchModuleService:
         provider_adapter_ids: Mapping[str, str] | None = None,
         browser_executor: BrowserFetchExecutor | None = None,
         *,
+        unavailable_adapters: frozenset[str] = frozenset(),
         provider_timeouts: Mapping[str, float] | None = None,
         site_handlers: tuple[SiteHandler, ...] = (),
         last_resort_providers: tuple[tuple[str, str], ...] = (),
@@ -120,6 +122,7 @@ class FetchModuleService:
         ):
             raise ValueError("provider and adapter IDs must not be blank")
         self._browser_executor = browser_executor
+        self._unavailable_adapters = unavailable_adapters
         self._provider_timeouts = provider_timeouts or {}
         self._site_handlers = site_handlers
         self._last_resort = tuple(
@@ -188,10 +191,15 @@ class FetchModuleService:
 
         chain: list[_ProviderSelection] = []
         for handler in self._site_handlers:
-            if handler.matches(target):
+            if handler.adapter_id not in self._unavailable_adapters and handler.matches(target):
                 chain.append(_ProviderSelection(handler.provider_id, handler.adapter_id))
-        chain.append(_ProviderSelection(self._adapter_id, self._adapter_id))
-        chain.extend(self._last_resort)
+        builtin = _ProviderSelection(self._adapter_id, self._adapter_id)
+        if self._adapter_id not in self._unavailable_adapters:
+            chain.append(builtin)
+        if not chain:
+            # 没有可用的主抓取源时，返回本目标的失败，避免直接把 URL 发给存档服务。
+            return (builtin,)
+        chain.extend(s for s in self._last_resort if s.adapter_id not in self._unavailable_adapters)
         return tuple(chain)
 
     async def _fetch_target_with_fallback(
@@ -258,15 +266,26 @@ class FetchModuleService:
             content=request.content,
             policy=request.policy,
         )
+        if adapter_id in self._unavailable_adapters:
+            error = ProviderError(
+                ProviderErrorCode.PROVIDER_UNAVAILABLE, provider_id=selection.provider_id
+            )
+            return _TargetOutcome(
+                _failed_result(target_request, context, selection.provider_id, error), error
+            )
+        # 同一源的静态请求和浏览器渲染共用截止时间，后续源保留原请求的剩余预算。
+        timeout = self._provider_timeouts.get(selection.provider_id)
+        if timeout is not None:
+            execution = replace(
+                execution,
+                deadline_monotonic=min(execution.deadline_monotonic, time.monotonic() + timeout),
+            )
         try:
-            timeout = self._provider_timeouts.get(selection.provider_id)
             attempt = self._manager.execute(adapter_id, target_request, context, execution)
             if timeout is None:
                 builtin_result = await attempt
             else:
-                builtin_result = await asyncio.wait_for(
-                    attempt, min(timeout, execution.remaining_seconds)
-                )
+                builtin_result = await asyncio.wait_for(attempt, execution.remaining_seconds)
             builtin_error = None
         except asyncio.TimeoutError:
             builtin_error = ProviderError(
@@ -304,7 +323,7 @@ class FetchModuleService:
         try:
             # 给结果选优和返回留出余量，浏览器超时后仍可交付已有静态正文。
             remaining = execution.remaining_seconds - 0.05
-            if remaining <= 0:
+            if remaining <= 0 or execution.cancelled:
                 return _TargetOutcome(builtin_result, builtin_error)
             browser_result = await asyncio.wait_for(
                 self._browser_executor.fetch(target_request, context, execution), timeout=remaining

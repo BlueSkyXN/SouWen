@@ -1080,3 +1080,62 @@ def test_http_only_adds_truncation_flag_when_upstream_limited():
         _app(runtime).post("/fetch", json={"url": "https://example.com/a"}).json()["truncated"]
         is True
     )
+
+
+@pytest.mark.parametrize("provider", [None, "builtin-fetch"])
+async def test_disabled_builtin_never_launches_browser_or_implicit_archive(monkeypatch, provider):
+    from unittest.mock import AsyncMock
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.provider_support import browser_fetch
+
+    monkeypatch.setattr(browser_fetch, "chromium_available", lambda: True)
+    cfg = SouWenConfig(sources={"builtin-fetch": {"enabled": False}})
+    target = build_target_runtime(cfg)
+    browser = AsyncMock()
+    manager = AsyncMock()
+    monkeypatch.setattr(target.manager, "execute", manager)
+    monkeypatch.setattr(target.browser_client, "fetch", browser)
+    runtime = AgentRuntime(target, cfg)
+    try:
+        with pytest.raises(ProviderError) as caught:
+            await runtime.fetch("https://example.org/a", provider=provider)
+        assert caught.value.code is ProviderErrorCode.PROVIDER_UNAVAILABLE
+        manager.assert_not_awaited()
+        browser.assert_not_awaited()
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("policy", ["none", "socks5://source.test:9000"])
+async def test_builtin_static_and_browser_share_reviewed_proxy(monkeypatch, policy):
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.provider_support import browser_fetch
+    from souwen.providers.runtime_clients.web.builtin import BuiltinFetcherClient
+    from souwen.server import browser_executor
+
+    seen = []
+
+    async def static(self, *args, **kwargs):
+        seen.append(self._proxy)
+        raise ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE)
+
+    async def rendered(url, *, proxy, **kwargs):
+        seen.append(proxy)
+        return browser_fetch.BrowserPageOutcome(
+            url, "Title", "content " * 100, "text/html", None, False
+        )
+
+    monkeypatch.setattr(browser_fetch, "chromium_available", lambda: True)
+    monkeypatch.setattr(BuiltinFetcherClient, "fetch", static)
+    monkeypatch.setattr(browser_executor, "fetch_page_content", rendered)
+    cfg = SouWenConfig(
+        proxy="http://global.test:8000", sources={"builtin-fetch": {"proxy": policy}}
+    )
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        page = await runtime.fetch("https://example.org/a", provider="builtin-fetch")
+        assert page.egress == "browser"
+        assert seen == [cfg.resolve_proxy("builtin-fetch")] * 2
+    finally:
+        await runtime.close()
