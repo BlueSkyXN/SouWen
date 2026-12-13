@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from typing import Any
 
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
-from souwen.common_runtime.transport.errors import SourceUnavailableError
+from souwen.common_runtime.transport.errors import RateLimitError, SourceUnavailableError
 from souwen.providers.runtime_clients.web.ddg_utils import extract_vqd, parse_next_offset
 
 logger = logging.getLogger("souwen.providers.runtime_clients.web.ddg_json")
@@ -61,6 +61,8 @@ class DDGJsonClient(BaseScraper):
                 return None
             content = resp.content if hasattr(resp, "content") else resp.text.encode()
             return extract_vqd(content, keywords)
+        except RateLimitError:
+            raise
         except Exception as e:
             logger.warning("VQD 获取异常: %s", e)
             return None
@@ -83,6 +85,8 @@ class DDGJsonClient(BaseScraper):
                 pre = BeautifulSoup(resp.text, "lxml").find("pre")
                 return json.loads(pre.get_text()) if pre else None
             return resp.json()
+        except RateLimitError:
+            raise
         except Exception as e:
             logger.warning("DDG JSON 请求失败: %s", e)
             return None
@@ -110,7 +114,12 @@ class DDGJsonClient(BaseScraper):
         params = dict(base_params)
 
         for page in range(pages):
-            data = await self._fetch_json_page(params)
+            try:
+                data = await self._fetch_json_page(params)
+            except RateLimitError:
+                if not all_results:
+                    raise
+                break
             if not isinstance(data, dict) or not isinstance(data.get("results"), list):
                 if not all_results:
                     raise SourceUnavailableError("DuckDuckGo 未返回有效的搜索结果页，请稍后重试")

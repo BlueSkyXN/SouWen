@@ -204,6 +204,26 @@ def test_warp_reload_applies_to_inherited_proxy_only(monkeypatch):
         assert resolve() == current.resolve_proxy("so360")
 
 
+async def test_explicit_wait_on_later_page_preserves_results_and_pauses_the_source(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from souwen.providers.information_sources.duckduckgo_news.source import DuckDuckGoNewsClient
+
+    first = httpx.Response(200, json={"results": [{"title": "One"}], "next": "/news.js?s=5"})
+    limited = httpx.Response(429, headers={"Retry-After": "30"})
+    async with DuckDuckGoNewsClient() as client:
+        request = AsyncMock(side_effect=[first, limited])
+        monkeypatch.setattr(client, "_do_request", request)
+        monkeypatch.setattr(client, "_polite_delay", AsyncMock())
+        assert await client._paginated_search("sample", {}, 5) == [{"title": "One"}]
+        with pytest.raises(RateLimitError) as caught:
+            await client._get_vqd("next")
+        assert 0 < caught.value.retry_after <= 30
+        assert request.await_count == 2
+
+
 class _FakeResponse:
     def __init__(self, status_code: int = 200, text: str = "ok") -> None:
         self.status_code = status_code

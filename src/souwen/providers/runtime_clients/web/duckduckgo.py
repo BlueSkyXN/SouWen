@@ -20,6 +20,7 @@ from lxml import html as lxml_html
 
 from souwen.providers.runtime_clients.models import WebSearchResult, WebSearchResponse
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+from souwen.common_runtime.transport.errors import RateLimitError
 from souwen.providers.runtime_clients.web.ddg_utils import (
     normalize_url,
     normalize_text,
@@ -132,6 +133,10 @@ class DuckDuckGoClient(BaseScraper):
                     break
                 form_data = next_data
 
+            except RateLimitError:
+                if not results:
+                    raise
+                break
             except Exception as e:
                 logger.warning("DDG 第 %d 页请求失败: %s", page + 1, e)
                 break

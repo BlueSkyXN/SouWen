@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+from souwen.common_runtime.transport.errors import RateLimitError
 from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import (
     ClientSearchProviderSpec,
@@ -218,6 +219,10 @@ class JuejinClient(BaseScraper):
 
                 cursor = next_cursor
 
+            except RateLimitError:
+                if not results:
+                    raise
+                break
             except Exception as e:
                 logger.warning("Juejin 搜索失败 (cursor=%s): %s", cursor, e)
                 break

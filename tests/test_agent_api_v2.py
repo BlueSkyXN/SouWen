@@ -1139,3 +1139,100 @@ async def test_builtin_static_and_browser_share_reviewed_proxy(monkeypatch, poli
         assert seen == [cfg.resolve_proxy("builtin-fetch")] * 2
     finally:
         await runtime.close()
+
+
+@pytest.mark.parametrize(
+    ("provider", "retries", "proxy"),
+    [
+        ("so360", 3, None),
+        ("so360", 1, None),
+        ("yahoo_japan", 3, "http://proxy.test:8080"),
+        ("google_news", 0, None),
+        ("duckduckgo_news", 3, None),
+        ("juejin", 3, None),
+        ("coolapk", 3, None),
+    ],
+)
+def test_upstream_retry_after_reaches_http_and_suppresses_second_request(
+    monkeypatch, provider, retries, proxy
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.egress import planner
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+    from souwen.server.v2_runtime import search_domains_by_provider
+
+    monkeypatch.setattr(
+        planner,
+        "_planner",
+        planner.EgressPlanner(memory=planner.EgressMemory(), browser_available=lambda: False),
+    )
+    request = AsyncMock(return_value=httpx.Response(429, headers={"Retry-After": "30"}))
+    monkeypatch.setattr(BaseScraper, "_polite_delay", AsyncMock())
+    monkeypatch.setattr(BaseScraper, "_do_request", request)
+    cfg = SouWenConfig(max_retries=retries, proxy=proxy)
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    payload = {
+        "query": "sample",
+        "providers": [provider],
+        "domain": search_domains_by_provider()[provider],
+    }
+    try:
+        with _app(runtime) as client:
+            for _ in range(2):
+                response = client.post("/search", json=payload)
+                assert response.status_code == 429
+                assert 0 < int(response.headers["Retry-After"]) <= 30
+        request.assert_awaited_once()
+    finally:
+        asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize("stage", ["builtin", "availability", "snapshot"])
+def test_fetch_retry_after_survives_client_mapping(monkeypatch, mock_public_dns, httpx_mock, stage):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.provider_support import browser_fetch
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+
+    limited = httpx.Response(429, headers={"Retry-After": "31"})
+    pinned = AsyncMock(return_value=limited)
+    snapshot = AsyncMock(return_value=limited)
+    monkeypatch.setattr(BaseScraper, "_do_resolved_request", pinned)
+    monkeypatch.setattr(BaseScraper, "_do_request", snapshot)
+    monkeypatch.setattr(BaseScraper, "_polite_delay", AsyncMock())
+    monkeypatch.setattr(browser_fetch, "chromium_available", lambda: True)
+    if stage == "availability":
+        httpx_mock.add_response(status_code=429, headers={"Retry-After": "31"})
+    elif stage == "snapshot":
+        match = {
+            "available": True,
+            "url": "https://web.archive.org/web/20250101/https://example.org/",
+        }
+        httpx_mock.add_response(json={"archived_snapshots": {"closest": match}})
+    provider = "builtin-fetch" if stage == "builtin" else "wayback"
+    cfg = SouWenConfig()
+    target = build_target_runtime(cfg)
+    browser = AsyncMock(side_effect=ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE))
+    monkeypatch.setattr(target.browser_client, "fetch", browser)
+    runtime = AgentRuntime(target, cfg)
+    try:
+        with _app(runtime) as client:
+            response = client.post(
+                "/fetch", json={"url": "https://example.org/", "provider": provider}
+            )
+        assert response.status_code == 429
+        assert response.headers["Retry-After"] == "31"
+        browser.assert_not_awaited()
+        assert pinned.await_count == int(stage == "builtin")
+        assert snapshot.await_count == int(stage == "snapshot")
+    finally:
+        asyncio.run(runtime.close())

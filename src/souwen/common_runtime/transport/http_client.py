@@ -159,7 +159,8 @@ class HttpTransport:
     def _parse_retry_after(value: str) -> float | None:
         """解析 Retry-After 头，支持秒数和 HTTP-date 两种格式"""
         try:
-            return float(value)
+            delay = float(value)
+            return delay if 0 <= delay < float("inf") else None
         except ValueError:
             pass
         from email.utils import parsedate_to_datetime

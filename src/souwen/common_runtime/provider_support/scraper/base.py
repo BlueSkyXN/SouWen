@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 import zlib
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit
@@ -30,6 +31,7 @@ from souwen.common_runtime.channel_overrides import (
 )
 from souwen.common_runtime.provider_support.exceptions import RateLimitError, SourceUnavailableError
 from souwen.common_runtime.provider_support.fingerprint import get_random_fingerprint
+from souwen.common_runtime.transport import HttpTransport
 
 logger = logging.getLogger("souwen.common_runtime.provider_support.scraper")
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
@@ -53,6 +55,14 @@ _WIKIMEDIA_HOST_SUFFIXES = (
 _BOT_USER_AGENT = (
     f"SouWen/{__version__} (free search & fetch for agents; https://github.com/BlueSkyXN/SouWen)"
 )
+
+
+def _respect_retry_after(response: Any) -> None:
+    """把明确的等待时间交给编排层，避免在重试等待期间耗尽单源预算。"""
+    value = response.headers.get("Retry-After")
+    delay = HttpTransport._parse_retry_after(value) if value else None
+    if delay is not None and delay > 0:
+        raise RateLimitError("目标暂时限制请求", retry_after=delay)
 
 
 def _wants_bot_user_agent(url: str) -> bool:
@@ -327,6 +337,7 @@ class BaseScraper:
         self._egress_bounds = egress_bounds_for(source_name or "")
         self._egress_planner = get_egress_planner(proxy_provider=lambda: proxy)
         self._egress_enabled = True
+        self._retry_at = 0.0
         self._level_httpx_direct: httpx.AsyncClient | None = None
         self._level_curl_no_proxy: Any = None
         self._level_curl_proxy: Any = None
@@ -499,6 +510,8 @@ class BaseScraper:
                             resp = await asyncio.wait_for(
                                 attempt, timeout=_EGRESS_PROBE_TIMEOUT_SECONDS
                             )
+                            if resp.status_code == 429:
+                                _respect_retry_after(resp)
                             if resp.status_code in (429, 401, 403) or resp.status_code >= 500:
                                 raise SourceUnavailableError(
                                     f"upstream status {resp.status_code}: {display_url}"
@@ -518,6 +531,13 @@ class BaseScraper:
                             )
                             self._validate_search_response(resp)
                     except (SourceUnavailableError, RateLimitError, asyncio.TimeoutError) as exc:
+                        if isinstance(exc, RateLimitError) and exc.retry_after is not None:
+                            if _resolved_target is None:
+                                # 分页源可能保留前几页并返回成功，后续请求仍要遵守等待时间。
+                                self._retry_at = max(
+                                    self._retry_at, time.monotonic() + exc.retry_after
+                                )
+                            raise
                         # SSRF/策略类失败与出口无关，爬级救不了：直接抛出
                         if "SSRF" in str(exc) or "被拦截" in str(exc):
                             raise
@@ -580,14 +600,10 @@ class BaseScraper:
                     resp = await self._do_request(method, url, params, request_headers, data=data)
 
                 if resp.status_code == 429:
+                    _respect_retry_after(resp)
                     # 被限流：退避系数翻倍（上限 16x），大幅增加后续请求间隔
                     self._backoff_multiplier = min(self._backoff_multiplier * 2, 16.0)
-                    retry_after = resp.headers.get("Retry-After")
-                    try:
-                        wait = float(retry_after) if retry_after else (2**attempt)
-                    except (ValueError, OverflowError):
-                        wait = float(2**attempt)
-                    wait = min(wait, 120.0)
+                    wait = min(2**attempt, 120.0)
                     if attempt >= budget:
                         raise RateLimitError("目标暂时限制请求", retry_after=wait)
                     logger.warning("被限流 (429)，第 %d 次重试，等待 %.1fs", attempt, wait)
@@ -638,7 +654,11 @@ class BaseScraper:
         last_error: Exception | None = None
         budget = max(1, attempts if attempts is not None else self.max_retries)
         for attempt in range(1, budget + 1):
-            await self._polite_delay()
+            if self._retry_at <= time.monotonic():
+                await self._polite_delay()
+            remaining = self._retry_at - time.monotonic()
+            if remaining > 0:
+                raise RateLimitError("目标暂时限制请求", retry_after=remaining)
             try:
                 attempt_coro = self._do_request(
                     method, url, params, request_headers, data=data, egress_level=egress_level
@@ -651,16 +671,12 @@ class BaseScraper:
                 else:
                     resp = await attempt_coro
                 if resp.status_code == 429:
+                    _respect_retry_after(resp)
                     self._backoff_multiplier = min(self._backoff_multiplier * 2, 16.0)
                     if budget == 1:
                         # 还能爬级：不在本级睡等待，把时间留给更高级别
                         raise RateLimitError(f"被限流 (429): {display_url}")
-                    retry_after = resp.headers.get("Retry-After")
-                    try:
-                        wait = float(retry_after) if retry_after else (2**attempt)
-                    except (ValueError, OverflowError):
-                        wait = float(2**attempt)
-                    wait = min(wait, 120.0)
+                    wait = min(2**attempt, 120.0)
                     if attempt >= budget:
                         raise RateLimitError("目标暂时限制请求", retry_after=wait)
                     logger.warning("被限流 (429)，第 %d 次重试，等待 %.1fs", attempt, wait)
@@ -837,6 +853,8 @@ class BaseScraper:
                     else:
                         resp = await chain
             except (SourceUnavailableError, RateLimitError) as exc:
+                if isinstance(exc, RateLimitError) and exc.retry_after is not None:
+                    raise
                 # SSRF/策略类失败与出口无关，爬级救不了：直接抛出
                 if "SSRF" in str(exc) or "被拦截" in str(exc):
                     raise

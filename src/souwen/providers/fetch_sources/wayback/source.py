@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
 from souwen.common_runtime.security import validate_fetch_url
+from souwen.common_runtime.transport import HttpTransport, RateLimitError
 from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import (
     ClientFetchProviderSpec,
@@ -172,11 +173,13 @@ class WaybackClient(BaseScraper):
         params: dict[str, Any] = {"url": url}
         if timestamp:
             params["timestamp"] = timestamp
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             resp = await client.get(
                 "https://archive.org/wayback/available",
                 params=params,
             )
+            if resp.status_code == 429:
+                HttpTransport._check_response(resp)
             return resp.json() or {}
 
     async def check_availability(
@@ -391,12 +394,15 @@ class WaybackClient(BaseScraper):
         except Exception as exc:
             # 异常封装到 FetchResult.error，避免中断批量任务
             logger.warning("Wayback fetch failed: url=%s err=%s", url, exc)
+            raw: dict[str, Any] = {"provider": "wayback"}
+            if isinstance(exc, RateLimitError):
+                raw.update(status_code=429, retry_after=exc.retry_after)
             return FetchResult(
                 url=url,
                 final_url=url,
                 source=self.PROVIDER_NAME,
                 error=str(exc),
-                raw={"provider": "wayback"},
+                raw=raw,
             )
 
     async def fetch_batch(
@@ -616,6 +622,12 @@ def _project(
         raise ValueError("invalid Wayback receipt")
     if getattr(receipt, "error", None):
         raw = getattr(receipt, "raw", None)
+        if isinstance(raw, dict) and raw.get("status_code") == 429:
+            raise ProviderError(
+                ProviderErrorCode.RATE_LIMITED,
+                provider_id="wayback",
+                retry_after_seconds=raw.get("retry_after"),
+            )
         code = (
             ProviderErrorCode.POLICY_BLOCKED
             if isinstance(raw, dict) and raw.get("blocked_by_ssrf")
