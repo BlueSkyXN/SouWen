@@ -7,9 +7,9 @@ import re
 # 只匹配页首提示，避免把正文讨论验证码、登录或 HTTP 错误的文章整篇丢弃。
 _NOTICE = re.compile(
     r"^(?:just a moment(?:[.…! ]|$)|checking your browser|verify (?:that )?you are (?:a )?human"
-    r"|are you a robot|access denied(?:[ .:|–-]|$)|attention required[! |]|request blocked"
-    r"|enable javascript and cookies|(?:sign|log) in to continue|403 forbidden|404 not found"
-    r"|please (?:complete|solve) (?:the )?captcha|captcha(?:[ :!]|$)|robot policy"
+    r"|are you a robot|attention required[! |]|request blocked"
+    r"|enable javascript and cookies|(?:sign|log) in to continue"
+    r"|please (?:complete|solve) (?:the )?captcha|robot policy"
     r"|we have detected unusual traffic|our systems have detected unusual traffic"
     r"|click the button below to continue shopping"
     r"|sorry, you have been blocked|there was a problem providing the content you requested"
@@ -18,10 +18,41 @@ _NOTICE = re.compile(
     re.IGNORECASE,
 )
 
+# 这些短语也常是技术文章的主题。标题有说明文字且正文充足时，需要其他拦截证据。
+_AMBIGUOUS = re.compile(r"^(?:access denied|403 forbidden|404 not found|captcha)\b", re.I)
+_BLOCK_DETAIL = re.compile(
+    r"you (?:do not|don't) have permission|permission to access|cloudflare ray id|"
+    r"the requested (?:url|page) was not found|(?:complete|solve) (?:the )?captcha|"
+    r"captcha (?:required|challenge|verification)|verify (?:that )?you are (?:a )?human|"
+    r"(?:^|[\s-])(?:nginx|apache)(?:/\d|$)",
+    re.I,
+)
+
+
+def _explains_heading(content: str, heading: str) -> bool:
+    """标题只有状态码或验证码名称时，检查正文是否分段解释了该主题。"""
+    # 去掉 Markdown 链接的地址，避免把图片、导航链接当成正文段落。
+    text = re.sub(r"\]\([^)]*\)", "]", content[:6000]).casefold()
+    paragraphs = {line.strip() for line in text.splitlines() if len(line.strip()) >= 80}
+    term = heading.casefold()
+    if term[0].isdigit():
+        term = term.split()[0]
+    return len(paragraphs) >= 2 and any(term in line for line in paragraphs)
+
 
 def is_interstitial(content: str | None, title: str | None = None) -> bool:
     for text in (title, content):
         head = (text or "")[:600].lstrip(" #*\r\n\t").strip()
         if _NOTICE.match(head):
             return True
+        match = _AMBIGUOUS.match(head)
+        if match:
+            suffix = head[match.end() :].partition("\n")[0].strip(" #*.:!–—-")
+            body = content or ""
+            if len(body.strip()) < 200 or suffix.startswith("|"):
+                return True
+            if _BLOCK_DETAIL.search(head) or _BLOCK_DETAIL.search(body[:600]):
+                return True
+            if not suffix and not _explains_heading(body, match.group()):
+                return True
     return False

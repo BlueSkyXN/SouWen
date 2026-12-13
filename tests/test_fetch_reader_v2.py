@@ -306,3 +306,52 @@ async def test_login_interstitial_is_not_cached_or_returned():
     page = await reader.read(url, context=_context(), execution=_execution())
     assert page.content == "正文" * 300
     assert len(module.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "403 Forbidden - HTTP | MDN",
+        "404 Not Found: meaning and examples",
+        "CAPTCHA - Wikipedia",
+        "Access denied when connecting to a database",
+    ],
+)
+async def test_technical_headings_are_not_block_pages(title):
+    url = "https://example.org/docs"
+    body = f"# {title}\n\n" + "The following examples explain the response. " * 20
+    module = _FakeModule(_result(url, body, title=title))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+@pytest.mark.parametrize("title", ["403 Forbidden", "404 Not Found", "CAPTCHA"])
+async def test_article_with_only_the_technical_term_as_title(title):
+    url = "https://example.org/reference"
+    body = (
+        f"# {title}\n\n"
+        f"The term **{title}** is often used in the documentation for web applications. "
+        "This guide explains how it applies to clients and servers.\n\n"
+        "The next section compares several examples and describes the response that a client "
+        "can expect when it repeats a request."
+    )
+    module = _FakeModule(_result(url, body, title=title))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+@pytest.mark.parametrize(
+    ("title", "notice"),
+    [
+        ("Access Denied", "Access to this resource is restricted."),
+        ("Access Denied - example", "You don't have permission to access this resource."),
+        ("403 Forbidden - nginx", "nginx/1.24"),
+        ("404 Not Found - example", "The requested URL was not found."),
+        ("CAPTCHA verification", "Please complete the CAPTCHA to continue."),
+        ("Wait", "Verify that you are a human"),
+    ],
+)
+def test_real_challenge_indicators_survive_long_page_padding(title, notice):
+    from souwen.common_runtime.content import is_interstitial
+
+    assert is_interstitial(notice + "\n" + "Footer links " * 100, title)
