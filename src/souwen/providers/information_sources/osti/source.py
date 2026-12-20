@@ -71,7 +71,7 @@ _RECORD_URL = "https://www.osti.gov/biblio/"
 
 _YEAR_RE = re.compile(r"^(\d{4})")
 
-_OSTI_ID_RE = re.compile(r"^\d+$")
+_OSTI_ID_RE = re.compile(r"(?:code-)?[0-9]+")
 
 
 class OstiClient:
@@ -205,7 +205,7 @@ class OstiClient:
         """Fetch and normalize one OSTI record by its official identifier."""
         normalized_id = osti_id.strip() if isinstance(osti_id, str) else ""
         if not _OSTI_ID_RE.fullmatch(normalized_id):
-            raise ValueError("osti_id must be a non-empty numeric OSTI record ID")
+            raise ValueError("osti_id 应为数字编号或 code- 开头的软件编号")
 
         response = await self._client.get(f"/api/v1/records/{normalized_id}")
         if response.status_code == 404:
@@ -260,7 +260,7 @@ def _item(value: Any, rank: int) -> SearchItem:
         raise ValueError("unexpected existing OSTI paper source")
     raw = getattr(value, "raw", None)
     identifier = raw.get("osti_id") if isinstance(raw, dict) else None
-    if not isinstance(identifier, str) or not identifier.isdecimal():
+    if not isinstance(identifier, str) or _OSTI_ID_RE.fullmatch(identifier) is None:
         raise ValueError("invalid OSTI record identifier")
     parsed = urlsplit(_text(getattr(value, "source_url", None)))
     if (

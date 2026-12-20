@@ -95,7 +95,18 @@ async def test_search_rejects_invalid_pagination_before_request(rows: int, page:
             await client.search("machine learning", rows=rows, page=page)
 
 
-@pytest.mark.parametrize("osti_id", [" ", "https://www.osti.gov/api/v1/records/3012392", "3012/x"])
+@pytest.mark.parametrize(
+    "osti_id",
+    [
+        " ",
+        "https://www.osti.gov/api/v1/records/3012392",
+        "3012/x",
+        "code-",
+        "code-1/2",
+        "code-1?x",
+        "code-notanid",
+    ],
+)
 async def test_detail_rejects_non_record_id_before_request(osti_id: str):
     async with OstiClient() as client:
         with pytest.raises(ValueError, match="osti_id"):
