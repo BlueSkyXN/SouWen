@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: "Optional commit SHA hint (informational only)"
+        description: "预期的完整提交 SHA，留空则使用所选分支或标签的提交"
         required: false
         default: ""
   schedule:
@@ -28,18 +28,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Build root image
+        env:
+          EXPECTED_SHA: ${{ inputs.sha }}
         run: |
+          sha=$(git rev-parse HEAD)
+          if [ -n "$EXPECTED_SHA" ] && [ "$EXPECTED_SHA" != "$sha" ]; then
+            echo "::error::所选 ref 与预期的提交 SHA 不一致，请检查分支或标签"
+            exit 1
+          fi
           docker build \
-            --build-arg SOUWEN_SOURCE_SHA="$(git rev-parse HEAD)" \
+            --build-arg SOUWEN_SOURCE_SHA="$sha" \
             -t "$IMAGE_TAG" .
       - name: Save image
         run: docker save "$IMAGE_TAG" | gzip > /tmp/souwen-image.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: souwen-image
           path: /tmp/souwen-image.tar.gz
+          compression-level: 0
           retention-days: 3
 
   census:
@@ -51,12 +59,16 @@ jobs:
       matrix:
         warp: ["off", "on"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: souwen-image
-      - name: Load image
-        run: docker load < souwen-image.tar.gz
+      - name: Load image and verify source revision
+        run: |
+          docker load < souwen-image.tar.gz
+          revision=$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_TAG")
+          test "$revision" = "$(git rev-parse HEAD)"
+          echo "image revision label: $revision"
 
       - name: Start container
         run: |
@@ -85,10 +97,10 @@ jobs:
         run: |
           : > warp-status.txt
           for i in $(seq 1 36); do
-            if docker exec souwen curl -fsS --max-time 15 \
+            if trace=$(docker exec souwen curl -fsS --max-time 15 \
                 --socks5-hostname 127.0.0.1:1080 \
-                https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null \
-                | grep -q '^warp=on'; then
+                https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null) \
+                && grep -Eq '^warp=on[[:space:]]*$' <<< "$trace"; then
               echo "warp=on verified after ${i} attempts" | tee -a warp-status.txt
               exit 0
             fi
@@ -179,6 +191,9 @@ jobs:
             "http://127.0.0.1:${HOST_PORT}/mcp")
           echo "mcp without credential: $noauth"
           test "$noauth" = "401"
+          printf '{"sha":"%s","mcp":%s,"unauthenticated":%s}\n' \
+            "$(git rev-parse HEAD)" "$status" "$noauth" \
+            > "reports/${{ steps.label.outputs.label }}/checks.json"
 
       - name: Probe browser level availability inside the container
         run: |
@@ -231,11 +246,36 @@ jobs:
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: census-reports-${{ matrix.warp }}
           path: |
             reports/
             warp-status.txt
+          retention-days: 30
+          if-no-files-found: error
+
+  summary:
+    name: Verify and compare both exits
+    needs: census
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: census-reports-*
+          path: census-results
+      - name: Verify frozen samples and summarize availability
+        run: |
+          python3 -m scripts.ci.census_summary census-results \
+            --sha "$(git rev-parse HEAD)" --output census-summary \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: census-summary
+          path: census-summary/
           retention-days: 30
           if-no-files-found: error

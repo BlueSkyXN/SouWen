@@ -92,7 +92,11 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
 程序错误（ERROR）与上游失败（FAIL）分开呈现。单源三次探测中至少两次有效才通过。
 六个核心领域各需通过 10 次中的至少 9 次，抓取需通过 30 页中的至少 24 页。
 体检还会选取一篇已取得的长文，以每段 2 万字符续读到末尾，逐段比对原文和偏移。
-工作流执行成功表示完成了体检，产品是否达标要看报告中的分项判定。
+汇总任务按提交 SHA、出口和固定输入复核两组报告，分别统计成功抓取中的历史快照。
+在 Actions 运行摘要或 `census-summary` 附件中查看结论。核心指标未达标时标记 `FAIL`，
+WARP 未连通且回退直连时该组标记 `UNVERIFIED`，两者会触发警告并保留完整报告。
+缺失或损坏的报告、MCP 或浏览器验证失败、诊断程序错误会使任务失败。
+单源失败单列，扩展领域不计入六个核心领域的判定。
 
 <!-- BEGIN AUTO: CROSS-DOMAIN FETCH SOURCES -->
 以下 package 通过独立 adapter 提供多个公开能力：
@@ -119,4 +123,6 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
 - `python3 tools/gen_docs.py --check`
 - `python3 scripts/ci/check_no_legacy_terms.py`
 - `python3 scripts/ci/check_architecture_dependencies.py`
-- push `agent-first` 触发 `census.yml`（权威环境体检）
+- 推送 `main` 或 `agent-first` 触发 `census.yml`。手动指定 SHA 时，构建前会核对所选 ref 的提交。
+- PR 由 `ci.yml` 运行基础检查。打包或版本相关改动另测安装包。推送版本标签时，
+  `release.yml` 对标签指向的提交运行完整 CI 和打包测试，两项通过后才会发布 GitHub Release。
