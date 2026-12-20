@@ -12,6 +12,8 @@ _NOTICE = re.compile(
     r"|please (?:complete|solve) (?:the )?captcha|robot policy"
     r"|we have detected unusual traffic|our systems have detected unusual traffic"
     r"|click the button below to continue shopping"
+    r'|to continue,\s+please click the [“"]continue shopping[”"] button below(?:[.\s]|$)'
+    r"|(?:javascript is not available\.\s+)?we['’]ve detected that javascript is disabled in this browser\b"
     r"|sorry, you have been blocked|there was a problem providing the content you requested"
     r"|page not found(?:$|[.!|])|error page$|sorry\s+something went wrong on our end"
     r"|(?:微信公众平台[\s#*]+)?(?:环境异常[\s#*]+)?当前环境异常[，,\s]+"
@@ -19,6 +21,9 @@ _NOTICE = re.compile(
     r"|请完成安全验证|请验证您是真人|请先登录后继续|访问受限(?:[，。 ]|$))",
     re.IGNORECASE,
 )
+
+# 正文只剩加载按钮时丢弃，保留带有同名按钮的帖子列表。
+_EMPTY_FEED = re.compile(r"\s*show more posts from @?[\w.]{1,30}\s*", re.I)
 
 # 这些短语也常是技术文章的主题。标题有说明文字且正文充足时，需要其他拦截证据。
 _AMBIGUOUS = re.compile(r"^(?:access denied|403 forbidden|404 not found|captcha)\b", re.I)
@@ -43,6 +48,8 @@ def _explains_heading(content: str, heading: str) -> bool:
 
 
 def is_interstitial(content: str | None, title: str | None = None) -> bool:
+    if content and _EMPTY_FEED.fullmatch(content):
+        return True
     for text in (title, content):
         head = (text or "")[:600].lstrip(" #*\r\n\t").strip()
         if _NOTICE.match(head):

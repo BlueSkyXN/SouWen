@@ -22,6 +22,7 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
 )
+from souwen.providers.runtime_clients.web._extractor_chain import content_quality
 
 
 def _result(
@@ -43,7 +44,7 @@ def _result(
             ContentMetadata(
                 media_type="text/markdown",
                 truncated=False,
-                quality="low" if len(content.strip()) <= 63 else "high",
+                quality=content_quality(content),
             )
             if status == "success"
             else None
@@ -302,6 +303,13 @@ async def test_same_url_concurrent_read_uses_one_snapshot_and_reports_upstream_l
         ("Sign in to continue", "x" * 600),
         (None, "## 环境异常\n\n当前环境异常，完成验证后即可继续访问。\n\n去验证"),
         ("微信公众平台", "当前环境异常，完成验证后即可继续访问。 去验证"),
+        ("Skip to", "#### To continue, please click the “Continue shopping” button below."),
+        ("Profile", "Show more posts from example"),
+        (
+            "JavaScript is not available.",
+            "# JavaScript is not available.\n\n"
+            "We’ve detected that JavaScript is disabled in this browser. Please enable it.",
+        ),
     ],
 )
 async def test_interstitial_is_not_cached_or_returned(title, notice):
@@ -324,6 +332,8 @@ async def test_interstitial_is_not_cached_or_returned(title, notice):
         "CAPTCHA - Wikipedia",
         "Access denied when connecting to a database",
         "环境异常时，如何定位网络问题",
+        "JavaScript is not available.",
+        "Show more posts from example",
     ],
 )
 async def test_technical_headings_are_not_block_pages(title):
@@ -338,6 +348,14 @@ async def test_article_quoting_a_verification_prompt_remains_readable():
     url = "https://example.org/help"
     body = "环境异常\n\n遇到「当前环境异常，完成验证后即可继续访问」的提示时，请先检查网络。"
     module = _FakeModule(_result(url, body, title="环境异常"))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+async def test_profile_with_posts_and_a_load_more_button_remains_readable():
+    url = "https://example.org/profile"
+    body = "Show more posts from example\n\nOur next event starts on Friday."
+    module = _FakeModule(_result(url, body))
     page = await _reader(module).read(url, context=_context(), execution=_execution())
     assert page.content == body
 
@@ -366,6 +384,11 @@ async def test_article_with_only_the_technical_term_as_title(title):
         ("404 Not Found - example", "The requested URL was not found."),
         ("CAPTCHA verification", "Please complete the CAPTCHA to continue."),
         ("Wait", "Verify that you are a human"),
+        ("Skip to", 'To continue, please click the "Continue shopping" button below.'),
+        (
+            "JavaScript is not available.",
+            "We've detected that JavaScript is disabled in this browser.",
+        ),
     ],
 )
 def test_real_challenge_indicators_survive_long_page_padding(title, notice):
