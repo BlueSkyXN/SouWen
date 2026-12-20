@@ -79,7 +79,7 @@ class ClientFetchProvider:
                 provider_id=self._spec.provider_id,
                 retry_after_seconds=getattr(exc, "retry_after", None),
             ) from None
-        except TimeoutError:
+        except (TimeoutError, asyncio.TimeoutError):
             raise ProviderError(
                 ProviderErrorCode.DEADLINE_EXCEEDED, provider_id=self._spec.provider_id
             ) from None
@@ -178,7 +178,7 @@ class ClientSearchProvider:
                 provider_id=self._spec.provider_id,
                 retry_after_seconds=getattr(exc, "retry_after", None),
             ) from None
-        except TimeoutError:
+        except (TimeoutError, asyncio.TimeoutError):
             raise ProviderError(
                 ProviderErrorCode.DEADLINE_EXCEEDED, provider_id=self._spec.provider_id
             ) from None

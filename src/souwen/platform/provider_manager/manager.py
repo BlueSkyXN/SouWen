@@ -198,7 +198,7 @@ class ProviderManager:
             raise
         except ProviderError:
             raise
-        except TimeoutError as exc:
+        except (TimeoutError, asyncio.TimeoutError) as exc:
             raise ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED) from exc
         except ProviderManagerError:
             raise
@@ -228,7 +228,7 @@ class ProviderManager:
             raise
         except ProviderError:
             raise
-        except TimeoutError as exc:
+        except (TimeoutError, asyncio.TimeoutError) as exc:
             raise ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED) from exc
         except ProviderManagerError:
             raise

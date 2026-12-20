@@ -158,7 +158,7 @@ jina_fallback_enabled: false
 # 运行时会按列表顺序并发取源，失败后继续取下一批。
 search_defaults:
   web: [yahoo_japan, so360, baidu, brave]
-  news: [duckduckgo_news, google_news]
+  news: [google_news, bing_news, duckduckgo_news]
   paper: [huggingface, crossref, openalex, datacite, zenodo, eric, pubmed, figshare, europepmc, hal, doaj, iacr, arxiv, openaire, osti]
   patent: []
   book: [library_of_congress, open_library, internet_archive]

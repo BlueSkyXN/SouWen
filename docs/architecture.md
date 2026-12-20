@@ -4,7 +4,7 @@ SouWen 的核心动作是 `search` 与 `fetch`。命令行和 Python 可直接�
 Agent Skill 调用 CLI。需要长连接或远程访问时，可单独安装 MCP 或 HTTP 服务。
 
 <!-- BEGIN AUTO: REGISTRY SUMMARY -->
-**Provider v2 摘要**：Manifest Registry 从内置 package 发现 **39** 份 manifest、**39** 个 adapter。
+**Provider v2 摘要**：Manifest Registry 从内置 package 发现 **40** 份 manifest、**40** 个 adapter。
 
 Provider Manager 对 manifest、configuration、secret reference 和显式 factory 做 preflight，并按需构造 provider；旧 source registry 不参与启动、路由或文档生成。
 <!-- END AUTO: REGISTRY SUMMARY -->

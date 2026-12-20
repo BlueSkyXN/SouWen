@@ -28,7 +28,7 @@ DEFAULT_MIN_INTERVAL_SECONDS = 1.15  # stay under the server's 60 req/min limite
 
 # The standalone client runs outside the package environment.
 PROVIDER_ERROR_CODES = frozenset(
-    """invalid_request invalid_config cancelled deadline_exceeded rate_limited provider_unavailable
+    """invalid_request invalid_config cancelled deadline_exceeded provider_timeout rate_limited provider_unavailable
     invalid_upstream_response policy_blocked payload_too_large unsupported_media_type
     worker_unavailable worker_not_ready worker_overloaded worker_timeout
     worker_protocol_mismatch""".split()

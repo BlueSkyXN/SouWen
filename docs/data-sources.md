@@ -8,9 +8,9 @@
 
 | 指标 | 数量 |
 |---|---:|
-| Provider packages | **39** |
-| Provider adapters | **39** |
-| Search packages | **35** |
+| Provider packages | **40** |
+| Provider adapters | **40** |
+| Search packages | **36** |
 | LLM Search packages | **0** |
 | Fetch packages | **4** |
 
@@ -21,6 +21,7 @@
 | `arxiv` | `search` | `search:configured` | none | `export.arxiv.org` | no | no |
 | `arxiv_fulltext` | `fetch` | `fetch:configured` | none | `arxiv.org` | no | no |
 | `baidu` | `search` | `search:configured` | none | `www.baidu.com` | yes | no |
+| `bing_news` | `search` | `search:configured` | none | `www.bing.com` | no | no |
 | `brave` | `search` | `search:configured` | none | `search.brave.com` | yes | no |
 | `builtin-fetch` | `fetch` | `fetch:always` | none | none | no | no |
 | `coolapk` | `search` | `search:configured` | none | `html.duckduckgo.com` | yes | no |

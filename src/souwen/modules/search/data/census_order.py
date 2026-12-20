@@ -2,7 +2,7 @@
 
 CENSUS_CANDIDATE_ORDER: dict[str, tuple[str, ...]] = {
     "web": ("yahoo_japan", "so360", "baidu", "brave"),
-    "news": ("duckduckgo_news", "google_news"),
+    "news": ("google_news", "bing_news", "duckduckgo_news"),
     "paper": (
         "huggingface",
         "crossref",

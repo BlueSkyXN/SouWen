@@ -62,8 +62,8 @@ the process remembers the last working level per host. Missing Chromium or a pro
 skips that level.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **39 built-in Provider v2 packages** and **39 capability adapters**.
-  - Search: **35** packages · LLM Search: **0** · Fetch: **4**.
+- **40 built-in Provider v2 packages** and **40 capability adapters**.
+  - Search: **36** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
 For stdio MCP from source, install `".[mcp,tls,web]"` and run `souwen mcp`.
@@ -162,7 +162,7 @@ The retired `semantic_scholar` entry in a paper list is skipped with a warning.
   disables its browser fallback.
 
 - `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave supplements sparse results. Use `--provider yahoo` to request Yahoo explicitly. Custom lists keep their order.
-- `news` uses DuckDuckGo News and Google News RSS. Google News links may redirect.
+- `news` uses Google News, Bing News and DuckDuckGo News. Bing News extracts article links from RSS. Google News links may redirect.
 - `patent` and `videos` have empty default lists. Configure the free credentials, enable
   the provider and add its ID to `search_defaults.patent` or `search_defaults.videos`.
 - Run `souwen doctor` to check local settings or `souwen doctor --live --only google_news`

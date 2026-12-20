@@ -121,6 +121,7 @@ def test_planner_ceiling_respects_max_level() -> None:
                 "brave",
                 "yahoo",
                 "google_news",
+                "bing_news",
                 "coolapk",
             )
         ],

@@ -73,8 +73,8 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
 对应级别自动跳过。
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **39 个内置 Provider v2 package**，共 **39 个 capability adapter**。
-  - Search：**35** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
+- **40 个内置 Provider v2 package**，共 **40 个 capability adapter**。
+  - Search：**36** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
 
 ## 接入 MCP
@@ -171,7 +171,7 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
   共用这段时间。禁用该源后，浏览器也不会代它抓取。
 
 - `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave。Yahoo 国际站仍可用 `--provider yahoo` 点名。已有自定义顺序继续生效。
-- `news` 默认使用 DuckDuckGo News 和 Google 新闻 RSS。后者返回的链接可能经聚合页跳转。
+- `news` 默认使用 Google 新闻、Bing 新闻和 DuckDuckGo News。Bing 新闻会提取 RSS 中的报道链接，Google 新闻链接可能经聚合页跳转。
 - `patent` 和 `videos` 默认候选为空。配置对应的免费凭据、启用源，并将源名填进模板的
   `search_defaults.patent` 或 `search_defaults.videos`，才可按领域搜索。
 - `souwen doctor` 检查本地配置和可用源。用 `souwen doctor --live --only google_news` 联网检查指定源。

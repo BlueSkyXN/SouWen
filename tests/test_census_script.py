@@ -317,6 +317,7 @@ def test_search_probe_records_partial_and_complete_failures_without_raw_errors(s
                     "github": "rate_limited",
                     "stackoverflow": 0,
                     "invalid": "raw_error_text",
+                    "slow": "provider_timeout",
                     "x": True,
                 },
             }
@@ -325,7 +326,11 @@ def test_search_probe_records_partial_and_complete_failures_without_raw_errors(s
         Client(), query="example", domain="code", provider=None, page_limit=5, min_results=3
     )
     assert not probe.valid
-    assert probe.provider_outcomes == {"github": "rate_limited", "stackoverflow": 0}
+    assert probe.provider_outcomes == {
+        "github": "rate_limited",
+        "stackoverflow": 0,
+        "slow": "provider_timeout",
+    }
     report = census.build_report(mode="domains", label="direct", base_url="", outcomes=[probe])
     text = census.render_markdown(report)
     assert (
@@ -375,4 +380,6 @@ def test_configuration_status_stays_separate_from_frozen_probe_results():
 def test_standalone_diagnostic_codes_match_the_runtime():
     from souwen.platform.provider_spi import ProviderErrorCode
 
-    assert census.PROVIDER_ERROR_CODES == {item.value for item in ProviderErrorCode}
+    assert census.PROVIDER_ERROR_CODES == {item.value for item in ProviderErrorCode} | {
+        "provider_timeout"
+    }
