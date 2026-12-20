@@ -415,3 +415,27 @@ def test_empty_shell_and_challenge_copyright_are_not_articles():
         ]
         == "Real short page"
     )
+
+
+@pytest.mark.parametrize("container", ['ol class="toc"', 'ul id="toc"', 'nav role="doc-toc"'])
+def test_document_index_recovers_visible_sections_in_order(container):
+    from souwen.providers.runtime_clients.web._extractor_chain import recover_short_html
+
+    links = """
+    <li><a href="/one"><span>1</span> Introduction</a>
+        <ol><li><a href="#nested">1.1 Getting started</a></li></ol></li>
+    <li><a href="/two">2 Reference</a></li>
+    <li hidden><a href="/x">Internal</a></li>
+    <li><a href="/one">1 Introduction</a></li>
+    """
+    html = f"""<body><header><ol class="toc">{links.replace("Reference", "Other")}</ol></header>
+        <nav><a href="/news">News</a></nav>
+        <{container}>{links}</{container.split()[0]}>
+        <footer><a href="/terms">Terms</a></footer></body>"""
+    short = {"content": "Handbook"}
+    assert recover_short_html(html, short)["content"] == (
+        "Handbook\n\n- 1 Introduction\n- 1.1 Getting started\n- 2 Reference"
+    )
+    assert recover_short_html(f"<body><ul>{links}</ul></body>", short) == short
+    challenge = {"content": "Verify you are human"}
+    assert recover_short_html(html, challenge) == challenge
