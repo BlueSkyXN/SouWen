@@ -2,12 +2,12 @@
 
 **[English](README.en.md)** | 中文
 
-> 给 AI Agent 用的免费搜索与抓取工具：`search` 与 `fetch` 两个动作，
-> MCP 与 HTTP API 两个入口，一项看家本领——让免费源在 WARP、代理和无头浏览器下确实能用。
+> 通过命令行或 Agent Skill 搜索公开资料、读取网页、查询论文库收录量。
+> CLI 和 Python 直接调用本地核心，也可以按需启用 MCP 或 HTTP 服务。
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0)
+[![Version](https://img.shields.io/badge/version-3.1.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0)
 
 **作者**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **项目地址**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **协议**: [GPLv3](LICENSE)
 
@@ -18,6 +18,7 @@
 
 ## 目录
 
+- [CLI 和 Skill 快速开始](#cli-和-skill-快速开始)
 - [简介](#简介)
 - [接入 MCP](#接入-mcp)
 - [HTTP API](#http-api)
@@ -30,9 +31,35 @@
 
 ---
 
+## CLI 和 Skill 快速开始
+
+在 Python 3.10+ 虚拟环境中安装。基础包包含 CLI 和 Skill，可直接查论文、统计数量和读取普通网页。
+常用网页搜索建议加 `[tls]`，需要增强正文提取时用 `[tls,web]`。从源码安装可在仓库根目录执行
+`python -m pip install .`。
+
+```bash
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
+python -m pip install "souwen[tls] @ ${wheel_url}"
+souwen --version
+souwen sources --domain paper
+souwen stats arxiv
+souwen stats arxiv --query "ethernet" --json
+souwen search "ethernet" --provider arxiv,openalex,crossref --limit 5 --stats --json
+souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
+```
+
+只用命令行时，以上命令就够了。需要 Agent 自动选择工具时，执行 `souwen skill install`，
+把随包的 [SouWen Skill](src/souwen/skills/souwen/SKILL.md) 安装到 `~/.agents/skills/souwen`。
+其他宿主用 `souwen skill install --dir DIR` 指定 skills 父目录。预览可加 `--dry-run`。
+安装后按宿主的方式重新加载 Skill。CLI 和 Skill 都无需启动服务。
+
+`stats` 查询原站收录量，添加 `--query` 查询关键词命中量。`search --stats` 复用同一次检索，
+给出各源命中量和本页条数。多个索引有重叠，分源报告。
+[命令行指南](docs/cli.md)说明缓存、配置优先级、JSON 字段和失败处理。
+
 ## 简介
 
-SouWen 只做两件事：
+核心提供两个动作。
 
 - **`search(query, domain, limit)`** —— 在一个领域里并发调用多个免费源，按规范化 URL
   去重合并，失败自动换下一批源。领域：`web`、`news`、`paper`、`patent`、`book`、
@@ -50,20 +77,18 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
   - Search：**35** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
 
-`v3.0.0` 正式版安装包包含 Google 新闻 RSS、360 搜索和 Yahoo! JAPAN。
-从源码安装时，请在仓库根目录的新虚拟环境中运行 `python -m pip install ".[mcp,tls,web]"`，
-然后用该环境的 `souwen mcp` 启动服务。
-
 ## 接入 MCP
 
-stdio 方式（Claude Code、Codex 等宿主）：
+从源码启用 stdio MCP 可用 `python -m pip install ".[mcp,tls,web]"`，然后启动 `souwen mcp`。
+
+以下是 Claude Code、Codex 等宿主使用已发布版本的配置。
 
 ```json
 {
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -97,6 +122,9 @@ HTTP 请求可以指定来源。例如向 `POST /search` 发送
 可按题名搜索 arXiv。读取论文时请传入 `/abs/` 或 `/html/` 链接。全文提取依赖
 arXiv 提供的 HTML 版本，内置抓取器不解析 PDF。
 
+在 `POST /search` 请求中加 `"diagnostics": true`，可用 `provider_outcomes` 查看各源合并前的
+返回条数或 `rate_limited` 等错误码。默认响应省略这个字段。
+
 `/fetch` 每次最多返回 20 万字符。把 `next_start` 作为下一次的 `start`，直到它为 `null`。
 `total_chars` 是已取得的正文长度，上限为 100 万字符。若原文还有未取得的部分，响应额外包含
 `"truncated": true`。当 `sources` 包含 `wayback` 时，正文来自历史快照。
@@ -116,10 +144,10 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## 安装与部署
 
-在虚拟环境中按用途安装。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0)。
+在虚拟环境中按用途安装。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0)。
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python 库
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP 服务（含 /mcp）
@@ -142,7 +170,7 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 - `sources.<id>.timeout` 限制单源尝试的秒数。`builtin-fetch` 的静态请求与浏览器渲染
   共用这段时间。禁用该源后，浏览器也不会代它抓取。
 
-- `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave 和 Yahoo。已有自定义候选列表的部署保留原配置。
+- `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave。Yahoo 国际站仍可用 `--provider yahoo` 点名。已有自定义顺序继续生效。
 - `news` 默认使用 DuckDuckGo News 和 Google 新闻 RSS。后者返回的链接可能经聚合页跳转。
 - `patent` 和 `videos` 默认候选为空。配置对应的免费凭据、启用源，并将源名填进模板的
   `search_defaults.patent` 或 `search_defaults.videos`，才可按领域搜索。
@@ -154,13 +182,18 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 打开[体检运行记录](https://github.com/BlueSkyXN/SouWen/actions/workflows/census.yml)，在摘要中对比
 WARP 开关两组的六个核心领域、抓取和历史快照数量。下载 `census-summary` 可查看 JSON 和 Markdown。
 WARP 未连通时会标注 `UNVERIFIED`，回退直连的结果仅供参考。[源状态表](docs/sources.md)标明了对应提交和运行编号。
+正式发布要求两组出口各自在每个核心领域通过至少 9/10 条搜索、抓取至少 24/30 页，并完成一次长文续读。
+WARP 未连通时暂停发布。单源统计将缺少配置或已禁用的来源单列为 `SKIP`。
 
 ## 架构
 
 ```
 src/souwen/
-  agent.py          门面：search / fetch / sources（MCP、HTTP、Python 共用）
-  cli.py            souwen mcp | serve | doctor
+  agent.py          共享 search / fetch / sources 和详细检索结果
+  runtime.py        组装提供者、选源和抓取服务
+  stats.py          公开收录量和关键词命中量
+  cli.py            命令行，按需加载运行时和可选服务
+  skills/souwen/    随包分发的 Agent Skill
   modules/search    领域选源、并发、合并去重、回退、紧凑投影
   modules/fetch     站点处理器 → 通用抓取 → 提取链 → 分页缓存
   common_runtime/   传输、egress 阶梯、SSRF、限流、WARP 支持

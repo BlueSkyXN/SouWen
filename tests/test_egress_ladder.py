@@ -193,7 +193,7 @@ def test_effective_bounds_lower_ceiling_without_browser() -> None:
 def test_warp_reload_applies_to_inherited_proxy_only(monkeypatch):
     from souwen.config import SouWenConfig
     from souwen.providers.information_sources.so360.source import MANIFEST
-    from souwen.server import v2_runtime
+    from souwen import runtime as v2_runtime
 
     for policy in ("inherit", "none", "http://source.test:8001"):
         config = SouWenConfig(warp_enabled=True, sources={"so360": {"proxy": policy}})

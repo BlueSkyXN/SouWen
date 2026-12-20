@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Sequence, Mapping
@@ -32,11 +33,29 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 
 
 from souwen.platform.manifest_registry import ProviderManifest
+
+
+def _corpus_count(content: str) -> int:
+    count = reported_count(json.loads(content)["message"]["total-results"])
+    if count is None:
+        raise ValueError("invalid works count")
+    return count
+
+
+SOURCE_METRICS = SourceMetrics(
+    unit="works",
+    corpus_url="https://api.crossref.org/works?rows=0",
+    parse_corpus=_corpus_count,
+    query_url="https://api.crossref.org/works",
+    query_field="message.total-results",
+)
+
 
 CROSSREF_PROVIDER_MANIFEST = ProviderManifest.model_validate(
     {
@@ -331,7 +350,7 @@ class CrossrefClient:
 
         return SearchResponse(
             query=query,
-            total_results=message.get("total-results", len(results)),
+            total_results=reported_count(message.get("total-results")),
             page=(offset // rows) + 1 if rows else 1,
             per_page=rows,
             results=results,
@@ -390,9 +409,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or getattr(response, "per_page", None) != limit
         or not isinstance(results, Sequence)
         or isinstance(results, (str, bytes))
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
+        or (total is not None and (reported_count(total) is None or total < len(results)))
         or len(results) > limit
     ):
         raise ValueError("invalid Crossref response")

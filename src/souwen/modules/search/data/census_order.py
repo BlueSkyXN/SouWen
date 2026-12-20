@@ -1,7 +1,7 @@
 """各领域的默认候选顺序。单源体检记录见 docs/sources.md。"""
 
 CENSUS_CANDIDATE_ORDER: dict[str, tuple[str, ...]] = {
-    "web": ("yahoo_japan", "so360", "baidu", "brave", "yahoo"),
+    "web": ("yahoo_japan", "so360", "baidu", "brave"),
     "news": ("duckduckgo_news", "google_news"),
     "paper": (
         "huggingface",

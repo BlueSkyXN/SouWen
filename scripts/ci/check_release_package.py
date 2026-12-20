@@ -1,14 +1,18 @@
-"""在仅安装待发布 wheel 和 MCP 依赖的环境中校验分发包。"""
+"""先验证基础 wheel 和 Skill，再验证可选 MCP 入口。"""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
+import subprocess
 import sys
 import tarfile
 import zipfile
 from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -19,6 +23,10 @@ def check_files(root: Path, expected: str) -> None:
     files = sorted((root / "src/souwen").rglob("*.py"))
     if not files:
         raise ValueError("找不到 src/souwen 下的 Python 源码")
+    skill = root / "src/souwen/skills/souwen"
+    resources = sorted(path for path in skill.rglob("*") if path.is_file())
+    if not (skill / "SKILL.md").is_file():
+        raise ValueError("缺少 SouWen Skill 入口")
     queries = root / "scripts/census/queries.json"
     with (
         zipfile.ZipFile(root / f"dist/{stem}-py3-none-any.whl") as wheel,
@@ -26,7 +34,7 @@ def check_files(root: Path, expected: str) -> None:
     ):
         wheel_files = set(wheel.namelist())
         source_files = {m.name for m in source.getmembers() if m.isfile()}
-        for path in [*files, queries]:
+        for path in [*files, *resources, queries]:
             relative = path.relative_to(root).as_posix()
             target = (
                 "souwen/server/census_queries.json"
@@ -39,7 +47,44 @@ def check_files(root: Path, expected: str) -> None:
             name = f"{stem}/{relative}"
             if name not in source_files or source.extractfile(name).read() != data:
                 raise ValueError(f"源码包缺少 {relative} 或内容与源码不一致")
-    print(f"Verified {len(files)} Python files and the census queries in both packages")
+    print(f"Verified {len(files)} Python files, {len(resources)} Skill files and census queries")
+
+
+def check_cli(expected: str) -> None:
+    """在空目录调用真实入口，确保只装基础包即可列源和安装 Skill。"""
+    from souwen.providers.catalog import builtin_provider_manifests
+
+    optional = ("mcp", "fastapi", "uvicorn", "playwright")
+    if any(find_spec(name) is not None for name in optional):
+        raise ValueError("基础 CLI 验证环境不应安装服务端和浏览器依赖")
+    executable = Path(sys.executable).with_name("souwen")
+    with TemporaryDirectory() as temp:
+
+        def run(*args: str) -> str:
+            return subprocess.run(
+                [str(executable), *args],
+                cwd=temp,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            ).stdout
+
+        if run("--version").strip() != f"souwen {expected}" or version("souwen") != expected:
+            raise ValueError("CLI 与分发包版本不一致")
+        sources = json.loads(run("sources", "--json"))["sources"]
+        if sorted(row["id"] for row in sources) != sorted(
+            m.id for m in builtin_provider_manifests()
+        ):
+            raise ValueError("CLI 来源清单与安装包中的来源声明不一致")
+        target = Path(temp) / "skills"
+        run("skill", "install", "--dir", str(target))
+        installed = target / "souwen"
+        if not (installed / "SKILL.md").is_file() or (installed / "cli-path.txt").read_text(
+            encoding="utf-8"
+        ).strip() != str(executable):
+            raise ValueError("安装 Skill 失败或 CLI 定位文件不正确")
+        print(f"Installed CLI-only souwen {expected}, {len(sources)} sources and Agent Skill")
 
 
 async def check_install(expected: str) -> None:
@@ -75,5 +120,12 @@ async def check_install(expected: str) -> None:
 
 
 if __name__ == "__main__":
-    check_files(ROOT, sys.argv[1])
-    asyncio.run(asyncio.wait_for(check_install(sys.argv[1]), timeout=30))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version")
+    parser.add_argument("--cli-only", action="store_true")
+    args = parser.parse_args()
+    check_files(ROOT, args.version)
+    if args.cli_only:
+        check_cli(args.version)
+    else:
+        asyncio.run(asyncio.wait_for(check_install(args.version), timeout=30))

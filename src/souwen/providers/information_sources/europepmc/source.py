@@ -373,8 +373,16 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or len(results) > limit
     ):
         raise ValueError("invalid Europe PMC response")
+    items = []
+    for paper in results:
+        try:
+            items.append(_item(paper, len(items) + 1))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    if results and not items:
+        raise ValueError("no valid Europe PMC articles")
     return SearchPage(
-        items=tuple(_item(paper, index) for index, paper in enumerate(results, 1)),
+        items=tuple(items),
         page=PageInfo(limit=limit, total=total),
         meta=SearchMeta(requested=("europepmc",), succeeded=("europepmc",)),
         context=context,
@@ -407,7 +415,7 @@ def _item(paper: Any, rank: int) -> SearchItem:
         provenance=(Provenance(provider="europepmc", attempt=1, outcome="success"),),
         attributes=SearchAttributes(
             year=paper.year,
-            authors=tuple(author.name for author in paper.authors),
+            authors=tuple(dict.fromkeys(author.name.strip() for author in paper.authors)),
             identifiers=(SearchIdentifier(scheme="europepmc", value=identifier),),
             open_access=paper.raw.get("is_open_access"),
             citation_count=paper.citation_count,

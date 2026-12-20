@@ -8,8 +8,10 @@ Type: Domain card. Read when changing workflows.
   because its Dockerfile fetches the source by SHA from the public repo.
 - `census.yml` — authoritative census on `main` and `agent-first` pushes and weekly on the default branch (build image, WARP on/off
   legs, sources/domains/fetch + `/mcp` probe + `doctor --live`; report artifacts).
+  A push, schedule or release requires both exits to pass. Only manual diagnostic
+  runs can opt out of the availability threshold. Verification errors always fail.
 - `release.yml` — push `v<version>` on the reviewed commit, matching `pyproject.toml`.
-  It runs CI, builds and smoke-tests the wheel, and publishes the wheel, sdist and
+  It runs CI and the dual-egress census, checks the base CLI, Skill and optional MCP in the built wheel, and publishes the wheel, sdist and
   `SHA256SUMS` to GitHub Releases. The annotated tag supplies the release notes.
   PRs that change the release flow run the build checks. Alpha, beta and release
   candidate tags publish as prereleases.

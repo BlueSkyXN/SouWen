@@ -47,7 +47,7 @@ general:
 
 # ===== 服务 =====
 server:
-  # 用户密码（保护搜索和 /sources）
+  # HTTP 服务的用户密码。~ 拒绝访问，空字符串允许匿名访问。
   user_password: ~
   # /mcp 允许的 Host 头（精确匹配，或 "host:*" 放行任意端口）。
   # 留空使用默认：loopback（127.0.0.1/localhost/[::1] 任意端口）+ 平台注入的
@@ -58,8 +58,6 @@ server:
   # Origin，不受影响）；浏览器直连需要显式列出，例如:
   # ["https://proxy.example.com"]
   mcp_allowed_origins: []
-  # 管理密码（保护全部管理端点）
-  # 是否启用游客访问（无 Token 也可访问搜索端点，受限源+限速）
   # 允许跨域的来源列表（CORS Origins），留空表示不启用 CORS
   cors_origins: []
   # 受信反向代理 IP/CIDR 列表;只有来自这些地址的请求才会读取 X-Forwarded-For

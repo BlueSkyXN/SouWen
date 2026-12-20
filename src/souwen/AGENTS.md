@@ -13,7 +13,11 @@ Read this card when changing package-level APIs, imports, shared models or cross
   manifest declaration, transport client, provider and registration.
 - `platform/` — SPI/spec/registry/manager (consumed by `source.py`, not a second
   source declaration).
-- `server/` — FastAPI app, MCP server, doctor, runtime wiring.
+- `runtime.py` — shared service composition from the catalog in `providers/catalog.py`.
+- `cli.py`, `cli_commands.py`, `cli_output.py` — local CLI and optional service commands.
+- `stats.py` — corpus and query counts declared by sources with `SOURCE_METRICS`.
+- `skill.py` and `skills/souwen/` — installer and bundled Agent Skill.
+- `server/` — FastAPI app, MCP server, doctor, compatibility imports.
 
 ## Local invariants
 

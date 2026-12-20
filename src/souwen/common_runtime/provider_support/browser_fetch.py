@@ -64,11 +64,11 @@ def chromium_available() -> bool:
     import os
     from pathlib import Path
 
-    try:
-        import playwright  # noqa: F401
-    except Exception:
-        return False
     import sys
+    from importlib.util import find_spec
+
+    if find_spec("playwright") is None:
+        return False
 
     cache = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
     browsers_root = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(cache / "ms-playwright")

@@ -23,7 +23,7 @@ from souwen.server.limiter import rate_limit_target_data
 from souwen.server.middleware import RequestIDMiddleware
 from souwen.server.mcp_server import build_mcp_server
 from souwen.server.schemas import ErrorResponse
-from souwen.server.v2_runtime import TargetRuntime, build_target_runtime
+from souwen.runtime import TargetRuntime, build_target_runtime
 
 logger = logging.getLogger("souwen.server")
 

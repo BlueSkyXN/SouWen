@@ -82,6 +82,9 @@ def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
     sources = _report(folder, "sources", queries)
     domains = _report(folder, "domains", queries)
     fetch = _report(folder, "fetch", queries)
+    statuses = census.source_statuses(sources)
+    if any(v["detail"] == "not_probed" for v in statuses):
+        raise ValueError("存在已启用却未被体检覆盖的来源")
     counts = {v["label"]: v["valid_count"] for v in domains["verdicts"]}
     core = {domain: counts[domain] for domain in census.CORE_DOMAINS}
     archived = sum(p["valid"] and "wayback" in p["served_by"] for p in fetch["probes"])
@@ -95,8 +98,9 @@ def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
         "fetch": fetch["valid_count"],
         "wayback": archived,
         "continuation": fetch["continuation"],
-        "sources": dict(Counter(v["outcome"] for v in sources["verdicts"])),
-        "failed_sources": [v["label"] for v in sources["verdicts"] if v["outcome"] == "FAIL"],
+        "sources": dict(Counter(v["outcome"] for v in statuses)),
+        "skipped_sources": {v["label"]: v["detail"] for v in statuses if v["outcome"] == "SKIP"},
+        "failed_sources": [v["label"] for v in statuses if v["outcome"] == "FAIL"],
     }
 
 
@@ -123,6 +127,9 @@ def render(summary: dict) -> str:
         )
         if data["outcome"] == "UNVERIFIED":
             notes.append("- WARP 未连通，已回退直连。此行数据仅供参考。")
+        if data.get("skipped_sources"):
+            skipped = ", ".join(f"{k} ({v})" for k, v in data["skipped_sources"].items())
+            notes.append(f"- {label} 未启用或缺配置的来源单列为 SKIP。{skipped}。")
         if data["failed_sources"]:
             notes.append(f"- {label} 单源失败包括 {', '.join(data['failed_sources'])}。")
         if data["continuation"].startswith("FAIL"):
@@ -136,6 +143,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sha", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--summary-file", type=Path)
+    parser.add_argument(
+        "--require-pass",
+        action="store_true",
+        help="正式发布要求两组出口均验证通过，失败或未验证均阻断",
+    )
     args = parser.parse_args(argv)
     queries = _read(census.DEFAULT_QUERIES_PATH)
     legs = {}
@@ -159,8 +171,9 @@ def main(argv: list[str] | None = None) -> int:
             stream.write(markdown)
     print(markdown)
     if outcome in {"FAIL", "UNVERIFIED"}:
-        print(f"::warning::双出口体检 {outcome}，请查看分项结果")
-    return int(outcome == "ERROR")
+        severity = "error" if args.require_pass else "warning"
+        print(f"::{severity}::双出口体检 {outcome}，请查看分项结果")
+    return int(outcome == "ERROR" or (args.require_pass and outcome != "PASS"))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from souwen.modules.fetch.application.reader import (
     format_fetch_error,
     format_fetch_page,
 )
+from souwen.modules.search.application.orchestration import SearchRun
 from souwen.modules.search.application.projection import (
     CompactSearchSummary,
     format_search_error,
@@ -36,7 +37,8 @@ from souwen.platform.provider_spi import (
     SearchPageRequest,
     SearchRequest,
 )
-from souwen.server.v2_runtime import TargetRuntime, build_target_runtime
+from souwen.runtime import TargetRuntime, build_target_runtime
+from souwen.stats import SourceStat, collect_stats
 
 _AGENT_EXECUTION_TIMEOUT_SECONDS = 30.0
 
@@ -50,17 +52,20 @@ class AgentSourceStatus:
     domain: str | None
     availability: str
     reason: str
+    missing_fields: tuple[str, ...] = ()
+    supports_stats: bool = False
 
 
 class AgentRuntime:
     """Own the target runtime plus the fetch reader cache for agent calls."""
 
     def __init__(self, runtime: TargetRuntime, config: SouWenConfig | None = None) -> None:
-        from souwen.server.v2_runtime import search_domains_by_provider
+        from souwen.runtime import search_domains_by_provider
 
         self._runtime = runtime
         self._config = config or get_config()
         self._domains_by_provider = search_domains_by_provider()
+        self._metrics = getattr(runtime.services, "metrics", {})
         self._reader = FetchReaderService(runtime.services.fetch)
         self._closed = False
 
@@ -77,8 +82,34 @@ class AgentRuntime:
         limit: int = 8,
         providers: tuple[str, ...] | None = None,
     ) -> CompactSearchSummary:
+        page = await self._runtime.services.search.search(
+            self._search_request(query, domain, limit, providers),
+            self._context(),
+            ExecutionContext.with_timeout(_AGENT_EXECUTION_TIMEOUT_SECONDS),
+        )
+        return project_search_page(page)
+
+    async def search_detailed(
+        self,
+        query: str,
+        *,
+        domain: str = "web",
+        limit: int = 8,
+        providers: tuple[str, ...] | None = None,
+    ) -> SearchRun:
+        """一次搜索保留每条结果的来源、标识符和各源计数。"""
+        return await self._runtime.services.search.search_with_counts(
+            self._search_request(query, domain, limit, providers),
+            self._context(),
+            ExecutionContext.with_timeout(_AGENT_EXECUTION_TIMEOUT_SECONDS),
+        )
+
+    @staticmethod
+    def _search_request(
+        query: str, domain: str, limit: int, providers: tuple[str, ...] | None
+    ) -> SearchRequest:
         try:
-            request = SearchRequest(
+            return SearchRequest(
                 query=query,
                 domains=(domain,),
                 page=SearchPageRequest(limit=limit),
@@ -90,12 +121,6 @@ class AgentRuntime:
             )
         except ValidationError:
             raise ProviderError(ProviderErrorCode.INVALID_REQUEST) from None
-        page = await self._runtime.services.search.search(
-            request,
-            self._context(),
-            ExecutionContext.with_timeout(_AGENT_EXECUTION_TIMEOUT_SECONDS),
-        )
-        return project_search_page(page)
 
     async def fetch(
         self,
@@ -104,12 +129,14 @@ class AgentRuntime:
         max_chars: int = DEFAULT_MAX_CHARS,
         start: int = 0,
         provider: str | None = None,
+        refresh: bool = False,
     ) -> FetchPage:
         return await self._reader.read(
             url,
             max_chars=max_chars,
             start=start,
             provider=provider,
+            refresh=refresh,
             context=self._context(),
             execution=ExecutionContext.with_timeout(_AGENT_EXECUTION_TIMEOUT_SECONDS),
         )
@@ -124,9 +151,37 @@ class AgentRuntime:
                     domain=self._domains_by_provider.get(item.provider),
                     availability=item.availability,
                     reason=item.reason,
+                    missing_fields=item.missing_fields,
+                    supports_stats=item.provider in self._metrics,
                 )
             )
         return tuple(items)
+
+    async def stats(
+        self,
+        provider: str | None = None,
+        *,
+        domain: str | None = None,
+        query: str | None = None,
+        refresh: bool = False,
+    ) -> tuple[SourceStat, ...]:
+        """读取支持计数的源，点名不支持的源时返回明确的 unsupported。"""
+        sources = tuple(
+            item
+            for item in self.sources()
+            if (item.id == provider if provider is not None else item.supports_stats)
+            and (domain is None or item.domain == domain)
+        )
+        if provider is not None and not sources:
+            raise ProviderError(ProviderErrorCode.INVALID_REQUEST)
+        return await collect_stats(
+            self,
+            sources,
+            self._metrics,
+            query=query,
+            refresh=refresh,
+            cache_dir=self._config.data_path / "stats",
+        )
 
     async def close(self) -> None:
         if self._closed:
@@ -145,24 +200,8 @@ def get_agent_runtime() -> AgentRuntime:
     global _instance
     with _instance_lock:
         if _instance is None:
-            _register_manifest_egress_bounds()
             _instance = AgentRuntime(build_target_runtime(get_config()))
         return _instance
-
-
-def _register_manifest_egress_bounds() -> None:
-    """Publish each source manifest's min/max_egress into the egress registry.
-
-    providers 层把声明推进 common_runtime（依赖方向合法，架构门禁
-    DEP-004）；agent 门面在构建 runtime 前调用一次。
-    """
-
-    try:
-        from souwen.providers.catalog import register_manifest_egress_bounds
-
-        register_manifest_egress_bounds()
-    except Exception:  # pragma: no cover - manifest 损坏时回退默认边界
-        return
 
 
 async def search(

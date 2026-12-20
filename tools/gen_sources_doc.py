@@ -4,7 +4,7 @@
 Usage: python3 tools/gen_sources_doc.py --census reports/warp-on/sources.json \
            [--census-fallback reports-fallback/.../sources.json] --write docs/sources.md
 
-The census only probes sources the running instance reports as available.
+The raw probes are kept intact. Disabled or unconfigured sources are marked SKIP.
 Sources that need a free API key stay unavailable with zero keys configured,
 so they produce no probe result — but PRD success criterion 4 requires every
 retained source to appear with a status. This generator cross-checks the
@@ -20,7 +20,10 @@ import json
 import sys
 from pathlib import Path
 
-RANK = {"PASS": 2, "WARN": 1, "FAIL": 0, "SKIP": 0}
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+RANK = {"PASS": 2, "WARN": 1, "FAIL": 0, "SKIP": -1}
 
 _PROVIDERS = Path(__file__).resolve().parents[1] / "src/souwen/providers"
 _NAMESPACES = ("information_sources", "fetch_sources")
@@ -31,9 +34,11 @@ def load(path: str) -> dict:
 
 
 def merge_best(*reports: dict) -> dict[str, dict]:
+    from scripts.census import source_statuses
+
     best: dict[str, dict] = {}
     for report in reports:
-        for verdict in report["verdicts"]:
+        for verdict in source_statuses(report):
             label = verdict["label"]
             cur = best.get(label)
             if cur is None or RANK[verdict["outcome"]] > RANK[cur["outcome"]]:
@@ -106,7 +111,7 @@ def render(
         "",
         "> 由 `tools/gen_sources_doc.py` 从最近的 census 报告生成；不要手改本文件。",
         "> 判定口径：PASS = 3 查询 ≥2 有效；WARN = 1；FAIL = 0。取两次 leg 中较好的一次。",
-        "> NOT PROBED 表示这次报告没有覆盖该源。可能是尚未接入、缺少免费 Key 或未配置自建实例。",
+        "> SKIP 单列缺少配置或未启用的源。NOT PROBED 表示报告没有覆盖该源。",
     ]
     if provenance:
         lines.extend(f"> {line}" for line in provenance)
@@ -122,10 +127,8 @@ def render(
         note = verdict.get("detail", "") or ""
         if verdict.get("leg"):
             note = f"[{verdict['leg']}] {note}".strip()
-        lines.append(
-            f"| `{label}` | {verdict['outcome']} | "
-            f"{verdict['valid_count']}/{verdict['total']} | {note} |"
-        )
+        score = f"{verdict['valid_count']}/{verdict['total']}" if verdict["total"] else "–"
+        lines.append(f"| `{label}` | {verdict['outcome']} | {score} | {note} |")
     for label, refs in sorted(unprobed.items()):
         note = "needs free key: " + ", ".join(refs) if refs else "not covered by this run"
         lines.append(f"| `{label}` | NOT PROBED | – | {note} |")
@@ -137,8 +140,9 @@ def render(
         summary = f"{summary} · NOT PROBED {len(unprobed)}"
     total = len(best) + len(unprobed)
     # 汇总行紧跟注释块，位于表格前。
+    tested = len(best) - counts.get("SKIP", 0)
     table_at = lines.index("| 源 | 结果 | 有效/总数 | 备注 |")
-    lines.insert(table_at, f"汇总：{summary}，共 {total} 源（其中 {len(best)} 源有体检结果）。")
+    lines.insert(table_at, f"汇总：{summary}，共 {total} 源（其中 {tested} 源有体检结果）。")
     lines.insert(table_at + 1, "")
     return "\n".join(lines) + "\n"
 

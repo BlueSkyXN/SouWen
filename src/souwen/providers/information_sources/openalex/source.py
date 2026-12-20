@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
@@ -30,12 +31,29 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 
 from souwen.platform.manifest_registry import ProviderManifest
+
+
+def _corpus_count(content: str) -> int:
+    count = reported_count(json.loads(content)["meta"]["count"])
+    if count is None:
+        raise ValueError("invalid works count")
+    return count
+
+
+SOURCE_METRICS = SourceMetrics(
+    unit="works",
+    corpus_url="https://api.openalex.org/works?per_page=1&select=id",
+    parse_corpus=_corpus_count,
+    query_url="https://api.openalex.org/works",
+    query_field="meta.count",
+)
 
 
 OPENALEX_PROVIDER_MANIFEST = ProviderManifest.model_validate(
@@ -299,7 +317,7 @@ class OpenAlexClient:
 
         return SearchResponse(
             query=query,
-            total_results=meta.get("count", len(results)),
+            total_results=reported_count(meta.get("count")),
             page=page,
             per_page=per_page,
             results=results,
@@ -409,7 +427,7 @@ def _to_search_page(response: Any, *, limit: int, context: RequestContext) -> Se
     response_limit = getattr(response, "per_page", None)
     if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
         raise ValueError("invalid existing search results")
-    if total is not None and (not isinstance(total, int) or isinstance(total, bool) or total < 0):
+    if total is not None and (reported_count(total) is None or total < len(results)):
         raise ValueError("invalid existing result total")
     if response_page != 1 or response_limit != limit:
         raise ValueError("existing page does not match canonical request")

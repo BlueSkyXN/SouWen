@@ -95,3 +95,12 @@ def test_checked_in_sources_doc_covers_all_retained_sources():
     for source_id in declared:
         assert f"`{source_id}`" in text, f"{source_id} missing from docs/sources.md"
     assert "共 39 源" in text
+
+
+def test_render_reports_configuration_coverage_without_inventing_query_results():
+    report = _report("warp-on", [_verdict("site", "FAIL", 0, 3)])
+    report["availability"] = {"site": "missing_configuration", "video": "disabled"}
+    text = gen_sources_doc.render(gen_sources_doc.merge_best(report), {"site": (), "video": ()})
+    assert "SKIP 2" in text and "其中 0 源有体检结果" in text
+    assert "`site` | SKIP | – | [warp-on] missing_configuration" in text
+    assert "`video` | SKIP | – | [warp-on] disabled" in text

@@ -1,0 +1,4 @@
+interface:
+  display_name: "SouWen 搜文"
+  short_description: "检索论文、公开网页与新闻，核对原文、来源收录量和关键词命中数"
+  default_prompt: "用 $souwen 检索以太网相关论文，给出原文链接和各来源的命中量。"

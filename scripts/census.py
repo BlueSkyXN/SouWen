@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -24,6 +25,14 @@ DEFAULT_QUERIES_PATH = Path(__file__).resolve().parent / "census" / "queries.jso
 CORE_DOMAINS = ("web", "news", "paper", "code", "community", "wiki")
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_MIN_INTERVAL_SECONDS = 1.15  # stay under the server's 60 req/min limiter
+
+# The standalone client runs outside the package environment.
+PROVIDER_ERROR_CODES = frozenset(
+    """invalid_request invalid_config cancelled deadline_exceeded rate_limited provider_unavailable
+    invalid_upstream_response policy_blocked payload_too_large unsupported_media_type
+    worker_unavailable worker_not_ready worker_overloaded worker_timeout
+    worker_protocol_mismatch""".split()
+)
 
 # Markers that indicate a fetch returned an interstitial rather than content.
 VERIFICATION_MARKERS = (
@@ -56,6 +65,7 @@ class ProbeOutcome:
     error: str = ""
     duration_seconds: float = 0.0
     served_by: list[str] = field(default_factory=list)
+    provider_outcomes: dict[str, int | str] = field(default_factory=dict)
     category: str = ""  # fetch URL category: static | js | anticrawl
     egress: str = ""
 
@@ -227,6 +237,63 @@ def _error_code(payload: Any) -> str:
     return "unknown"
 
 
+def source_availability(client: Client) -> dict[str, str]:
+    """只收集目录的状态码。保留全部冻结探测，区分缺配置和上游失败。"""
+    status, payload = client.json_request("/sources")
+    rows = payload.get("sources") if isinstance(payload, dict) else None
+    if status != 200 or not isinstance(rows, list) or not rows:
+        raise CensusError("无法读取来源目录")
+    catalog = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise CensusError("来源目录条目格式错误")
+        key, reason = row.get("id"), row.get("reason")
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,127}", key)
+            or key in catalog
+            or reason not in ("available", "missing_configuration", "disabled", "not_eligible")
+            or row.get("availability") != ("available" if reason == "available" else "unavailable")
+        ):
+            raise CensusError("来源目录状态缺失、重复或冲突")
+        catalog[key] = reason
+    return catalog
+
+
+def source_statuses(report: dict) -> list[dict]:
+    """保留原始探测，单列缺配置、已禁用和目录中未覆盖的来源。"""
+    catalog = report.get("availability", {})
+    if not catalog:
+        return report["verdicts"]
+    by_label = {row["label"]: row for row in report["verdicts"]}
+    if by_label.keys() - catalog.keys():
+        raise ValueError("冻结的来源不在服务目录中")
+    result = []
+    for key, reason in sorted(catalog.items()):
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,127}", key) or reason not in (
+            "available",
+            "disabled",
+            "missing_configuration",
+            "not_eligible",
+        ):
+            raise ValueError("无效来源目录")
+        row = by_label.get(key)
+        if reason != "available":
+            if row and row["valid_count"]:
+                raise ValueError("不可用来源却有成功探测")
+            row = {"label": key, "outcome": "SKIP", "valid_count": 0, "total": 0, "detail": reason}
+        elif not row:
+            row = {
+                "label": key,
+                "outcome": "SKIP",
+                "valid_count": 0,
+                "total": 0,
+                "detail": "not_probed",
+            }
+        result.append(row)
+    return result
+
+
 def run_search_probe(
     client: Client,
     *,
@@ -236,7 +303,12 @@ def run_search_probe(
     page_limit: int,
     min_results: int,
 ) -> ProbeOutcome:
-    payload_body: dict[str, Any] = {"query": query, "domain": domain, "limit": page_limit}
+    payload_body: dict[str, Any] = {
+        "query": query,
+        "domain": domain,
+        "limit": page_limit,
+        "diagnostics": True,
+    }
     if provider is not None:
         payload_body["providers"] = [provider]
     started = time.perf_counter()
@@ -249,6 +321,20 @@ def run_search_probe(
         return outcome
     outcome.http_status = status
     outcome.duration_seconds = time.perf_counter() - started
+    details = payload.get("provider_outcomes") if isinstance(payload, dict) else None
+    if isinstance(details, dict):
+        outcome.provider_outcomes = {
+            source: value
+            for source, value in details.items()
+            if isinstance(source, str)
+            and re.fullmatch(r"[a-z][a-z0-9_-]{0,127}", source)
+            and (
+                type(value) is int
+                and 0 <= value <= page_limit
+                or isinstance(value, str)
+                and value in PROVIDER_ERROR_CODES
+            )
+        }
     if status != 200:
         outcome.error = _error_code(payload)
         return outcome
@@ -500,7 +586,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.insert(
             4, "- Core domains: web, news, paper, code, community, wiki (target: 9/10 each)"
         )
-    for verdict in report["verdicts"]:
+    for verdict in source_statuses(report) if report["mode"] == "sources" else report["verdicts"]:
         lines.append(
             f"| `{verdict['label']}` | {verdict['outcome']} | "
             f"{verdict['valid_count']}/{verdict['total']} | {_cell(verdict['detail'])} |"
@@ -508,9 +594,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.extend(["", "## Per-probe outcomes", ""])
     for outcome in report["probes"]:
         status = "valid" if outcome["valid"] else "invalid"
+        details = ", ".join(
+            f"{key}={value}" for key, value in outcome.get("provider_outcomes", {}).items()
+        )
         lines.append(
             f"- `{outcome['label']}` `{status}` `{outcome['query'][:80]}` "
             f"http={outcome['http_status']} {outcome.get('error', '')}"
+            + (f" · {details}" if details else "")
         )
     return "\n".join(lines) + "\n"
 
@@ -608,6 +698,8 @@ def main(argv: list[str] | None = None) -> int:
         base_url=args.base_url,
         outcomes=outcomes,
     )
+    if args.mode == "sources" and only is None:
+        report["availability"] = source_availability(client)
     if args.mode == "fetch" and args.verify_continuation:
         report["continuation"] = verify_continuation(client, outcomes)
         print(f"continuation: {report['continuation']}", file=sys.stderr)
