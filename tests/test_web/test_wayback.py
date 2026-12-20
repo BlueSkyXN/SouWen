@@ -695,3 +695,137 @@ async def test_explicitly_unavailable_snapshot_is_respected(
         result = await client.fetch("https://example.org/private")
     assert result.error and not result.content
     lookup.assert_not_awaited()
+
+
+@pytest.mark.parametrize("first", ["connect", "disconnect", "timeout", 502, 503, 504])
+async def test_fetch_retries_only_the_failed_index_lookup_once(
+    httpx_mock, mock_public_dns, monkeypatch, caplog, first
+):
+    import asyncio
+    from hashlib import sha256
+    from unittest.mock import AsyncMock
+
+    url = "https://example.org/one?t=public"
+    _empty_snapshot(httpx_mock, url)
+    http_errors = {
+        "connect": httpx.ConnectError("connection failed"),
+        "disconnect": httpx.RemoteProtocolError("disconnected"),
+        "timeout": httpx.ConnectTimeout("slow"),
+    }
+    if first in http_errors:
+        httpx_mock.add_exception(http_errors[first], url=CDX_URL_PATTERN)
+    else:
+        httpx_mock.add_response(url=CDX_URL_PATTERN, status_code=first)
+    stamp = "20261211025701"
+    httpx_mock.add_response(
+        url=CDX_URL_PATTERN,
+        json=[CDX_FIELDS[1:5], [stamp, url, "text/html", "200"]],
+    )
+    pause = AsyncMock()
+    download = AsyncMock(
+        return_value=httpx.Response(200, text="<article>" + "Test article. " * 50 + "</article>")
+    )
+    caplog.set_level("INFO", logger="souwen.providers.runtime_clients.web.wayback")
+    async with WaybackClient() as client:
+        monkeypatch.setattr(asyncio, "sleep", pause)
+        monkeypatch.setattr(client, "_fetch", download)
+        page = await client.fetch(url)
+        assert client._metadata_client is not None
+        connection = client._metadata_client
+    assert connection.is_closed
+    assert page.raw["timestamp"] == stamp and page.content
+    download.assert_awaited_once_with(f"https://web.archive.org/web/{stamp}id_/{url}")
+    pause.assert_awaited_once_with(1)
+    lookups = httpx_mock.get_requests()
+    assert len(lookups) == 3 and lookups[1].url == lookups[2].url
+    assert lookups[1].extensions["timeout"]["connect"] <= 3
+    events = [r.getMessage() for r in caplog.records if r.getMessage().startswith("archive_fetch ")]
+    key = sha256(url.encode()).hexdigest()[:12]
+    assert len(events) == 2 and all("key=" + key in s and url not in s for s in events)
+    assert "stage=retry" in events[0] and "stage=extract result=content" in events[1]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 503])
+async def test_index_denial_or_retry_after_is_not_retried(
+    httpx_mock, mock_public_dns, monkeypatch, status
+):
+    from unittest.mock import AsyncMock
+
+    url = "https://example.com/archived"
+    _empty_snapshot(httpx_mock, url)
+    headers = {"Retry-After": "30"} if status == 503 else {}
+    httpx_mock.add_response(url=CDX_URL_PATTERN, status_code=status, headers=headers)
+    async with WaybackClient() as client:
+        download = AsyncMock()
+        monkeypatch.setattr(client, "_fetch", download)
+        result = await client.fetch(url)
+    assert result.error and len(httpx_mock.get_requests()) == 2
+    download.assert_not_awaited()
+
+
+async def test_index_retry_is_bounded_by_remaining_time_and_attempts(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    pause = AsyncMock()
+    rows = AsyncMock(side_effect=httpx.ConnectError("unavailable"))
+    async with WaybackClient() as client:
+        monkeypatch.setattr(asyncio, "sleep", pause)
+        monkeypatch.setattr(client, "_cdx_rows", rows)
+        with pytest.raises(httpx.ConnectError):
+            await client._last_html_capture("https://example.org/", 0.2)
+        pause.assert_not_called()
+        assert rows.await_count == 1
+        rows.reset_mock()
+        with pytest.raises(httpx.ConnectError):
+            await client._last_html_capture("https://example.org/", 4)
+        assert rows.await_count == 2
+        pause.assert_awaited_once_with(1)
+        assert rows.await_args_list[1].args[1] <= 3
+
+
+@pytest.mark.parametrize("host", ["web.archive.org", "other.example.org"])
+async def test_archive_replay_uses_the_expected_https_origin(
+    httpx_mock, mock_public_dns, monkeypatch, host
+):
+    from unittest.mock import AsyncMock
+
+    url = "https://example.org/page"
+    snapshot = f"http://{host}/web/20261010110000/{url}"
+    closest = {"available": True, "status": "200", "timestamp": "20261010110000", "url": snapshot}
+    httpx_mock.add_response(
+        url=AVAILABILITY_URL_PATTERN, json={"archived_snapshots": {"closest": closest}}
+    )
+    download = AsyncMock(
+        return_value=httpx.Response(200, text="<article>" + "A public page. " * 50 + "</article>")
+    )
+    async with WaybackClient() as client:
+        monkeypatch.setattr(client, "_fetch", download)
+        result = await client.fetch(url)
+    if host == "web.archive.org":
+        assert not result.error
+        download.assert_awaited_once_with(f"https://web.archive.org/web/20261010110000id_/{url}")
+    else:
+        assert result.error
+        download.assert_not_awaited()
+
+
+async def test_wayback_reuses_metadata_connections_and_preserves_cancellation(
+    monkeypatch, httpx_mock, mock_public_dns, caplog
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    url = "https://example.org/page"
+    other = "https://example.org/other"
+    _empty_snapshot(httpx_mock, url)
+    _empty_snapshot(httpx_mock, other)
+    caplog.set_level("INFO", logger="souwen.providers.runtime_clients.web.wayback")
+    async with WaybackClient() as client:
+        await client._check_availability(url, 5)
+        pool = client._metadata_client
+        monkeypatch.setattr(client, "_cdx_rows", AsyncMock(side_effect=asyncio.CancelledError))
+        with pytest.raises(asyncio.CancelledError):
+            await client.fetch(other)
+        assert pool is not None and pool is client._metadata_client and not pool.is_closed
+    assert pool.is_closed and "stage=index result=cancelled" in caplog.text

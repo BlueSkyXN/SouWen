@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from collections import Counter
+from hashlib import sha256
 from pathlib import Path
 
 from scripts import census
@@ -50,6 +51,26 @@ def _report(folder: Path, mode: str, queries: dict) -> dict:
     if any(report[k] != checked[k] for k in ("total", "valid_count", "overall", "verdicts")):
         raise ValueError(f"{mode} 的统计与逐条结果不一致")
     return report
+
+
+def _archive_stages(folder: Path, fetch: dict) -> dict[str, list[dict]]:
+    """按已核对的样本归集存档阶段。此前的报告没有阶段文件。"""
+    path = folder / "archive-stages.txt"
+    if not path.is_file():
+        return {}
+    labels = {sha256(p["query"].encode()).hexdigest()[:12]: p["label"] for p in fetch["probes"]}
+    traces: dict[str, list[dict]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(
+            r"archive_fetch key=([a-f0-9]{12}) stage=(availability|index|retry|snapshot|extract) "
+            r"result=([a-zA-Z0-9_]{1,60}) ms=([0-9]{1,9})",
+            line,
+        )
+        if match and (label := labels.get(match[1])):
+            traces.setdefault(label, []).append(
+                {"stage": match[2], "result": match[3], "elapsed_ms": int(match[4])}
+            )
+    return traces
 
 
 def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
@@ -97,6 +118,7 @@ def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
         "core": core,
         "fetch": fetch["valid_count"],
         "wayback": archived,
+        "archive_stages": _archive_stages(folder, fetch),
         "continuation": fetch["continuation"],
         "sources": dict(Counter(v["outcome"] for v in statuses)),
         "skipped_sources": {v["label"]: v["detail"] for v in statuses if v["outcome"] == "SKIP"},
@@ -132,6 +154,14 @@ def render(summary: dict) -> str:
             notes.append(f"- {label} 未启用或缺配置的来源单列为 SKIP。{skipped}。")
         if data["failed_sources"]:
             notes.append(f"- {label} 单源失败包括 {', '.join(data['failed_sources'])}。")
+        if data.get("archive_stages"):
+            notes += ["", f"<details><summary>{label} 存档查询与读取记录</summary>", ""]
+            for sample, events in data["archive_stages"].items():
+                steps = " → ".join(
+                    f"{e['stage']} {e['result']} ({e['elapsed_ms']} ms)" for e in events
+                )
+                notes.append(f"- `{sample}` {steps}")
+            notes += ["", "</details>", ""]
         if data["continuation"].startswith("FAIL"):
             notes.append(f"- {label} 长文续读失败。")
     return "\n".join([*lines, "", *notes, ""])

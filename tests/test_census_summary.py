@@ -210,3 +210,31 @@ def test_disabled_and_unconfigured_sources_are_not_counted_as_network_failures(t
     leg = result["legs"]["on"]
     assert leg["sources"]["SKIP"] == 2 and not leg["failed_sources"]
     assert leg["skipped_sources"] == {failed: "missing_configuration", "extra": "disabled"}
+
+
+def test_archive_records_match_only_known_samples_and_never_change_the_score(tmp_path):
+    from hashlib import sha256
+
+    on = _leg(tmp_path, "on", pages=23)
+    _leg(tmp_path, "off", pages=24)
+    document = json.loads((on / "fetch.json").read_text())
+    sample = document["probes"][0]
+    key = sha256(sample["query"].encode()).hexdigest()[:12]
+    (on / "archive-stages.txt").write_text(
+        f"archive_fetch key={key} stage=retry result=http_503 ms=1300\n"
+        f"archive_fetch key={key} stage=extract result=content ms=4600\n"
+        "archive_fetch key=000000000000 stage=index result=ignored ms=7\n"
+        f"archive_fetch key={key} stage=snapshot result=unsafe-detail?value ms=19\n",
+        encoding="utf-8",
+    )
+    report = _run(tmp_path, 0)
+    assert report["outcome"] == "FAIL"
+    assert report["legs"]["off"]["archive_stages"] == {}
+    assert report["legs"]["on"]["archive_stages"] == {
+        sample["label"]: [
+            {"stage": "retry", "result": "http_503", "elapsed_ms": 1300},
+            {"stage": "extract", "result": "content", "elapsed_ms": 4600},
+        ]
+    }
+    md = (tmp_path / "step.md").read_text(encoding="utf-8")
+    assert "retry http_503 (1300 ms)" in md and "ignored" not in md and "unsafe-detail" not in md
