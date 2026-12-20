@@ -11,6 +11,9 @@ import asyncio
 import json
 import logging
 import re
+import time
+from hashlib import sha256
+
 import httpx
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -118,6 +121,27 @@ WAYBACK_FETCH_PROVIDER_SPEC = ClientFetchProviderSpec(
 logger = logging.getLogger("souwen.providers.runtime_clients.web.wayback")
 
 
+def _trace(target: str, stage: str, result: str | Exception, start: float) -> None:
+    if isinstance(result, httpx.HTTPStatusError):
+        result = f"http_{result.response.status_code}"
+    elif isinstance(result, Exception):
+        result = type(result).__name__
+    logger.info(
+        "archive_fetch key=%s stage=%s result=%s ms=%d",
+        sha256(target.encode()).hexdigest()[:12],
+        stage,
+        result,
+        (time.monotonic() - start) * 1000,
+    )
+
+
+def _transient(exc: httpx.HTTPStatusError) -> bool:
+    return (
+        exc.response.status_code in {500, 502, 503, 504}
+        and "retry-after" not in exc.response.headers
+    )
+
+
 class WaybackClient(BaseScraper):
     """Wayback Machine 抓取客户端（无需 API Key）
 
@@ -138,12 +162,30 @@ class WaybackClient(BaseScraper):
             follow_redirects=True,
         )
 
-    async def __aenter__(self) -> "WaybackClient":
-        await super().__aenter__()
-        return self
+        self._metadata_client: httpx.AsyncClient | None = None
 
-    async def __aexit__(self, *args: Any) -> None:
-        await super().__aexit__(*args)
+    async def close(self) -> None:
+        try:
+            if self._metadata_client is not None:
+                await self._metadata_client.aclose()
+        finally:
+            await super().close()
+
+    async def _metadata_json(self, endpoint: str, params: dict[str, Any], timeout: float) -> Any:
+        # 两个固定索引按站点复用连接，避免每个查询都重新建连。
+        if self._metadata_client is None:
+            self._metadata_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60),
+                trust_env=False,
+                follow_redirects=False,
+            )
+        response = await self._metadata_client.get(
+            endpoint, params=params, timeout=httpx.Timeout(timeout, connect=min(timeout, 3.0))
+        )
+        if response.status_code == 429:
+            HttpTransport._check_response(response)
+        response.raise_for_status()
+        return response.json()
 
     @staticmethod
     def _to_raw_snapshot_url(snapshot_url: str) -> str:
@@ -177,15 +219,10 @@ class WaybackClient(BaseScraper):
         params: dict[str, Any] = {"url": url}
         if timestamp:
             params["timestamp"] = timestamp
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-            resp = await client.get(
-                "https://archive.org/wayback/available",
-                params=params,
-            )
-            if resp.status_code == 429:
-                HttpTransport._check_response(resp)
-            resp.raise_for_status()
-            return resp.json() or {}
+        return (
+            await self._metadata_json("https://archive.org/wayback/available", params, timeout)
+            or {}
+        )
 
     async def check_availability(
         self,
@@ -320,25 +357,34 @@ class WaybackClient(BaseScraper):
             )
 
     async def _cdx_rows(self, params: dict[str, Any], timeout: float) -> list:
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-            response = await client.get(f"{self.BASE_URL}/cdx/search/cdx", params=params)
-            if response.status_code == 429:
-                HttpTransport._check_response(response)
-            response.raise_for_status()
-            return response.json()
+        return await self._metadata_json(f"{self.BASE_URL}/cdx/search/cdx", params, timeout)
 
     async def _last_html_capture(self, url: str, timeout: float) -> str | None:
-        """最近记录没有正文时，只查一次同一 URL 最新的成功 HTML 快照。"""
-        rows = await self._cdx_rows(
-            {
-                "url": url,
-                "output": "json",
-                "matchType": "exact",
-                "filter": ["statuscode:200", "mimetype:text/html"],
-                "limit": -1,
-            },
-            timeout,
-        )
+        """按原始网址查成功的 HTML 快照，短暂建连或网关失败时只重试一次。"""
+        params = {
+            "url": url,
+            "output": "json",
+            "matchType": "exact",
+            "filter": ["statuscode:200", "mimetype:text/html"],
+            "limit": -1,
+        }
+        start = time.monotonic()
+        try:
+            rows = await self._cdx_rows(params, timeout)
+        except (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.RemoteProtocolError,
+            httpx.HTTPStatusError,
+        ) as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and not _transient(exc):
+                raise
+            remaining = timeout - (time.monotonic() - start) - 1
+            if remaining <= 0:
+                raise
+            _trace(url, "retry", exc, start)
+            await asyncio.sleep(1)
+            rows = await self._cdx_rows(params, remaining)
         if len(rows) != 2 or not all(isinstance(row, list) for row in rows):
             return None
         # 直接核对原始列。公开列表接口对缺失状态码的兼容默认值不能作为成功证据。
@@ -375,18 +421,21 @@ class WaybackClient(BaseScraper):
                 raw={"provider": "wayback", "blocked_by_ssrf": True},
             )
 
+        stage, started = "availability", time.monotonic()
         try:
             # Availability 有时返回空记录或网关错误，CDX 仍能查到同一 URL 的成功 HTML。
             try:
                 data = await self._check_availability(url, timeout=min(timeout, 6.0))
-            except httpx.HTTPStatusError as exc:
-                if (
-                    exc.response.status_code not in {500, 502, 503, 504}
-                    or "retry-after" in exc.response.headers
-                ):
+            except (
+                httpx.HTTPStatusError,
+                httpx.TimeoutException,
+                httpx.NetworkError,
+                httpx.RemoteProtocolError,
+                json.JSONDecodeError,
+            ) as exc:
+                if isinstance(exc, httpx.HTTPStatusError) and not _transient(exc):
                     raise
-                data = {}
-            except (httpx.TimeoutException, httpx.NetworkError, json.JSONDecodeError):
+                _trace(url, stage, exc, started)
                 data = {}
             closest = (data.get("archived_snapshots") or {}).get("closest") or {}
             snapshot_url = closest.get("url") or ""
@@ -394,21 +443,28 @@ class WaybackClient(BaseScraper):
             if closest and not closest.get("available"):
                 raise ValueError("该 URL 无可用存档快照")
             if not snapshot_url or str(closest.get("status")) in {"204", "205"}:
-                timestamp = await self._last_html_capture(url, timeout)
+                stage = "index"
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise TimeoutError("存档查询时间已用完")
+                timestamp = await self._last_html_capture(url, remaining)
                 if not timestamp:
                     raise ValueError("该 URL 没有可用的 HTML 存档")
                 snapshot_url = f"{self.BASE_URL}/web/{timestamp}/{url}"
 
-            # Step 2: 注入 id_ 修饰符获取无注入的原始 HTML
+            # Availability 仍可能返回 HTTP 存档地址，直接使用同一存档的 HTTPS 地址。
+            stage = "snapshot"
+            if snapshot_url.startswith("http://web.archive.org/web/"):
+                snapshot_url = "https:" + snapshot_url[5:]
+            if not snapshot_url.startswith("https://web.archive.org/web/"):
+                raise ValueError("存档地址不属于 Wayback")
             raw_snapshot_url = self._to_raw_snapshot_url(snapshot_url)
-
-            # Step 3: 拉取原始存档 HTML（走 BaseScraper，享 TLS 指纹 + WARP + 退避）
             snap_resp = await self._fetch(raw_snapshot_url)
             html = snap_resp.text or ""
 
-            # Step 4: 委托共享工具提取正文
             if snap_resp.status_code != 200:
                 raise ValueError("存档页面不可用")
+            stage = "extract"
             extracted = recover_short_html(html, extract_from_html(html, url))
             content = extracted.get("content", "") or ""
             title = extracted.get("title", "") or ""
@@ -418,6 +474,7 @@ class WaybackClient(BaseScraper):
             snippet = content[:500] if content else ""
             # 优先使用提取器解析的日期，回退到 Wayback 快照时间戳
             published_date = extracted.get("date") or self._format_published_date(timestamp)
+            _trace(url, stage, "content" if content.strip() else "empty", started)
 
             return FetchResult(
                 url=url,
@@ -437,9 +494,11 @@ class WaybackClient(BaseScraper):
                     or (getattr(snap_resp, "extensions", None) or {}).get("souwen_egress"),
                 },
             )
+        except asyncio.CancelledError:
+            _trace(url, stage, "cancelled", started)
+            raise
         except Exception as exc:
-            # 异常封装到 FetchResult.error，避免中断批量任务
-            logger.warning("Wayback fetch failed: url=%s err=%s", url, exc)
+            _trace(url, stage, exc, started)
             raw: dict[str, Any] = {"provider": "wayback"}
             if isinstance(exc, RateLimitError):
                 raw.update(status_code=429, retry_after=exc.retry_after)

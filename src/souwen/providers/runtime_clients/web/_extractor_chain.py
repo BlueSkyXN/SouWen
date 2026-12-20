@@ -161,10 +161,16 @@ def recover_short_html(html: str, extracted: dict[str, Any]) -> dict[str, Any]:
         return {**extracted, "content": ""}
     if is_interstitial(content):
         return extracted
-    for node in body.select("nav, header, footer, aside, [role=navigation]"):
+    # 规范和手册的独立目录页常只有一个标题，正文是按章节组织的链接。
+    for node in body.select(
+        "nav:not([role=doc-toc]):not(.toc):not(#toc), header, footer, aside, [role=navigation]"
+    ):
         node.decompose()
     headings = {}
-    for entry in body.select("a[href] h2, a[href] h3, h2 a[href], h3 a[href]"):
+    for entry in body.select(
+        "a[href] h2, a[href] h3, h2 a[href], h3 a[href], "
+        "[role=doc-toc] a[href], .toc li a[href], #toc li a[href]"
+    ):
         title = " ".join(entry.stripped_strings)
         if title and title not in content:
             headings[title] = None
