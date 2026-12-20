@@ -60,7 +60,7 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 `runtime.py` 按配置创建 Provider Manager、选源器、抓取链和独立的限流状态。
 `server/v2_runtime.py` 保留旧导入路径。新增源只需实现其 `source.py` 和对应的响应夹具与测试。
 
-源可用 `SOURCE_METRICS` 声明固定的统计地址、解析器、单位和原生检索总数字段。
+源通过 `SOURCE_METRICS` 分别声明 `CorpusMetric` 和 `QueryMetric`，可只提供其中一项。全库统计和分项从各自固定的公开地址获取，每项独立缓存。
 `stats.py` 通过 `builtin-fetch` 读取收录量，按源缓存公开计数。关键词统计走原有检索路径。
 搜索合并前保留各源的本页数量，仅对声明统计能力的源展示上游命中量。
 
@@ -141,4 +141,5 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
 - `python3 scripts/ci/check_architecture_dependencies.py`
 - 推送 `main` 或 `agent-first` 触发 `census.yml`。手动指定 SHA 时，构建前会核对所选 ref 的提交。
 - PR 由 `ci.yml` 运行基础检查。打包或版本相关改动另测安装包。推送版本标签时，
-  `release.yml` 对标签指向的提交运行 CI、打包测试和双出口体检，三项通过后才会发布 GitHub Release。
+  `release.yml` 验证同一提交的 CI、Python 包、五个平台的单文件 CLI 和双出口体检。全部通过后发布 GitHub Release。
+- 各平台从同一份 wheel 编译 CLI。Nuitka 按版本、平台和 wheel 内容区分缓存。验收在独立目录运行，核对来源清单、Skill、真实搜索、计数与抓取，随后汇总构建摘要。

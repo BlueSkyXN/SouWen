@@ -1,14 +1,51 @@
-"""发布携带已验证 Python 分发包的 GitHub Release。"""
+"""合并已验收的 CLI 和 Python 包，核对每一份附件后发布 GitHub Release。"""
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
+
+
+BINARIES = (
+    "souwen-darwin-arm64",
+    "souwen-darwin-amd64",
+    "souwen-linux-amd64",
+    "souwen-linux-arm64",
+    "souwen-windows-amd64.exe",
+)
+
+
+def _names(version: str) -> tuple[str, ...]:
+    return (f"souwen-{version}-py3-none-any.whl", f"souwen-{version}.tar.gz", *BINARIES)
+
+
+def _checksum(path: Path) -> str:
+    if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+        raise RuntimeError(f"缺少发布附件 {path.name}，请检查打包任务")
+    return f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+
+
+def assemble(version: str, source: Path, output: Path) -> None:
+    """只接收打包任务在运行测试后记录的摘要，拒绝替换或遗漏附件。"""
+    files = [source / name for name in _names(version)]
+    lines = [_checksum(file) for file in files]
+    if (source / "SHA256SUMS").read_text(encoding="utf-8") != "".join(lines[:2]):
+        raise RuntimeError("Python 包与构建摘要不匹配")
+    for file, line in zip(files[2:], lines[2:], strict=True):
+        if file.with_name(file.name + ".sha256").read_text(encoding="utf-8") != line:
+            raise RuntimeError(f"{file.name} 与验收摘要不匹配")
+    output.mkdir(parents=True, exist_ok=False)
+    for file in files:
+        shutil.copyfile(file, output / file.name)
+    (output / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
+    print(f"Verified {len(lines)} artifacts for {version}")
 
 
 def _gh(*args: str) -> str:
@@ -61,14 +98,11 @@ def _missing_assets(release: dict, files: list[Path], prerelease: bool) -> list[
 def publish(repo: str, tag: str, commit: str, prerelease: bool, directory: Path) -> str:
     tag_notes = _verify_tag(repo, tag, commit)
     version = tag.removeprefix("v")
-    files = [
-        directory / f"souwen-{version}-py3-none-any.whl",
-        directory / f"souwen-{version}.tar.gz",
-        directory / "SHA256SUMS",
-    ]
-    for file in files:
-        if not file.is_file() or file.stat().st_size == 0:
-            raise RuntimeError(f"缺少发布附件 {file.name}，请检查打包任务")
+    files = [directory / name for name in _names(version)]
+    sums = directory / "SHA256SUMS"
+    if "".join(_checksum(f) for f in files) != sums.read_text(encoding="utf-8"):
+        raise RuntimeError("待发布文件与 SHA256SUMS 不一致")
+    files.append(sums)
 
     flags = ["--prerelease", "--latest=false"] if prerelease else []
     release = _find_release(repo, tag)
@@ -121,12 +155,18 @@ def publish(repo: str, tag: str, commit: str, prerelease: bool, directory: Path)
 
 
 if __name__ == "__main__":
-    print(
-        publish(
-            os.environ["GH_REPO"],
-            os.environ["GITHUB_REF_NAME"],
-            os.environ["RELEASE_SHA"],
-            os.environ["RELEASE_PRERELEASE"] == "true",
-            Path("dist"),
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--assemble", metavar="VERSION")
+    args = parser.parse_args()
+    if args.assemble:
+        assemble(args.assemble, Path("incoming"), Path("verified"))
+    else:
+        print(
+            publish(
+                os.environ["GH_REPO"],
+                os.environ["GITHUB_REF_NAME"],
+                os.environ["RELEASE_SHA"],
+                os.environ["RELEASE_PRERELEASE"] == "true",
+                Path("dist"),
+            )
         )
-    )

@@ -43,6 +43,7 @@ async def test_search_uses_official_q_parameter_and_normalizes_records(httpx_moc
 
     request = httpx_mock.get_request()
     assert request is not None
+    assert request.headers["accept"] == "application/json"
     assert dict(request.url.params) == {"q": "machine learning", "rows": "5", "page": "2"}
     assert response.source == "osti"
     assert response.total_results == 4_148_752

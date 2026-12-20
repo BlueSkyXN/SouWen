@@ -2,12 +2,12 @@
 
 **[English](README.en.md)** | 中文
 
-> 通过命令行或 Agent Skill 搜索公开资料、读取网页、查询论文库收录量。
+> 使用单文件 CLI 或 Agent Skill 检索论文、IETF 标准和网页，读取原文并核对来源收录量。
 > CLI 和 Python 直接调用本地核心，也可以按需启用 MCP 或 HTTP 服务。
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.1.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0)
+[![Version](https://img.shields.io/badge/version-3.2.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0)
 
 **作者**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **项目地址**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **协议**: [GPLv3](LICENSE)
 
@@ -33,16 +33,14 @@
 
 ## CLI 和 Skill 快速开始
 
-在 Python 3.10+ 虚拟环境中安装。基础包包含 CLI 和 Skill，可直接查论文、统计数量和读取普通网页。
-常用网页搜索建议加 `[tls]`，需要增强正文提取时用 `[tls,web]`。从源码安装可在仓库根目录执行
-`python -m pip install .`。
+从 [v3.2.0 正式版](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0) 下载与你的系统和 CPU 匹配的单文件。无需预装 Python。macOS 和 Linux 用户将文件改名为 `souwen`，执行 `chmod +x souwen` 后放入 PATH。Windows 用户将它改名为 `souwen.exe`。详见[安装与平台选择](docs/cli.md#安装)。
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
-python -m pip install "souwen[tls] @ ${wheel_url}"
 souwen --version
 souwen sources --domain paper
 souwen stats arxiv
+souwen stats ietf
+souwen search "RFC 8200" --provider ietf --stats --json
 souwen stats arxiv --query "ethernet" --json
 souwen search "ethernet" --provider arxiv,openalex,crossref --limit 5 --stats --json
 souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
@@ -54,7 +52,7 @@ souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
 安装后按宿主的方式重新加载 Skill。CLI 和 Skill 都无需启动服务。
 
 `stats` 查询原站收录量，添加 `--query` 查询关键词命中量。`search --stats` 复用同一次检索，
-给出各源命中量和本页条数。多个索引有重叠，分源报告。
+给出各源命中量和本页条数。IETF 的 RFC、草案和修订事件分开列示。各来源的[统计能力](docs/data-sources.md)和覆盖范围有差异，分源报告。
 [命令行指南](docs/cli.md)说明缓存、配置优先级、JSON 字段和失败处理。
 
 ## 简介
@@ -73,8 +71,7 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
 对应级别自动跳过。
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **41 个内置 Provider v2 package**，共 **41 个 capability adapter**。
-  - Search：**37** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
+**41 个内置来源**，其中 37 个用于搜索、4 个用于抓取。14 个来源可查收录量，18 个可查关键词命中量。
 <!-- END AUTO: SOURCE METRICS -->
 
 ## 接入 MCP
@@ -88,7 +85,7 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -144,10 +141,13 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## 安装与部署
 
-在虚拟环境中按用途安装。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0)。
+在虚拟环境中按用途安装。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0)。
+
+也可在源码根目录执行 `python -m pip install .` 安装基础包。
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl"
+python -m pip install "souwen[tls] @ ${wheel_url}"              # 轻量 CLI，支持 TLS 模拟
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python 库
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP 服务（含 /mcp）

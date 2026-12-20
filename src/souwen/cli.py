@@ -39,7 +39,7 @@ def _options(parser: argparse.ArgumentParser, *, output: bool = True, config: bo
         )
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(*, standalone: bool = False) -> argparse.ArgumentParser:
     parser = _Parser(
         prog="souwen",
         description="直接搜索、读取网页和查看来源统计。无需启动服务。",
@@ -116,6 +116,8 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("--dry-run", action="store_true", help="预览目标，不写文件")
     _options(install, config=False)
 
+    if standalone:
+        return parser
     _options(sub.add_parser("mcp", help="启动可选的 stdio MCP 服务"), output=False)
     serve = sub.add_parser("serve", help="启动可选的 HTTP 和 MCP 服务")
     serve.add_argument("--host", default="0.0.0.0")
@@ -144,10 +146,10 @@ def _config_file(path: Path | None):
         get_config.cache_clear()
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, standalone: bool = False) -> int:
     from souwen.cli_output import error
 
-    parser = build_parser()
+    parser = build_parser(standalone=standalone)
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = parser.parse_args(argv)
@@ -163,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "skill":
             from souwen.skill import run_skill
 
-            return run_skill(args)
+            return run_skill(args, standalone=standalone)
         from souwen.cli_commands import run
 
         with _config_file(config):

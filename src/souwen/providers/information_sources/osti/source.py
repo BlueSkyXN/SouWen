@@ -78,7 +78,9 @@ class OstiClient:
     """Query OSTI.GOV's official, credential-free records API."""
 
     def __init__(self) -> None:
-        self._client = SouWenHttpClient(base_url=_BASE_URL, source_name="osti")
+        self._client = SouWenHttpClient(
+            base_url=_BASE_URL, source_name="osti", headers={"Accept": "application/json"}
+        )
 
     async def __aenter__(self) -> OstiClient:
         await self._client.__aenter__()

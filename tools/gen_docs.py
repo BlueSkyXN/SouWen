@@ -14,7 +14,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from souwen.platform.manifest_registry import ProviderManifest  # noqa: E402
-from souwen.providers.catalog import builtin_provider_manifests  # noqa: E402
+from souwen.providers.catalog import builtin_provider_manifests, source_modules  # noqa: E402
 
 
 README_METRICS_MARKER = "SOURCE METRICS"
@@ -38,6 +38,9 @@ class ProviderSnapshot:
     def capability_count(self, capability: str) -> int:
         return sum(capability in manifest.capabilities for manifest in self.manifests)
 
+    def count_mode(self, mode: str) -> int:
+        return sum(mode in _metric_modes(manifest.id) for manifest in self.manifests)
+
     @property
     def multi_capability(self) -> tuple[ProviderManifest, ...]:
         return tuple(manifest for manifest in self.manifests if len(manifest.capabilities) > 1)
@@ -52,6 +55,11 @@ def _configure_cli_stdio() -> None:
 
 def _load_snapshot() -> ProviderSnapshot:
     return ProviderSnapshot(builtin_provider_manifests())
+
+
+def _metric_modes(provider_id: str) -> tuple[str, ...]:
+    metrics = getattr(source_modules()[provider_id], "SOURCE_METRICS", None)
+    return metrics.modes if metrics else ()
 
 
 def _auth(manifest: ProviderManifest) -> str:
@@ -79,13 +87,10 @@ def render() -> str:
     lines = [
         "# SouWen Provider v2 数据源清单",
         "",
-        "本页由每个内置 Provider package 的 `manifest.py` 经 "
-        "`souwen.providers.catalog.builtin_provider_manifests()` 生成。Manifest Registry 与 "
-        "Provider Manager 是唯一运行时事实来源；不存在并行的旧 source registry。",
+        "本页由各源的 `source.py` 生成。Manifest Registry 与 Provider Manager 是唯一运行时事实来源。",
         "",
-        "公开能力严格只有 `search`、`llm_search`、`fetch`。同一 package 可以提供多个能力，"
-        "每个能力对应一个明确 adapter；列表不包含已退休的 citation、detail、archive-save、"
-        "recursive-crawl 或 browser-fetch 产品入口。",
+        "核心动作是 `search` 和 `fetch`。CLI 通过 `stats` 查询原站收录量（`corpus`）或关键词命中量（`query`）。"
+        "各源的收录范围和计量单位见[命令行指南](cli.md)。",
         "",
         "## 摘要",
         "",
@@ -94,21 +99,23 @@ def render() -> str:
         f"| Provider packages | **{snapshot.package_count}** |",
         f"| Provider adapters | **{snapshot.adapter_count}** |",
         f"| Search packages | **{snapshot.capability_count('search')}** |",
-        f"| LLM Search packages | **{snapshot.capability_count('llm_search')}** |",
         f"| Fetch packages | **{snapshot.capability_count('fetch')}** |",
+        f"| 收录量 | **{snapshot.count_mode('corpus')}** |",
+        f"| 关键词命中量 | **{snapshot.count_mode('query')}** |",
         "",
         "## 内置 Provider packages",
         "",
-        "| Provider | Capabilities | Availability | Auth references | Network contract | Browser | Costed |",
-        "|---|---|---|---|---|---:|---:|",
+        "| Provider | Capabilities | Stats | Availability | Auth references | Network contract | Browser | Costed |",
+        "|---|---|---|---|---|---|---:|---:|",
     ]
     for manifest in snapshot.manifests:
         capabilities = ", ".join(f"`{item}`" for item in manifest.capabilities)
+        counts = ", ".join(_metric_modes(manifest.id)) or "—"
         availability = ", ".join(
             f"`{adapter.capability}:{adapter.availability}`" for adapter in manifest.adapters
         )
         lines.append(
-            f"| `{manifest.id}` | {capabilities} | {availability} | {_auth(manifest)} | "
+            f"| `{manifest.id}` | {capabilities} | {counts} | {availability} | {_auth(manifest)} | "
             f"{_network(manifest)} | {'yes' if manifest.network.browser_required else 'no'} | "
             f"{'yes' if manifest.risk.costed else 'no'} |"
         )
@@ -132,24 +139,18 @@ def render_cli_content() -> str:
 
 
 def _readme_metrics(snapshot: ProviderSnapshot, *, english: bool) -> str:
+    search = snapshot.capability_count("search")
+    fetch = snapshot.capability_count("fetch")
+    corpus = snapshot.count_mode("corpus")
+    query = snapshot.count_mode("query")
     if english:
-        return "\n".join(
-            [
-                f"- **{snapshot.package_count} built-in Provider v2 packages** and "
-                f"**{snapshot.adapter_count} capability adapters**.",
-                f"  - Search: **{snapshot.capability_count('search')}** packages · "
-                f"LLM Search: **{snapshot.capability_count('llm_search')}** · "
-                f"Fetch: **{snapshot.capability_count('fetch')}**.",
-            ]
+        return (
+            f"**{snapshot.package_count} built-in sources** include {search} search and {fetch} fetch providers. "
+            f"{corpus} report collection sizes and {query} report query matches."
         )
-    return "\n".join(
-        [
-            f"- **{snapshot.package_count} 个内置 Provider v2 package**，共 "
-            f"**{snapshot.adapter_count} 个 capability adapter**。",
-            f"  - Search：**{snapshot.capability_count('search')}** 个 package · "
-            f"LLM Search：**{snapshot.capability_count('llm_search')}** 个 · "
-            f"Fetch：**{snapshot.capability_count('fetch')}** 个。",
-        ]
+    return (
+        f"**{snapshot.package_count} 个内置来源**，其中 {search} 个用于搜索、{fetch} 个用于抓取。"
+        f"{corpus} 个来源可查收录量，{query} 个可查关键词命中量。"
     )
 
 

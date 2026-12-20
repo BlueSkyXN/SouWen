@@ -7,7 +7,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.1.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0)
+[![Version](https://img.shields.io/badge/version-3.2.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0)
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
@@ -19,16 +19,17 @@
 
 ## CLI and Agent Skill
 
-Use Python 3.10+ in a virtual environment. The base wheel includes the CLI and Skill.
-Add `[tls]` for web search or `[tls,web]` for enhanced text extraction.
-For a source checkout, run `python -m pip install .` at the repository root.
+Download the standalone CLI for your platform from [v3.2.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0).
+On macOS and Linux, rename it to `souwen`, run `chmod +x souwen` and put it on your PATH.
+On Windows, use `souwen.exe`. The binary includes a Python runtime, TLS support and text extraction.
+It unpacks to a per-user cache on first use. The wheel provides the Python API and optional services.
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
-python -m pip install "souwen[tls] @ ${wheel_url}"
 souwen --version
 souwen sources --domain paper
 souwen stats arxiv
+souwen stats ietf
+souwen search "RFC 8200" --provider ietf --stats --json
 souwen stats arxiv --query "ethernet" --json
 souwen search "ethernet" --provider arxiv,openalex,crossref --limit 5 --stats --json
 souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
@@ -41,7 +42,7 @@ Reload skills in the host after installation. Neither entry needs a running serv
 
 `stats` reports each source's corpus size. Add `--query` for live query matches.
 `search --stats` uses the same request to show matches and page sizes separately.
-Corpora overlap. See the [CLI guide in Chinese](docs/cli.md) for details.
+RFCs, drafts and draft revisions are reported separately. Collections overlap. See the [CLI guide in Chinese](docs/cli.md) for details.
 
 ## Overview
 
@@ -62,8 +63,7 @@ the process remembers the last working level per host. Missing Chromium or a pro
 skips that level.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **41 built-in Provider v2 packages** and **41 capability adapters**.
-  - Search: **37** packages · LLM Search: **0** · Fetch: **4**.
+**41 built-in sources** include 37 search and 4 fetch providers. 14 report collection sizes and 18 report query matches.
 <!-- END AUTO: SOURCE METRICS -->
 
 For stdio MCP from source, install `".[mcp,tls,web]"` and run `souwen mcp`.
@@ -77,7 +77,7 @@ stdio (Claude Code, Codex, and other hosts):
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -132,10 +132,13 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Install & deploy
 
-Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0).
+Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0).
+
+To install the base package from source, run `python -m pip install .` at the repository root.
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl"
+python -m pip install "souwen[tls] @ ${wheel_url}"              # CLI with TLS support
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP service with /mcp

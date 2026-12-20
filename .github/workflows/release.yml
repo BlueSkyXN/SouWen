@@ -7,17 +7,16 @@ on:
     branches: [main, agent-first]
     paths:
       - .github/workflows/release.yml
+      - .gitattributes
       - .github/workflows/ci.yml
       - .github/workflows/census.yml
       - scripts/ci/census_summary.py
       - pyproject.toml
-      - src/souwen/__init__.py
-      - src/souwen/__main__.py
-      - src/souwen/cli*.py
-      - src/souwen/runtime.py
-      - src/souwen/stats.py
-      - src/souwen/skill.py
-      - src/souwen/skills/**
+      - src/souwen/**
+      - scripts/ci/binary_main.py
+      - scripts/ci/build_cli.py
+      - scripts/ci/check_binary.py
+      - tests/test_cli_binary.py
       - scripts/census/queries.json
       - scripts/ci/publish_release.py
       - scripts/ci/check_release_package.py
@@ -50,6 +49,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       sha: ${{ steps.version.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -108,9 +108,89 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  binary:
+    name: Standalone CLI (${{ matrix.target }})
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-22.04, target: souwen-linux-amd64}
+          - {runner: ubuntu-22.04-arm, target: souwen-linux-arm64}
+          - {runner: macos-15, target: souwen-darwin-arm64}
+          - {runner: macos-15-intel, target: souwen-darwin-amd64}
+          - {runner: windows-2025, target: souwen-windows-amd64.exe}
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-release-packages
+          path: packages/
+      - name: Install the tested wheel and compiler
+        run: |
+          python -m pip install "packages/souwen-${VERSION}-py3-none-any.whl[tls,web]" "Nuitka==4.4.4" ordered-set zstandard "urllib3[socks]"
+      - name: Compile standalone CLI
+        run: python -I scripts/ci/build_cli.py "$TARGET" --out binary
+      - name: Test the executable in isolation and query public sources
+        run: python -I scripts/ci/check_binary.py "binary/$TARGET" "$VERSION" --live --record
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: binary/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+
+  verify:
+    name: Verify all release files
+    needs: [package, binary]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-release-packages
+          path: incoming/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: cli-souwen-*
+          path: incoming/
+          merge-multiple: true
+      - name: Check build receipts and assemble release
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          python3 scripts/ci/publish_release.py --assemble "$VERSION"
+          (cd verified && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: verified-release
+          path: verified/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted != true
-    needs: [ci, package, census]
+    needs: [ci, package, census, verify]
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -122,7 +202,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: python-release-packages
+          name: verified-release
           path: dist/
       - name: Verify the package checksums
         working-directory: dist/

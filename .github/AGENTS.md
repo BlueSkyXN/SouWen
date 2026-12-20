@@ -11,8 +11,8 @@ Type: Domain card. Read when changing workflows.
   A push, schedule or release requires both exits to pass. Only manual diagnostic
   runs can opt out of the availability threshold. Verification errors always fail.
 - `release.yml` — push `v<version>` on the reviewed commit, matching `pyproject.toml`.
-  It runs CI and the dual-egress census, checks the base CLI, Skill and optional MCP in the built wheel, and publishes the wheel, sdist and
-  `SHA256SUMS` to GitHub Releases. The annotated tag supplies the release notes.
+  It runs CI and the dual-egress census, checks the base CLI, Skill and optional MCP in the built wheel, then builds and tests five standalone CLIs from that wheel.
+  The release includes the wheel, sdist, standalone executables and `SHA256SUMS`. The annotated tag supplies the release notes.
   PRs that change the release flow run the build checks. Alpha, beta and release
   candidate tags publish as prereleases.
 - `image.yml` — manual Space deployment (`workflow_dispatch`; requires the

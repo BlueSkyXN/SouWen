@@ -4,3 +4,7 @@
 contracts/openapi/*.json text eol=lf
 src/souwen/delivery/client_sdk/_generated_*.py text eol=lf
 panel/src/core/sdk/index.ts text eol=lf
+
+# Release checks compare the bundled Skill and census samples across all runners.
+src/souwen/skills/** text eol=lf
+scripts/census/queries.json text eol=lf

@@ -1,6 +1,6 @@
 ---
 name: souwen
-description: 使用 SouWen CLI 检索公开网页、新闻、论文、图书、代码等资料，读取指定 URL 的正文，核对 DOI、作者、年份与来源。用户询问 arXiv、OpenAlex、Crossref 的收录量或关键词命中数，或明确要求用搜文、SouWen 时使用。适合需要可复查原文和分源计数的任务。
+description: 使用 SouWen CLI 检索公开网页、新闻、论文、图书、代码等资料，读取指定 URL 的正文，核对 DOI、作者、年份与来源。用户查 IETF 草案或 RFC、询问论文库、图书库等来源的收录量或关键词命中数，或明确要求用搜文、SouWen 时使用。适合需要可复查原文和分源计数的任务。
 ---
 
 # SouWen 搜文
@@ -9,14 +9,15 @@ description: 使用 SouWen CLI 检索公开网页、新闻、论文、图书、�
 
 ## 找到 CLI
 
-按顺序尝试用户指定的可执行文件、本 Skill 目录下可选的 `cli-path.txt` 记录的路径、`PATH` 中的 `souwen`。把路径当成一个文件名使用。用 `--version` 确认版本，3.1 起支持直接检索。若只有旧版或找不到命令，说明缺少的版本或入口，按用户的安装授权处理。
+按顺序尝试用户指定的可执行文件、本 Skill 目录下可选的 `cli-path.txt` 记录的路径、`PATH` 中的 `souwen`。把路径当成一个文件名使用。用 `--version` 确认版本，3.1 起支持直接检索，3.2 起支持 IETF 和扩展统计。单文件版无需另装 Python。若只有旧版或找不到命令，说明缺少的版本或入口，按用户的安装授权处理。
 
 ## 选择动作
 
 - 需要资料时用 `souwen search "ethernet" --domain paper --limit 5 --json`。一般网页用 `web`，时事用 `news`。想限定来源就加 `--provider arxiv`，多个同领域源可用逗号分隔。
+- 查标准时用 `souwen search "RFC 8200" --provider ietf --stats --json`。也可以用英文标题关键词或不带修订号的完整草案名。把结果里的原文 URL 交给 `fetch`。
 - 已有链接时直接用 `souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 6000 --json`。需要下文时，按 `next_start` 继续读取。`truncated` 为真时，已抓到的内容可能不完整。
 - 问收录量时用 `souwen stats arxiv --json`。问关键词有多少命中时加 `--query "ethernet"`。还要结果列表时一次执行 `search ... --stats --json`。
-- 不确定有哪些源时，用 `souwen sources --domain paper --json` 查看本机配置。`available` 表示本地可调用。只有需要排查实际连通性时才用 `souwen doctor --live --only arxiv --level direct --json`。
+- 不确定有哪些源时，用 `souwen sources --domain paper --json` 查看本机配置。`stats_modes` 中 `corpus` 支持收录量，`query` 支持命中量。`available` 表示本地可调用。只有需要排查实际连通性时才用 `souwen doctor --live --only arxiv --level direct --json`。
 
 ## 交付前检查
 
