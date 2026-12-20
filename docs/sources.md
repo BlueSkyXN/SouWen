@@ -4,16 +4,17 @@
 > 判定口径：PASS = 3 查询 ≥2 有效；WARN = 1；FAIL = 0。取两次 leg 中较好的一次。
 > SKIP 单列缺少配置或未启用的源。NOT PROBED 表示报告没有覆盖该源。
 > 来源报告 leg：warp-on, warp-off（逐源取较优者，备注里保留该源实际来自哪条 leg）。
-> run：[50624523545](https://github.com/BlueSkyXN/SouWen/actions/runs/50624523545)
-> 源码 SHA：`1938d8e39b763e7c907e9689d5be17ca9159d114`
+> run：[50626931914](https://github.com/BlueSkyXN/SouWen/actions/runs/50626931914)
+> 源码 SHA：`c58db75d3088c91ec0fd9aafc279c5e9149db140`
 > WARP：`warp=on verified after 1 attempts`
 
-汇总：PASS 30 · SKIP 5 · WARN 5，共 40 源（其中 35 源有体检结果）。
+汇总：PASS 31 · SKIP 5 · WARN 4，共 40 源（其中 35 源有体检结果）。
 
 | 源 | 结果 | 有效/总数 | 备注 |
 |---|---|---|---|
 | `arxiv` | PASS | 3/3 | [warp-on] all probes valid |
 | `arxiv_fulltext` | PASS | 3/3 | [warp-on] all probes valid |
+| `baidu` | PASS | 2/3 | [warp-on] deadline_exceeded |
 | `bing_news` | PASS | 3/3 | [warp-on] all probes valid |
 | `builtin-fetch` | PASS | 3/3 | [warp-on] all probes valid |
 | `crossref` | PASS | 3/3 | [warp-on] all probes valid |
@@ -21,7 +22,7 @@
 | `doaj` | PASS | 3/3 | [warp-on] all probes valid |
 | `eric` | PASS | 3/3 | [warp-on] all probes valid |
 | `europepmc` | PASS | 3/3 | [warp-on] all probes valid |
-| `figshare` | PASS | 3/3 | [warp-on] all probes valid |
+| `figshare` | PASS | 3/3 | [warp-off] all probes valid |
 | `github` | PASS | 3/3 | [warp-on] all probes valid |
 | `google_news` | PASS | 3/3 | [warp-on] all probes valid |
 | `hal` | PASS | 3/3 | [warp-on] all probes valid |
@@ -35,17 +36,16 @@
 | `openaire` | PASS | 3/3 | [warp-on] all probes valid |
 | `openalex` | PASS | 3/3 | [warp-on] all probes valid |
 | `pubmed` | PASS | 3/3 | [warp-on] all probes valid |
-| `so360` | PASS | 2/3 | [warp-on] deadline_exceeded |
+| `so360` | PASS | 3/3 | [warp-on] all probes valid |
 | `stackoverflow` | PASS | 3/3 | [warp-on] all probes valid |
 | `wayback` | PASS | 3/3 | [warp-on] all probes valid |
 | `wikipedia` | PASS | 3/3 | [warp-on] all probes valid |
-| `yahoo` | PASS | 2/3 | [warp-off] provider_unavailable |
+| `yahoo` | PASS | 2/3 | [warp-on] provider_unavailable |
 | `yahoo_japan` | PASS | 3/3 | [warp-on] all probes valid |
-| `zenodo` | PASS | 2/3 | [warp-on] invalid_upstream_response |
-| `baidu` | WARN | 1/3 | [warp-on] deadline_exceeded |
-| `brave` | WARN | 1/3 | [warp-off] deadline_exceeded; only 2 valid items |
+| `zenodo` | PASS | 3/3 | [warp-on] all probes valid |
+| `brave` | WARN | 1/3 | [warp-on] deadline_exceeded; only 2 valid items |
 | `coolapk` | WARN | 1/3 | [warp-on] only 0 valid items |
-| `duckduckgo_news` | WARN | 1/3 | [warp-on] provider_unavailable |
+| `duckduckgo_news` | WARN | 1/3 | [warp-on] deadline_exceeded; provider_unavailable |
 | `osti` | WARN | 1/3 | [warp-off] invalid_upstream_response |
 | `epo_ops` | SKIP | – | [warp-on] missing_configuration |
 | `patentsview` | SKIP | – | [warp-on] disabled |
