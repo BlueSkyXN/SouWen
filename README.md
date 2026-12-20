@@ -50,6 +50,11 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
   - Search：**35** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
 
+上面的数量和下文的默认选源适用于当前源码。下文的 `uvx` 和 wheel 示例固定使用
+`v3.0.0a5`，该版本包含 36 个源。要使用 Google 新闻 RSS、360 搜索和 Yahoo! JAPAN，
+请在仓库根目录的新虚拟环境中运行 `python -m pip install ".[mcp,tls,web]"`，
+然后用该环境的 `souwen mcp` 启动服务。
+
 ## 接入 MCP
 
 stdio 方式（Claude Code、Codex 等宿主）：
@@ -87,6 +92,11 @@ souwen serve --port 8000
 | `GET /sources` | 每个源的领域与可用性 |
 | `GET /healthz` | 探针 |
 | `/mcp` | MCP streamable HTTP |
+
+HTTP 请求可以指定来源。例如向 `POST /search` 发送
+`{"query":"ti:\"Attention Is All You Need\"","domain":"paper","providers":["arxiv"]}`
+可按题名搜索 arXiv。读取论文时请传入 `/abs/` 或 `/html/` 链接。全文提取依赖
+arXiv 提供的 HTML 版本，内置抓取器不解析 PDF。
 
 `/fetch` 每次最多返回 20 万字符。把 `next_start` 作为下一次的 `start`，直到它为 `null`。
 `total_chars` 是已取得的正文长度，上限为 100 万字符。若原文还有未取得的部分，响应额外包含

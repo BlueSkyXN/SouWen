@@ -41,6 +41,11 @@ skips that level.
   - Search: **35** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
+The counts above and the default source lists below describe the current source tree.
+The `uvx` and wheel examples use `v3.0.0a5`, which ships with 36 sources. To use Google
+News RSS, 360 Search and Yahoo! JAPAN, run `python -m pip install ".[mcp,tls,web]"`
+from the repository root in a new virtual environment, then start `souwen mcp` from that environment.
+
 ## MCP
 
 stdio (Claude Code, Codex, and other hosts):
@@ -74,6 +79,11 @@ souwen serve --port 8000
 | `GET /sources` | per-source domain and availability |
 | `GET /healthz` | probe |
 | `/mcp` | MCP streamable HTTP |
+
+To search arXiv by title, send
+`{"query":"ti:\"Attention Is All You Need\"","domain":"paper","providers":["arxiv"]}`
+to `POST /search`. For `/fetch`, use an arXiv `/abs/` or `/html/` URL. Full-text extraction
+requires an HTML version of the paper. The built-in fetcher does not parse PDFs.
 
 Each `/fetch` request returns up to 200,000 characters. Pass `next_start` as `start`
 until it is `null`. `total_chars` counts retrieved text, up to 1,000,000 characters.
