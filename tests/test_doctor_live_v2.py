@@ -174,6 +174,26 @@ class _FakeRuntime:
         return None
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, "unset (access denied)"), ("", "open"), ("test-only-value", "set")],
+)
+def test_doctor_prints_only_auth_status(monkeypatch, capsys, value, expected):
+    from souwen import cli, config
+    from souwen.server import v2_runtime
+
+    settings = config.SouWenConfig(user_password=value, warp_enabled=False)
+    monkeypatch.setattr(config, "get_config", lambda: settings)
+    runtime = _FakeRuntime(_FakeServices(None, []))
+    monkeypatch.setattr(v2_runtime, "build_target_runtime", lambda cfg: runtime)
+
+    assert cli.main(["doctor"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == f"  warp: disabled; user auth: {expected}"
+    if value:
+        assert value not in captured.out + captured.err
+
+
 def _fake_page(provider: str):
     from souwen.platform.provider_spi import (
         PageInfo,

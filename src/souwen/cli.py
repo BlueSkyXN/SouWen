@@ -88,12 +88,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         for reason, count in sorted(by_reason.items()):
             print(f"  {reason}: {count}")
         warp = "enabled" if config.warp_enabled else "disabled"
-        user_password = (
-            "set"
-            if config.effective_user_password
-            else ("open" if config.user_password == "" else "unset (access denied)")
-        )
-        print(f"  warp: {warp}; user auth: {user_password}")
+        if config.effective_user_password:
+            auth_status = "set"
+        elif config.user_password == "":
+            auth_status = "open"
+        else:
+            auth_status = "unset (access denied)"
+        print(f"  warp: {warp}; user auth: {auth_status}")
         return 0
     finally:
         import asyncio
