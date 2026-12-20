@@ -8,7 +8,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0a5-orange)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0a5)
+[![Version](https://img.shields.io/badge/version-3.0.0a6-orange)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0a6)
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
@@ -41,10 +41,9 @@ skips that level.
   - Search: **35** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
-The counts above and the default source lists below describe the current source tree.
-The `uvx` and wheel examples use `v3.0.0a5`, which ships with 36 sources. To use Google
-News RSS, 360 Search and Yahoo! JAPAN, run `python -m pip install ".[mcp,tls,web]"`
-from the repository root in a new virtual environment, then start `souwen mcp` from that environment.
+Starting with `v3.0.0a6`, the wheel includes Google News RSS, 360 Search and Yahoo! JAPAN.
+To install from source, run `python -m pip install ".[mcp,tls,web]"` from the repository
+root in a new virtual environment, then start `souwen mcp` in that environment.
 
 ## MCP
 
@@ -55,7 +54,7 @@ stdio (Claude Code, Codex, and other hosts):
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a5/souwen-3.0.0a5-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a6/souwen-3.0.0a6-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -109,7 +108,7 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases).
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a5/souwen-3.0.0a5-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a6/souwen-3.0.0a6-py3-none-any.whl"
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP service with /mcp
@@ -144,10 +143,11 @@ The retired `semantic_scholar` entry in a paper list is skipped with a warning.
 
 ## Sources & census
 
-Pushes to `main` and `agent-first` and a weekly Sunday schedule run the zero-key census
-in the root image. The reports list per-source results, successful queries by domain,
-and successful page fetches with WARP on and off. The source table names the commit and
-run it covers. [Latest runs](https://github.com/BlueSkyXN/SouWen/actions/workflows/census.yml) · [Source table](docs/sources.md)
+GitHub Actions runs the zero-key census in the root image on Sundays and on pushes to
+`main` and `agent-first`. Open a [census run](https://github.com/BlueSkyXN/SouWen/actions/workflows/census.yml)
+to compare the six core domains, successful fetches and archived pages with WARP on and off.
+Download `census-summary` for JSON and Markdown. A direct fallback is marked `UNVERIFIED`
+when WARP cannot connect. The [source table](docs/sources.md) identifies its commit and run.
 
 ## Architecture
 
