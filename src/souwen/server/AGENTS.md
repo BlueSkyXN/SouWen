@@ -9,9 +9,9 @@ Type: Domain card. Read when changing the API app, auth, limiter, MCP server, do
 - `agent_api.py` — the flat agent routes; `mcp_server.py` — the two-tool MCP server.
 - `auth.py` — fail-closed user-credential check (Bearer / `X-SouWen-Token`); semantics
   must not loosen.
-- `browser_executor.py` — fetch-ladder browser executor (in-process pool).
+- `browser_executor.py` — re-exports the executor in `../providers/runtime_clients/browser_executor.py`.
 - `doctor.py` — `souwen doctor --live` per-egress census.
-- `v2_runtime.py` — provider wiring/composition root (dissolution is planned in P4).
+- `v2_runtime.py` — re-exports runtime types and helpers from `../runtime.py`.
 - `warp.py` — WARP lifecycle (wireproxy / usque / external only).
 
 ## Do not

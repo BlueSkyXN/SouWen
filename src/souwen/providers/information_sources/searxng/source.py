@@ -198,7 +198,7 @@ def build_provider(
     reviewed_proxy: str | None,
 ) -> Any:
     del secrets
-    from souwen.server.v2_runtime import _RuntimeClientAdapter
+    from souwen.providers.runtime_clients.adapter import _RuntimeClientAdapter
 
     source_timeout = config.get_source_config("searxng").timeout or config.timeout
     with without_source_channel_overrides(

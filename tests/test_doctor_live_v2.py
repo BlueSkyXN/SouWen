@@ -180,7 +180,7 @@ class _FakeRuntime:
 )
 def test_doctor_prints_only_auth_status(monkeypatch, capsys, value, expected):
     from souwen import cli, config
-    from souwen.server import v2_runtime
+    from souwen import runtime as v2_runtime
 
     settings = config.SouWenConfig(user_password=value, warp_enabled=False)
     monkeypatch.setattr(config, "get_config", lambda: settings)

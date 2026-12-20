@@ -8,8 +8,16 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/workflows/ci.yml
+      - .github/workflows/census.yml
+      - scripts/ci/census_summary.py
       - pyproject.toml
       - src/souwen/__init__.py
+      - src/souwen/__main__.py
+      - src/souwen/cli*.py
+      - src/souwen/runtime.py
+      - src/souwen/stats.py
+      - src/souwen/skill.py
+      - src/souwen/skills/**
       - scripts/census/queries.json
       - scripts/ci/publish_release.py
       - scripts/ci/check_release_package.py
@@ -28,6 +36,12 @@ jobs:
     # PR 已由 ci.yml 验证。版本标签需要单独验证该提交。
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted != true
     uses: ./.github/workflows/ci.yml
+
+  census:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted != true
+    uses: ./.github/workflows/census.yml
+    with:
+      require_pass: true
 
   package:
     if: github.event.deleted != true
@@ -80,9 +94,13 @@ jobs:
           (cd dist && sha256sum "$wheel" "$sdist" > SHA256SUMS)
           venv="$RUNNER_TEMP/release-smoke"
           python -m venv "$venv"
-          "$venv/bin/python" -m pip install "${PWD}/dist/${wheel}[mcp]"
+          artifact="$PWD/dist/$wheel"
+          checker="$GITHUB_WORKSPACE/scripts/ci/check_release_package.py"
           cd "$RUNNER_TEMP"
-          "$venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/ci/check_release_package.py" "$RELEASE_VERSION"
+          "$venv/bin/python" -m pip install "$artifact"
+          "$venv/bin/python" -I "$checker" "$RELEASE_VERSION" --cli-only
+          "$venv/bin/python" -m pip install "${artifact}[mcp]"
+          "$venv/bin/python" -I "$checker" "$RELEASE_VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: python-release-packages
@@ -92,7 +110,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted != true
-    needs: [ci, package]
+    needs: [ci, package, census]
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 10

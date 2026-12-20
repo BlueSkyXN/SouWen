@@ -12,10 +12,12 @@ import math
 from typing import Any, Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import AnyHttpUrl, BaseModel, Field, StringConstraints, field_validator
 
 from souwen.agent import AgentRuntime
 from souwen.modules.fetch.application.reader import DEFAULT_MAX_CHARS
+from souwen.modules.search.application.projection import project_search_page
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode, SearchDomain
 from souwen.server.auth import check_target_user_auth
 from souwen.server.limiter import rate_limit_target_data
@@ -35,6 +37,7 @@ _PROVIDER_ERROR_STATUS = {
 class SearchPayload(BaseModel):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
     domain: SearchDomain = "web"
+    diagnostics: bool = False
     limit: int = Field(default=8, ge=1, le=50)
     providers: list[_ProviderId] | None = Field(default=None, min_length=1, max_length=10)
 
@@ -69,15 +72,32 @@ def create_agent_api_router(
 
     @router.post("/search", operation_id="agentSearch")
     async def search(payload: SearchPayload) -> dict[str, Any]:
+        providers = tuple(payload.providers) if payload.providers is not None else None
+        details: dict[str, int | str] = {}
         try:
-            summary = await runtime.search(
-                payload.query,
-                domain=payload.domain,
-                limit=payload.limit,
-                providers=tuple(payload.providers) if payload.providers is not None else None,
-            )
+            if payload.diagnostics:
+                run = await runtime.search_detailed(
+                    payload.query, domain=payload.domain, limit=payload.limit, providers=providers
+                )
+                summary = project_search_page(run.page)
+                details.update((row.provider, row.returned) for row in run.counts)
+                details.update((item.provider, item.code) for item in run.page.meta.failed)
+            else:
+                summary = await runtime.search(
+                    payload.query, domain=payload.domain, limit=payload.limit, providers=providers
+                )
         except ProviderError as exc:
-            raise _http_error(exc) from None
+            response = _http_error(exc)
+            if not payload.diagnostics:
+                raise response from None
+            details.update((item.provider, item.code) for item in exc.failures)
+            if exc.provider_id:
+                details[exc.provider_id] = exc.code.value
+            return JSONResponse(
+                {"error": exc.code.value, "provider_outcomes": details},
+                status_code=response.status_code,
+                headers=response.headers,
+            )
         results = [
             {
                 "title": item.title,
@@ -92,6 +112,7 @@ def create_agent_api_router(
             "results": results,
             "sources": list(summary.sources),
             "partial": summary.partial,
+            **({"provider_outcomes": details} if payload.diagnostics else {}),
         }
 
     @router.post("/fetch", operation_id="agentFetch")

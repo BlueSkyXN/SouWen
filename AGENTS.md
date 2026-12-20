@@ -3,7 +3,7 @@
 ## Purpose
 
 SouWen is a Python 3.10+ free search & fetch tool for AI agents: exactly two
-actions (`search`, `fetch`), MCP (stdio + `/mcp`) and a flat HTTP API as entries,
+actions (`search`, `fetch`), a local CLI and Skill, optional MCP and HTTP entries,
 an egress ladder (direct → impersonate → proxy → browser) so zero-key sources
 actually work, and a weekly authoritative census that deletes sources it cannot
 verify.
@@ -28,13 +28,16 @@ verify.
 | Path | Responsibility | Local AGENTS.md | Read when |
 |---|---|---:|---|
 | `src/souwen/agent.py` | Facade: `search` / `fetch` / `sources` shared by every entry | no | Changing the agent-facing result shapes |
-| `src/souwen/cli.py` | `souwen mcp \| serve \| doctor` (incl. `--live`) | no | Changing CLI behavior |
+| `src/souwen/runtime.py` | Shared provider and service wiring | no | Changing runtime composition |
+| `src/souwen/cli*.py` | Parser, local commands, JSON and optional services | no | Changing CLI behavior |
+| `src/souwen/stats.py` | Source counts, freshness and cache | no | Changing count semantics |
+| `src/souwen/skill.py`, `src/souwen/skills/souwen/` | Bundled Skill and opt-in installer | no | Changing Agent guidance or installation |
 | `src/souwen/modules/` | Search orchestration/fallback/projection; fetch reader chain | no | Changing search or fetch orchestration |
 | `src/souwen/common_runtime/` | Transport, egress ladder, pinning proxy, SSRF, rate limiting | no | Changing transport/security/resilience infrastructure |
 | `src/souwen/config/` | `SouWenConfig`, template, loading, validators | yes | Changing config fields or auth config |
 | `src/souwen/providers/` | One package per source: a single `source.py` (declaration + client + provider + registration) + shared runtime helpers | no | Adding/removing sources or changing adapters |
 | `src/souwen/platform/` | Provider SPI, spec, manifest registry, manager | no | Changing provider lifecycle or catalog semantics |
-| `src/souwen/server/` | FastAPI app, auth, limiter, MCP server, doctor, v2 runtime wiring | yes | Changing API surface, auth, or runtime wiring |
+| `src/souwen/server/` | FastAPI app, auth, limiter, MCP server, doctor, compatibility imports | yes | Changing API surface, auth, or runtime wiring |
 | `tests/` | Deterministic pytest suite | yes | Adding/changing tests |
 | `scripts/census.py`, `scripts/census/` | Authoritative census client + frozen queries | yes | Changing census modes or frozen inputs |
 | `tools/` | Docs generators (`gen_docs.py`, `gen_sources_doc.py`) | yes | Changing generated docs |
@@ -76,8 +79,8 @@ read because it exists in the repository.
 - Each source package owns exactly one `source.py` holding MANIFEST, SPEC,
   PROVIDER_TYPE and `build_provider`, plus optional hooks (`resolve_configuration`,
   `site_handler_matches`, `FALLBACK_ORDER`, `FALLBACK_REQUIRES_OPT_IN`,
-  `READINESS_REQUIRED`, `SELF_HOSTED_CONFIG_FIELD`, `enabled_by_default`).
-  `server/v2_runtime.py` registers everything by directory discovery and holds
+  `READINESS_REQUIRED`, `SELF_HOSTED_CONFIG_FIELD`, `SOURCE_METRICS`, `enabled_by_default`).
+  `runtime.py` registers everything discovered by `providers/catalog.py` and holds
   no source-id branches — adding a source must not touch code outside its package.
 - Keep pytest deterministic: no real internet, browser runtime, production
   secrets, or HOME config dependency. Live checks belong to `census.py` /

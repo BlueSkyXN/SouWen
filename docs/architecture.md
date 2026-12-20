@@ -1,11 +1,10 @@
 # SouWen 架构概览
 
-SouWen 3.x 是给 AI Agent 用的免费搜索与抓取工具：只有 `search` 和 `fetch` 两个动作，
-入口是 MCP（stdio 与 `/mcp`）和一个扁平 HTTP API。看家本领是出口阶梯——让零 Key 源
-在 WARP、代理和无头浏览器下确实能用。
+SouWen 的核心动作是 `search` 与 `fetch`。命令行和 Python 可直接使用本地运行时，
+Agent Skill 调用 CLI。需要长连接或远程访问时，可单独安装 MCP 或 HTTP 服务。
 
 <!-- BEGIN AUTO: REGISTRY SUMMARY -->
-**Provider v2 摘要**：Manifest Registry 从内置 package 发现 **39** 份 manifest、**39** 个 adapter。
+**Provider v2 摘要**：Manifest Registry 从内置 package 发现 **40** 份 manifest、**40** 个 adapter。
 
 Provider Manager 对 manifest、configuration、secret reference 和显式 factory 做 preflight，并按需构造 provider；旧 source registry 不参与启动、路由或文档生成。
 <!-- END AUTO: REGISTRY SUMMARY -->
@@ -13,10 +12,10 @@ Provider Manager 对 manifest、configuration、secret reference 和显式 facto
 ## 1. 分层与依赖方向
 
 ```text
-MCP client (stdio) │ HTTP client (/search /fetch /mcp) │ Python (souwen 的 search/fetch 函数)
+Agent Skill → CLI     Python     可选服务（MCP / HTTP）
                          │
                          ▼
-agent.py 门面 ── server/（app、auth、限流、MCP server、doctor）
+agent.py 共享门面与 runtime.py 运行时组装
                          │
                          ▼
 modules/search（领域选源、并发、回退、紧凑投影）
@@ -30,7 +29,10 @@ providers/*（一个源一个包，包内单文件 source.py）+ runtime_clients
 common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 ```
 
-- `agent.py` 是唯一门面：MCP、HTTP、Python 三入口共用同一 runtime 与投影。
+- `agent.py` 复用同一套选源、合并和正文读取逻辑。`search_detailed` 保留各源计数和标识符，
+  原有 Python 文本、MCP 与 HTTP 继续使用紧凑投影。`stats` 供本地调用。
+- `cli.py` 解析命令，`cli_commands.py` 管理一次性运行时，`cli_output.py` 输出文本与 JSON。
+  `--help`、`--version` 和 `skill` 只需要标准库。
 - `server/` 组装 FastAPI 应用、user 凭据鉴权、限流与 MCP streamable app（挂载在 `/mcp`）。
 - `modules/` 只做编排：搜索的候选批、失败降级与 RRF 合并；抓取的处理器链与分页缓存。
 - `common_runtime/egress/` 实现四级出口阶梯（下文第 3 节）；它不能反向依赖 modules 或
@@ -54,9 +56,13 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 `FALLBACK_REQUIRES_OPT_IN`（最后兜底顺序）、`READINESS_REQUIRED`（就绪探针必须项）、
 `SELF_HOSTED_CONFIG_FIELD`（自建实例的地址字段）。
 
-`server/v2_runtime.py` 按目录发现 `source.py`，不持有任何源 id 的分派；`providers/catalog.py`
-只做目录发现。新增一个源 = 新增一个 `source.py` 加它的真实响应夹具与测试，不改源目录
-之外的业务代码。
+`providers/catalog.py` 按目录发现 `source.py`，进程内复用只读的声明表。
+`runtime.py` 按配置创建 Provider Manager、选源器、抓取链和独立的限流状态。
+`server/v2_runtime.py` 保留旧导入路径。新增源只需实现其 `source.py` 和对应的响应夹具与测试。
+
+源可用 `SOURCE_METRICS` 声明固定的统计地址、解析器、单位和原生检索总数字段。
+`stats.py` 通过 `builtin-fetch` 读取收录量，按源缓存公开计数。关键词统计走原有检索路径。
+搜索合并前保留各源的本页数量，仅对声明统计能力的源展示上游命中量。
 
 ## 3. 出口阶梯（核心能力）
 
@@ -68,6 +74,9 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 - 抓取正文路径（IP-pin 的 SSRF 安全请求）同样接入阶梯：direct 被拒升级 proxy，
   验证页、JS 空壳和不足 500 字符的正文可触发浏览器渲染。保留质量较好的正文，
   拒绝缓存验证页。缓存按 URL 和点名源区分，同一页的并发读取共用一次抓取。
+- 默认抓取配置了可用后备源时，为它保留剩余时间的三分之一，最多 8 秒。点名来源或显式设置
+  `builtin-fetch` 超时时沿用原设置。总截止时间不变。Wayback 在快照查询为空、临时出错或最新快照
+  无正文时，最多再查一次 CDX 索引，并核对原始 URL、时间戳、HTML 类型和成功状态码。
 - 搜索按每批最多三个已启用的候选源执行。降级源排在队尾，同批有健康源时最多延后 1 秒启动。
   默认查询按所有批次累计的去重结果数判断是否取足，取足后再等至多 0.5 秒，
   显式指定多源时等待全部候选或超时。遇到明确的限流等待时间，在到期前暂停调用该源。
@@ -86,17 +95,20 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
 
 ## 5. 体检与判定
 
-`scripts/census.py`（固定查询）+ `census.yml`（权威环境：根镜像、WARP 双腿、零 Key）
-每周运行；PASS/WARN/FAIL 判定，FAIL 源按 SPEC 6.3 规则删除。`souwen doctor --live`
-在进程内逐出口级别点名探测（搜索源 + 三类抓取 URL），报告记录实际使用的级别；
-程序错误（ERROR）与上游失败（FAIL）分开呈现。单源三次探测中至少两次有效才通过。
-六个核心领域各需通过 10 次中的至少 9 次，抓取需通过 30 页中的至少 24 页。
-体检还会选取一篇已取得的长文，以每段 2 万字符续读到末尾，逐段比对原文和偏移。
+`census.yml` 使用根镜像在 WARP 开启和关闭时分别运行 `scripts/census.py` 的固定样本。
+单源的 3 次探测中，至少 2 次有效为 PASS，1 次为 WARN，全部失败为 FAIL。
+`/sources` 返回的禁用、缺配置或不符合条件的来源单列为 SKIP，原始探测记录保留。
+搜索体检启用 `diagnostics`，在 `provider_outcomes` 中记录每个来源合并前的条数或错误码。
+`souwen doctor --live` 分出口探测可用性并区分程序错误与网络失败。
+
+每组的六个核心领域各需通过至少 9/10，抓取至少通过 24/30。
+体检会选取一篇长文，以每段 2 万字符续读到末尾，逐段比对内容和偏移。
 汇总任务按提交 SHA、出口和固定输入复核两组报告，分别统计成功抓取中的历史快照。
-在 Actions 运行摘要或 `census-summary` 附件中查看结论。核心指标未达标时标记 `FAIL`，
-WARP 未连通且回退直连时该组标记 `UNVERIFIED`，两者会触发警告并保留完整报告。
-缺失或损坏的报告、MCP 或浏览器验证失败、诊断程序错误会使任务失败。
-单源失败单列，扩展领域不计入六个核心领域的判定。
+单源和扩展领域结果供排查使用。运行摘要和 `census-summary` 附件包含分项结论。
+
+推送、定时体检和版本发布均要求两组通过。未达标为 `FAIL`，WARP 回退直连为 `UNVERIFIED`。
+手动诊断时可以关闭 `require_pass`，保留上述结论并以警告结束。
+报告缺失或损坏、可用来源漏测、MCP 或浏览器验证失败、诊断程序错误始终会使任务失败。
 
 <!-- BEGIN AUTO: CROSS-DOMAIN FETCH SOURCES -->
 以下 package 通过独立 adapter 提供多个公开能力：
@@ -110,7 +122,7 @@ WARP 未连通且回退直连时该组标记 `UNVERIFIED`，两者会触发警�
 1. 在 `providers/<namespace>/<id>/` 增加一个 `source.py`：`MANIFEST`（领域、主机、
    egress 边界、可选 Key、`enabled_by_default`）、`SPEC`、传输 client 与解析、
    `PROVIDER_TYPE`、`build_provider`。需要站点处理器、兜底顺序或自建实例字段时，
-   加对应的可选钩子，而不是去改 `server/v2_runtime.py`。
+   在源的 `source.py` 声明对应的可选钩子。
 2. 为解析函数补真实响应夹具测试（`tests/fixtures/`）。
 3. 在 `scripts/census/queries.json` 的 `sources` 里登记该源，让体检覆盖它。
 4. 跑 `pytest`、`gen_docs --check`、架构与残留门禁；push 后由 census 验证真实可用性，
@@ -125,4 +137,4 @@ WARP 未连通且回退直连时该组标记 `UNVERIFIED`，两者会触发警�
 - `python3 scripts/ci/check_architecture_dependencies.py`
 - 推送 `main` 或 `agent-first` 触发 `census.yml`。手动指定 SHA 时，构建前会核对所选 ref 的提交。
 - PR 由 `ci.yml` 运行基础检查。打包或版本相关改动另测安装包。推送版本标签时，
-  `release.yml` 对标签指向的提交运行完整 CI 和打包测试，两项通过后才会发布 GitHub Release。
+  `release.yml` 对标签指向的提交运行 CI、打包测试和双出口体检，三项通过后才会发布 GitHub Release。

@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-from collections.abc import Iterator
-from types import ModuleType
+from collections.abc import Iterator, Mapping
+from functools import cache
+from types import MappingProxyType, ModuleType
 
 from souwen.platform.manifest_registry import ManifestRegistry, ProviderManifest
 
 
 _PROVIDER_NAMESPACES = (
-    "souwen.providers.fetch_sources",
     "souwen.providers.information_sources",
-    "souwen.providers.llm_sources",
+    "souwen.providers.fetch_sources",
 )
 
 
@@ -24,29 +24,29 @@ def _provider_packages(namespace: str) -> Iterator[str]:
             yield f"{namespace}.{module.name}"
 
 
-def _manifests_from(module: ModuleType) -> tuple[ProviderManifest, ...]:
-    # 同一对象可有多个名字（如 MANIFEST 与旧常量别名）——按身份去重
-    manifests = tuple(
-        {
-            id(value): value
-            for value in vars(module).values()
-            if isinstance(value, ProviderManifest)
-        }.values()
-    )
-    if not manifests:
-        raise RuntimeError(f"provider source module exports no manifests: {module.__name__}")
-    return manifests
+@cache
+def source_modules() -> Mapping[str, ModuleType]:
+    """每个进程只发现一次源声明。配置、凭据、健康度和客户端均由各运行时持有。"""
+    modules: dict[str, ModuleType] = {}
+    for namespace in _PROVIDER_NAMESPACES:
+        for package in _provider_packages(namespace):
+            module = importlib.import_module(f"{package}.source")
+            if not all(
+                hasattr(module, name) for name in ("MANIFEST", "PROVIDER_TYPE", "build_provider")
+            ):
+                raise RuntimeError(f"incomplete provider source module: {package}")
+            provider_id = module.MANIFEST.id
+            if provider_id in modules:
+                raise RuntimeError(f"duplicate provider id: {provider_id}")
+            modules[provider_id] = module
+    if not modules:
+        raise RuntimeError("no provider source modules discovered")
+    return MappingProxyType(modules)
 
 
 def builtin_provider_manifests() -> tuple[ProviderManifest, ...]:
-    """Load every built-in manifest without importing provider adapters or runtime clients."""
-
-    manifests = tuple(
-        manifest
-        for namespace in _PROVIDER_NAMESPACES
-        for package in _provider_packages(namespace)
-        for manifest in _manifests_from(importlib.import_module(f"{package}.source"))
-    )
+    """Validate the declarations shared by the documentation and runtime."""
+    manifests = tuple(module.MANIFEST for module in source_modules().values())
     registry = ManifestRegistry()
     registrations = registry.discover(manifests)
     if any(not registration.accepted for registration in registrations):
@@ -79,4 +79,4 @@ def register_manifest_egress_bounds(
         )
 
 
-__all__ = ["builtin_provider_manifests", "register_manifest_egress_bounds"]
+__all__ = ["builtin_provider_manifests", "register_manifest_egress_bounds", "source_modules"]

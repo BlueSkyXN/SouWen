@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from importlib.util import find_spec
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -16,32 +17,10 @@ from souwen.providers.runtime_clients.models import FetchResponse, FetchResult
 
 logger = logging.getLogger("souwen.providers.runtime_clients.web.builtin")
 
-# 可选依赖探测
-_HAS_TRAFILATURA = False
-_HAS_HTML2TEXT = False
-_HAS_PROTEGO = False
-
-try:
-    import trafilatura  # noqa: F401
-
-    _HAS_TRAFILATURA = True
-except ImportError:
-    pass
-
-try:
-    import html2text as _html2text_mod  # noqa: F401
-
-    _HAS_HTML2TEXT = True
-except ImportError:
-    pass
-
-try:
-    import protego  # noqa: F401
-
-    _HAS_PROTEGO = True
-except ImportError:
-    pass
-
+# 列举数据源时只探测模块，在提取正文时再加载可选的解析器。
+_HAS_TRAFILATURA = find_spec("trafilatura") is not None
+_HAS_HTML2TEXT = find_spec("html2text") is not None
+_HAS_PROTEGO = find_spec("protego") is not None
 
 # robots.txt 校验使用的固定 User-Agent
 _ROBOTS_USER_AGENT = "SouWen/1.0 (+https://github.com/BlueSkyXN/SouWen)"

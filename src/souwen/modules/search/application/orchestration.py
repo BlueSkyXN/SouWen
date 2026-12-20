@@ -13,7 +13,7 @@ import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Literal, Protocol
 
 from souwen.platform.provider_spi import (
     ExecutionContext,
@@ -51,6 +51,24 @@ class SearchProviderSelection:
             raise ValueError("Search provider selection must use kind='search'")
         if not self.adapter_id:
             raise ValueError("adapter_id must not be blank")
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderCount:
+    """单源去重前的本页条数，以及有依据时的检索命中总数。"""
+
+    provider: str
+    returned: int
+    matched: int | None
+    status: Literal["reported", "unknown", "unsupported"]
+
+
+@dataclass(frozen=True, slots=True)
+class SearchRun:
+    """同一轮搜索的合并页和各源原始计数。"""
+
+    page: SearchPage
+    counts: tuple[ProviderCount, ...]
 
 
 class SearchProviderSelector(Protocol):
@@ -173,6 +191,7 @@ class SearchModuleService:
         manager: SearchProviderManager,
         selector: SearchProviderSelector,
         *,
+        reported_totals: frozenset[str] = frozenset(),
         provider_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
         request_budget: float = DEFAULT_REQUEST_BUDGET_SECONDS,
         provider_timeouts: Mapping[str, float] | None = None,
@@ -180,6 +199,7 @@ class SearchModuleService:
         demote_seconds: float = DEFAULT_DEMOTION_SECONDS,
     ) -> None:
         self._manager = manager
+        self._reported_totals = reported_totals
         self._selector = selector
         self._provider_timeout = provider_timeout
         self._provider_timeouts = provider_timeouts or {}
@@ -196,7 +216,15 @@ class SearchModuleService:
         context: RequestContext,
         execution: ExecutionContext,
     ) -> SearchPage:
-        """Execute one selected provider or explicitly requested multi-provider fanout."""
+        return (await self.search_with_counts(request, context, execution)).page
+
+    async def search_with_counts(
+        self,
+        request: SearchRequest,
+        context: RequestContext,
+        execution: ExecutionContext,
+    ) -> SearchRun:
+        """保留合并前的计数。未声明上游总数字段的源可能仅返回本页条数。"""
 
         execution.raise_if_cancelled_or_expired()
         selections = self._select(request)
@@ -277,7 +305,7 @@ class SearchModuleService:
             if len(successes) == 1
             else first_page.model_copy(update={"next_cursor": None, "total": None})
         )
-        return SearchPage(
+        merged = SearchPage(
             items=items,
             page=page,
             meta=SearchMeta(
@@ -288,6 +316,17 @@ class SearchModuleService:
             ),
             context=context,
         )
+
+        counts: list[ProviderCount] = []
+        for selection, result in successes:
+            provider = selection.provider.id
+            if provider in self._reported_totals:
+                matched = result.page.total
+                status = "reported" if matched is not None else "unknown"
+            else:
+                matched, status = None, "unsupported"
+            counts.append(ProviderCount(provider, len(result.items), matched, status))
+        return SearchRun(merged, tuple(counts))
 
     async def _run_batch(
         self,

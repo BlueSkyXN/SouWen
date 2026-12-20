@@ -1,144 +1,184 @@
-"""``souwen`` 命令行：``mcp`` | ``serve`` | ``doctor``（SPEC 2.4）。
-
-- ``souwen mcp``：以 stdio 启动 MCP server，供 Agent 宿主以本地进程方式接入。
-- ``souwen serve``：启动 HTTP API（含 ``/mcp`` streamable HTTP）。
-- ``souwen doctor``：本地诊断（配置加载、runtime 构建、源可用性统计）；
-  --live 按出口级别探测指定源或全部可用源。
-"""
+"""SouWen CLI。帮助、版本和 Skill 安装只用标准库。"""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+from souwen import __version__
 
 
-def _cmd_mcp(args: argparse.Namespace) -> int:
-    from souwen.agent import AgentRuntime, get_agent_runtime
-    from souwen.server.mcp_server import build_mcp_server
-
-    runtime: AgentRuntime = get_agent_runtime()
-    server = build_mcp_server(runtime)
-    import asyncio
-
-    from souwen.common_runtime.provider_support.browser_fetch import close_shared_pools
-
-    async def serve_stdio():
-        try:
-            await server.run_stdio_async()
-        finally:
-            try:
-                await runtime.close()
-            finally:
-                await close_shared_pools()
-
-    asyncio.run(serve_stdio())
-    return 0
+class _UsageError(Exception):
+    """由 main 统一渲染命令行解析错误。"""
 
 
-def _cmd_serve(args: argparse.Namespace) -> int:
-    import os
+class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
 
-    import uvicorn
-
-    uvicorn.run(
-        "souwen.server.app:app",
-        host=args.host,
-        port=args.port or int(os.environ.get("PORT", "8000")),
-        workers=1,
-        log_level="info",
-        timeout_keep_alive=120,
-    )
-    return 0
+    def error(self, message: str) -> None:
+        raise _UsageError(f"{self.prog}: {message}")
 
 
-def _cmd_doctor(args: argparse.Namespace) -> int:
-    from souwen.config import get_config
-    from souwen.server.v2_runtime import build_target_runtime
-
-    if args.live:
-        from souwen.server.doctor import print_live_reports, run_live_census
-
-        levels = (
-            ["direct", "impersonate", "proxy", "browser"] if args.level == "all" else [args.level]
+def _options(parser: argparse.ArgumentParser, *, output: bool = True, config: bool = True) -> None:
+    # 支持在子命令之前或之后传入通用选项。
+    if config:
+        parser.add_argument(
+            "--config",
+            type=Path,
+            metavar="FILE",
+            default=argparse.SUPPRESS,
+            help="指定 YAML 配置文件",
         )
-        only = {item.strip() for item in args.only.split(",")} if args.only is not None else None
-        try:
-            reports = run_live_census(levels, only=only)
-        except (ValueError, FileNotFoundError) as exc:
-            print(f"doctor: {exc}", file=sys.stderr)
-            return 2
-        print_live_reports(reports, json_file=args.json_file)
-        return 0
-
-    config = get_config()
-    runtime = build_target_runtime(config)
-    try:
-        available = 0
-        unavailable = 0
-        by_reason: dict[str, int] = {}
-        for item in runtime.services.provider_items:
-            if item.availability == "available":
-                available += 1
-            else:
-                unavailable += 1
-            by_reason[item.reason] = by_reason.get(item.reason, 0) + 1
-        print(
-            f"souwen doctor: runtime built, providers available={available} unavailable={unavailable}"
+    if output:
+        parser.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="向标准输出写入 JSON"
         )
-        for reason, count in sorted(by_reason.items()):
-            print(f"  {reason}: {count}")
-        warp = "enabled" if config.warp_enabled else "disabled"
-        if config.effective_user_password:
-            auth_status = "set"
-        elif config.user_password == "":
-            auth_status = "open"
-        else:
-            auth_status = "unset (access denied)"
-        print(f"  warp: {warp}; user auth: {auth_status}")
-        return 0
-    finally:
-        import asyncio
-
-        asyncio.run(runtime.close())
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="souwen",
-        description="SouWen: free search & fetch for agents (MCP + HTTP)",
+        description="直接搜索、读取网页和查看来源统计。无需启动服务。",
+        epilog='示例  souwen search "ethernet" --provider arxiv --stats --json',
     )
+    parser.add_argument("--version", action="version", version=f"souwen {__version__}")
+    _options(parser)
     sub = parser.add_subparsers(dest="command", required=True)
-
-    mcp = sub.add_parser("mcp", help="run the MCP server over stdio")
-    mcp.set_defaults(func=_cmd_mcp)
-
-    serve = sub.add_parser("serve", help="run the HTTP API server")
-    serve.add_argument("--host", default="0.0.0.0")
-    serve.add_argument("--port", type=int, default=None, help="default: $PORT or 8000")
-    serve.set_defaults(func=_cmd_serve)
-
-    doctor = sub.add_parser("doctor", help="diagnose the local runtime")
-    doctor.add_argument(
-        "--live",
-        action="store_true",
-        help="probe every available search source per egress level in-process",
+    search = sub.add_parser("search", help="搜索并对多源结果去重排序")
+    search.add_argument("query", help="检索词，多个单词用引号括起")
+    search.add_argument("--domain", help="搜索领域，默认 web，点名源时自动推断")
+    search.add_argument(
+        "--provider", action="append", metavar="ID", help="指定同领域的源，可重复或用逗号分隔"
     )
+    search.add_argument("--limit", type=int, default=8, help="最多返回 1–50 条，默认 8")
+    search.add_argument("--stats", action="store_true", help="显示本次请求中各源报告的命中量")
+    _options(search)
+
+    fetch = sub.add_parser("fetch", help="读取一个公开 URL 的正文")
+    fetch.add_argument("url")
+    fetch.add_argument("--provider", metavar="ID", help="只用指定的抓取源")
+    fetch.add_argument(
+        "--max-chars", type=int, default=20_000, help="本页字符上限，默认 20000，最大 200000"
+    )
+    fetch.add_argument("--start", type=int, default=0, help="起始字符偏移，默认 0")
+    fetch.add_argument("--output", "-o", type=Path, metavar="FILE", help="把本页正文保存到新文件")
+    _options(fetch)
+
+    sources = sub.add_parser("sources", help="查看本地源清单、领域、缺失配置和统计能力")
+    sources.add_argument("id", nargs="?", help="查看某个源")
+    sources.add_argument("--domain", help="仅列出指定搜索领域")
+    sources.add_argument("--stats", action="store_true", help="附上收录量，未缓存时联网")
+    sources.add_argument("--refresh", action="store_true", help="配合 --stats 刷新公开收录量")
+    _options(sources)
+
+    stats = sub.add_parser("stats", help="查询原站收录量或给定关键词的命中量")
+    stats.add_argument("id", nargs="?", help="默认查询支持计数的全部源")
+    stats.add_argument("--domain", help="仅查询指定领域")
+    mode = stats.add_mutually_exclusive_group()
+    mode.add_argument("--query", help="实时查询关键词命中量，不缓存")
+    mode.add_argument("--refresh", action="store_true", help="跳过收录量的 24 小时缓存")
+    _options(stats)
+
+    doctor = sub.add_parser("doctor", help="检查本地运行时，指定 --live 时联网体检")
+    doctor.add_argument("--live", action="store_true", help="运行冻结样本的联网探测")
     doctor.add_argument(
         "--level",
-        default="all",
         choices=("direct", "impersonate", "proxy", "browser", "all"),
-        help="egress level for --live: direct|impersonate|proxy|browser|all (default all)",
+        help="限定 --live 的出口，默认 all",
     )
-    doctor.add_argument("--only", default=None, help="comma-separated source ids for --live")
-    doctor.add_argument("--json-file", default=None, help="write the --live report as JSON")
-    doctor.set_defaults(func=_cmd_doctor)
+    doctor.add_argument("--only", help="限定 --live 的源 ID，用逗号分隔")
+    doctor.add_argument("--json-file", metavar="FILE", help="将 --live 报告另存为 JSON")
+    _options(doctor)
+
+    config = sub.add_parser("config", help="定位、初始化、查看或检查配置")
+    _options(config)
+    actions = config.add_subparsers(dest="action", required=True)
+    for name, help_text in (
+        ("path", "查看选中的配置路径"),
+        ("init", "创建默认模板，保留已有文件"),
+        ("show", "查看生效配置摘要，隐藏凭据和地址"),
+        ("check", "严格检查 YAML、环境变量和源配置"),
+    ):
+        _options(actions.add_parser(name, help=help_text))
+
+    skill = sub.add_parser("skill", help="查看或安装随包提供的 SouWen Skill")
+    _options(skill, config=False)
+    actions = skill.add_subparsers(dest="action", required=True)
+    _options(actions.add_parser("path", help="显示内置 Skill 目录"), config=False)
+    install = actions.add_parser("install", help="安装到本地 Agent 的 skills 目录")
+    install.add_argument(
+        "--dir", type=Path, metavar="DIR", help="目标 skills 父目录，默认 ~/.agents/skills"
+    )
+    install.add_argument("--dry-run", action="store_true", help="预览目标，不写文件")
+    _options(install, config=False)
+
+    _options(sub.add_parser("mcp", help="启动可选的 stdio MCP 服务"), output=False)
+    serve = sub.add_parser("serve", help="启动可选的 HTTP 和 MCP 服务")
+    serve.add_argument("--host", default="0.0.0.0")
+    serve.add_argument("--port", type=int, help="默认使用 $PORT 或 8000")
+    _options(serve, output=False)
     return parser
 
 
+@contextmanager
+def _config_file(path: Path | None):
+    if path is None:
+        yield
+        return
+    from souwen.config import get_config
+
+    previous = os.environ.get("SOUWEN_CONFIG_FILE")
+    os.environ["SOUWEN_CONFIG_FILE"] = str(path.expanduser().absolute())
+    get_config.cache_clear()
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("SOUWEN_CONFIG_FILE", None)
+        else:
+            os.environ["SOUWEN_CONFIG_FILE"] = previous
+        get_config.cache_clear()
+
+
 def main(argv: list[str] | None = None) -> int:
+    from souwen.cli_output import error
+
     parser = build_parser()
-    args = parser.parse_args(argv)
-    return args.func(args)
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        args = parser.parse_args(argv)
+        args.json = getattr(args, "json", False)
+        config = getattr(args, "config", None)
+        if args.command in {"mcp", "serve"} and args.json:
+            parser.error("--json 只用于单次命令")
+        if args.command == "skill" and config:
+            parser.error("skill 不读取 --config")
+    except _UsageError as exc:
+        return error(f"{exc}。请用 --help 查看用法", 2, "--json" in argv)
+    try:
+        if args.command == "skill":
+            from souwen.skill import run_skill
+
+            return run_skill(args)
+        from souwen.cli_commands import run
+
+        with _config_file(config):
+            return run(args)
+    except ModuleNotFoundError as exc:
+        extra = {"serve": "server", "mcp": "mcp"}.get(args.command)
+        if extra and exc.name in {"fastapi", "uvicorn", "mcp", "starlette"}:
+            return error(f"请在当前环境安装 souwen[{extra}] 后重试", 2, args.json)
+        return error("运行依赖缺失，请检查 SouWen 安装", 1, args.json)
+    except FileExistsError:
+        return error("目标已存在，请选择新位置", 2, args.json)
+    except OSError:
+        return error("读写失败，请检查路径和权限", 1, args.json)
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

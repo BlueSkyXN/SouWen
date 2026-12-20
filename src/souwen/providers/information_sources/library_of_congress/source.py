@@ -255,7 +255,7 @@ def build_provider(
     config: SouWenConfig,
     reviewed_proxy: str | None,
 ) -> Any:
-    from souwen.server.v2_runtime import _RuntimeClientAdapter
+    from souwen.providers.runtime_clients.adapter import _RuntimeClientAdapter
 
     with without_source_channel_overrides(
         proxy=reviewed_proxy,

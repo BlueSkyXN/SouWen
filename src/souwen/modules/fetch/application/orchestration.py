@@ -275,6 +275,16 @@ class FetchModuleService:
             )
         # 同一源的静态请求和浏览器渲染共用截止时间，后续源保留原请求的剩余预算。
         timeout = self._provider_timeouts.get(selection.provider_id)
+        if (
+            timeout is None
+            and request.providers is None
+            and request.strategy != "fanout"
+            and adapter_id == self._adapter_id
+            and any(p.adapter_id not in self._unavailable_adapters for p in self._last_resort)
+        ):
+            # 只在确有后备来源的默认链上预留时间。总截止时间和显式配置不变。
+            remaining = execution.remaining_seconds
+            timeout = remaining - min(8.0, remaining / 3)
         if timeout is not None:
             execution = replace(
                 execution,

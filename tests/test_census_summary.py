@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -150,3 +151,62 @@ def test_missing_exit_and_failed_browser_both_surface(tmp_path):
     result = _run(tmp_path, 1)
     assert result["legs"]["on"]["outcome"] == "ERROR"
     assert "Chromium" in result["legs"]["off"]["error"]
+
+
+@pytest.mark.parametrize(
+    ("defect", "expected"),
+    [
+        ({}, "PASS"),
+        ({"code": 8}, "FAIL"),
+        ({"pages": 23}, "FAIL"),
+        ({"continuation": False}, "FAIL"),
+        ({"fallback": True}, "UNVERIFIED"),
+    ],
+)
+def test_release_gate_keeps_reports_and_only_accepts_verified_pass(tmp_path, defect, expected):
+    _leg(tmp_path, "off")
+    _leg(tmp_path, "on", **defect)
+    out = tmp_path / "strict"
+    code = census_summary.main(
+        [str(tmp_path), "--output", str(out), "--sha", SHA, "--require-pass"]
+    )
+    assert code == int(expected != "PASS")
+    assert json.loads((out / "summary.json").read_text())["outcome"] == expected
+    assert expected in (out / "summary.md").read_text()
+
+
+def test_release_requires_verified_census_for_the_tag():
+    import yaml
+
+    workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+    release = yaml.safe_load((workflows / "release.yml").read_text())["jobs"]
+    assert {"ci", "package", "census"} <= set(release["publish"]["needs"])
+    assert release["census"]["uses"] == "./.github/workflows/census.yml"
+    assert release["census"]["with"]["require_pass"] is True
+    workflow = yaml.safe_load((workflows / "census.yml").read_text())
+    config = workflow.get("on") or workflow[True]
+    assert config["workflow_call"]["inputs"]["require_pass"]["required"]
+    steps = workflow["jobs"]["summary"]["steps"]
+    gate = next(s for s in steps if "scripts.ci.census_summary" in s.get("run", ""))
+    assert "inputs.require_pass" in gate["env"]["STRICT"] and "--require-pass" in gate["run"]
+    assert any(
+        s.get("if") == "always()" and s.get("with", {}).get("name") == "census-summary"
+        for s in steps
+    )
+
+
+def test_disabled_and_unconfigured_sources_are_not_counted_as_network_failures(tmp_path):
+    for leg in ("on", "off"):
+        folder = _leg(tmp_path, leg)
+        file = folder / "sources.json"
+        data = json.loads(file.read_text())
+        failed = next(v["label"] for v in data["verdicts"] if v["outcome"] == "FAIL")
+        availability = {r["label"]: "available" for r in data["verdicts"]}
+        availability[failed] = "missing_configuration"
+        availability["extra"] = "disabled"
+        data["availability"] = availability
+        _write(file, data)
+    result = _run(tmp_path, 0)
+    leg = result["legs"]["on"]
+    assert leg["sources"]["SKIP"] == 2 and not leg["failed_sources"]
+    assert leg["skipped_sources"] == {failed: "missing_configuration", "extra": "disabled"}

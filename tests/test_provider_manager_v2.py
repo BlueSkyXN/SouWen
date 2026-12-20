@@ -498,3 +498,34 @@ async def test_noncanonical_provider_output_quarantines_only_that_adapter() -> N
         await manager.execute("fixture-search", _request(), _request_context(), _execution())
 
     assert manager.diagnostics[-1].reason_code == "invalid_provider_result"
+
+
+@pytest.mark.parametrize("method", ["search", "probe"])
+async def test_asyncio_timeouts_do_not_quarantine_the_provider(method, monkeypatch):
+    manager = _manager()
+    manager.register_factory(
+        package_id="fixture-provider-package",
+        export="FixtureSearchProvider",
+        factory=FixtureSearchProvider,
+        provider_type=FixtureSearchProvider,
+    )
+    manager.discover([_manifest()])
+
+    async def timeout(*args):
+        raise asyncio.TimeoutError
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(FixtureSearchProvider, method, timeout)
+            with pytest.raises(ProviderError) as exc_info:
+                if method == "probe":
+                    await manager.probe("fixture-search", _execution())
+                else:
+                    await manager.execute(
+                        "fixture-search", _request(), _request_context(), _execution()
+                    )
+            assert exc_info.value.code is ProviderErrorCode.DEADLINE_EXCEEDED
+        page = await manager.execute("fixture-search", _request(), _request_context(), _execution())
+        assert isinstance(page, SearchPage)
+    finally:
+        await manager.close("fixture-search")

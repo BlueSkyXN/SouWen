@@ -18,6 +18,8 @@ STEM = f"souwen-{VERSION}"
 def _archives(root: Path, *, omit="", alter=""):
     files = {
         "src/souwen/cli.py": b"# CLI",
+        "src/souwen/skills/souwen/SKILL.md": b"# SouWen",
+        "src/souwen/skills/souwen/references/verification.md": b"# Verification",
         "src/souwen/providers/example/source.py": b"# source",
         "scripts/census/queries.json": b'{"domains": {}}',
     }
@@ -50,7 +52,13 @@ def test_release_packages_match_checkout(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "path", ["src/souwen/providers/example/source.py", "scripts/census/queries.json"]
+    "path",
+    [
+        "src/souwen/providers/example/source.py",
+        "scripts/census/queries.json",
+        "src/souwen/skills/souwen/SKILL.md",
+        "src/souwen/skills/souwen/references/verification.md",
+    ],
 )
 @pytest.mark.parametrize(("operation", "message"), [("omit", "wheel"), ("alter", "源码包")])
 def test_missing_or_stale_packaged_files_are_rejected(tmp_path, path, operation, message):

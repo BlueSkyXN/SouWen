@@ -491,3 +491,11 @@ def test_cli_returns_two_for_invalid_exception_configuration(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.startswith("architecture dependency checker configuration error:")
+
+
+def test_repository_size_stays_within_the_3x_budget() -> None:
+    root = Path(__file__).resolve().parents[1]
+    lines = sum(len(path.read_bytes().splitlines()) for path in (root / "src").rglob("*.py"))
+    workflows = list((root / ".github" / "workflows").glob("*.y*ml"))
+    assert lines <= 35_000, f"src 下共有 {lines} 行 Python，超过了 35,000 行上限"
+    assert len(workflows) <= 4, f"工作流数量超过 4 个。{[p.name for p in workflows]}"

@@ -1,14 +1,13 @@
 # SouWen
 
-中文 | **[English](README.en.md)**
+[中文](README.md) | **English**
 
-> Free search & fetch for AI agents: two actions (`search`, `fetch`), two entries
-> (MCP + HTTP API), and one core skill — making free sources actually work behind
-> WARP, proxies, and a headless browser.
+> Search public sources, read web pages and check scholarly index sizes with the CLI
+> or the bundled Agent Skill. Python uses the same local core. MCP and HTTP are optional.
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0)
+[![Version](https://img.shields.io/badge/version-3.1.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0)
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
@@ -18,9 +17,35 @@
 
 ---
 
+## CLI and Agent Skill
+
+Use Python 3.10+ in a virtual environment. The base wheel includes the CLI and Skill.
+Add `[tls]` for web search or `[tls,web]` for enhanced text extraction.
+For a source checkout, run `python -m pip install .` at the repository root.
+
+```bash
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
+python -m pip install "souwen[tls] @ ${wheel_url}"
+souwen --version
+souwen sources --domain paper
+souwen stats arxiv
+souwen stats arxiv --query "ethernet" --json
+souwen search "ethernet" --provider arxiv,openalex,crossref --limit 5 --stats --json
+souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
+```
+
+The CLI works on its own. To add the [Agent Skill](src/souwen/skills/souwen/SKILL.md),
+run `souwen skill install`. The default destination is `~/.agents/skills/souwen`.
+Use `--dir DIR` for a different skills parent directory or `--dry-run` for a preview.
+Reload skills in the host after installation. Neither entry needs a running server.
+
+`stats` reports each source's corpus size. Add `--query` for live query matches.
+`search --stats` uses the same request to show matches and page sizes separately.
+Corpora overlap. See the [CLI guide in Chinese](docs/cli.md) for details.
+
 ## Overview
 
-SouWen does exactly two things:
+The core provides two operations.
 
 - **`search(query, domain, limit)`** — concurrently queries several free sources in one
   domain, merges and dedupes by normalized URL, and falls through to the next batch of
@@ -37,13 +62,11 @@ the process remembers the last working level per host. Missing Chromium or a pro
 skips that level.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **39 built-in Provider v2 packages** and **39 capability adapters**.
-  - Search: **35** packages · LLM Search: **0** · Fetch: **4**.
+- **40 built-in Provider v2 packages** and **40 capability adapters**.
+  - Search: **36** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
-The `v3.0.0` stable wheel includes Google News RSS, 360 Search and Yahoo! JAPAN.
-To install from source, run `python -m pip install ".[mcp,tls,web]"` from the repository
-root in a new virtual environment, then start `souwen mcp` in that environment.
+For stdio MCP from source, install `".[mcp,tls,web]"` and run `souwen mcp`.
 
 ## MCP
 
@@ -54,7 +77,7 @@ stdio (Claude Code, Codex, and other hosts):
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -84,6 +107,10 @@ To search arXiv by title, send
 to `POST /search`. For `/fetch`, use an arXiv `/abs/` or `/html/` URL. Full-text extraction
 requires an HTML version of the paper. The built-in fetcher does not parse PDFs.
 
+For per-source diagnostics, add `"diagnostics": true` to `POST /search`. Each entry in
+`provider_outcomes` gives the number of items returned by that source before merging,
+or an error code such as `rate_limited`. The field is omitted by default.
+
 Each `/fetch` request returns up to 200,000 characters. Pass `next_start` as `start`
 until it is `null`. `total_chars` counts retrieved text, up to 1,000,000 characters.
 The optional `"truncated": true` flag indicates that part of the original was unavailable.
@@ -105,10 +132,10 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Install & deploy
 
-Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0).
+Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.1.0).
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.1.0/souwen-3.1.0-py3-none-any.whl"
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP service with /mcp
@@ -131,11 +158,13 @@ The retired `semantic_scholar` entry in a paper list is skipped with a warning.
   Use `inherit` for the global setting, `none` to disable proxies, or an explicit URL.
   Browser requests support a SOCKS5 upstream.
 - `sources.<id>.timeout` limits one source attempt in seconds. Static retrieval and
-  browser rendering share the same `builtin-fetch` budget. Disabling this source also
+  browser rendering share the same `builtin-fetch` budget. With a fallback available and
+  no per-source timeout, the default fetch reserves up to eight seconds for fallback. Disabling this source also
   disables its browser fallback.
 
-- `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave and Yahoo supplement sparse results. Explicitly configured source lists keep their order.
-- `news` uses DuckDuckGo News and Google News RSS. Google News links may redirect.
+- `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave supplements sparse results. Use `--provider yahoo` to request Yahoo explicitly. Custom lists keep their order.
+- `news` uses Google News, Bing News and DuckDuckGo News. Bing News extracts article links from RSS. Google News links may redirect.
+  If you keep a custom `search_defaults.news` list when upgrading from 3.0, add `bing_news` to include the new source.
 - `patent` and `videos` have empty default lists. Configure the free credentials, enable
   the provider and add its ID to `search_defaults.patent` or `search_defaults.videos`.
 - Run `souwen doctor` to check local settings or `souwen doctor --live --only google_news`
@@ -148,13 +177,19 @@ GitHub Actions runs the zero-key census in the root image on Sundays and on push
 to compare the six core domains, successful fetches and archived pages with WARP on and off.
 Download `census-summary` for JSON and Markdown. A direct fallback is marked `UNVERIFIED`
 when WARP cannot connect. The [source table](docs/sources.md) identifies its commit and run.
+Releases require both runs to pass at least 9 of 10 searches in each core domain, fetch
+at least 24 of 30 pages and complete a long-page continuation check. A failed WARP
+connection blocks publication. Disabled and unconfigured sources are marked `SKIP`.
 
 ## Architecture
 
 ```
 src/souwen/
-  agent.py          facade: search / fetch / sources (shared by MCP, HTTP, Python)
-  cli.py            souwen mcp | serve | doctor
+  agent.py          shared search, fetch, source listing and detailed results
+  runtime.py        provider discovery and service composition
+  stats.py          corpus sizes and query matches
+  cli.py            command line with optional service entry points
+  skills/souwen/    bundled Agent Skill
   modules/search    domain selection, concurrency, dedupe, fallback, compact projection
   modules/fetch     site handlers → generic fetch → extractor chain → paginated cache
   common_runtime/   transport, egress ladder, SSRF, rate limiting, WARP support

@@ -752,7 +752,7 @@ def test_target_runtime_has_one_default_provider_for_every_public_search_domain(
         "paper": "huggingface",
         "book": "library_of_congress",
         "web": "yahoo_japan",
-        "news": "duckduckgo_news",
+        "news": "google_news",
         "code": "stackoverflow",
         "community": "juejin",
         "wiki": "wikipedia",
@@ -1060,7 +1060,7 @@ def test_invalid_agent_input_is_a_client_error(route, payload):
 
 async def test_empty_paper_defaults_and_inprocess_browser_shutdown(monkeypatch):
     from souwen.server.browser_executor import InProcessBrowserFetchExecutor
-    from souwen.server import v2_runtime
+    from souwen import runtime as v2_runtime
 
     monkeypatch.setattr(v2_runtime, "_browser_client", InProcessBrowserFetchExecutor)
     config = SouWenConfig(search_defaults={**SouWenConfig().search_defaults, "paper": []})
@@ -1112,7 +1112,7 @@ async def test_builtin_static_and_browser_share_reviewed_proxy(monkeypatch, poli
     from souwen.agent import AgentRuntime
     from souwen.common_runtime.provider_support import browser_fetch
     from souwen.providers.runtime_clients.web.builtin import BuiltinFetcherClient
-    from souwen.server import browser_executor
+    from souwen.providers.runtime_clients import browser_executor
 
     seen = []
 
@@ -1148,6 +1148,7 @@ async def test_builtin_static_and_browser_share_reviewed_proxy(monkeypatch, poli
         ("so360", 1, None),
         ("yahoo_japan", 3, "http://proxy.test:8080"),
         ("google_news", 0, None),
+        ("bing_news", 0, None),
         ("duckduckgo_news", 3, None),
         ("juejin", 3, None),
         ("coolapk", 3, None),
@@ -1236,3 +1237,51 @@ def test_fetch_retry_after_survives_client_mapping(monkeypatch, mock_public_dns,
         assert snapshot.await_count == int(stage == "snapshot")
     finally:
         asyncio.run(runtime.close())
+
+
+def test_search_probe_opt_in_shows_counts_and_failure_codes_without_changing_default():
+    from unittest.mock import AsyncMock
+
+    from souwen.modules.search.application.orchestration import ProviderCount, SearchRun
+    from souwen.platform.provider_spi import (
+        PageInfo,
+        ProviderFailure,
+        RequestContext,
+        SearchMeta,
+        SearchPage,
+    )
+
+    runtime = _FakeAgentRuntime()
+    runtime.search_detailed = AsyncMock(
+        return_value=SearchRun(
+            SearchPage(
+                items=(),
+                page=PageInfo(limit=5),
+                context=RequestContext(request_id="test"),
+                meta=SearchMeta(
+                    requested=("github", "stackoverflow"),
+                    succeeded=("stackoverflow",),
+                    partial=True,
+                    failed=(ProviderFailure(provider="github", code="rate_limited"),),
+                ),
+            ),
+            (ProviderCount("stackoverflow", 0, None, "unsupported"),),
+        )
+    )
+    app = _app(runtime)
+    query = {"query": "example", "domain": "code", "limit": 5}
+    assert set(app.post("/search", json=query).json()) == {"sources", "results", "partial"}
+    probe = app.post("/search", json={**query, "diagnostics": True})
+    assert probe.status_code == 200
+    assert probe.json()["provider_outcomes"] == {"stackoverflow": 0, "github": "rate_limited"}
+    assert probe.json()["partial"] is True and len(runtime.search_calls) == 1
+    assert runtime.search_detailed.await_count == 1
+    runtime.search_detailed.side_effect = ProviderError(
+        ProviderErrorCode.RATE_LIMITED, provider_id="github", retry_after_seconds=21
+    )
+    unavailable = app.post("/search", json={**query, "diagnostics": True})
+    assert unavailable.status_code == 429 and unavailable.headers["retry-after"] == "21"
+    assert unavailable.json() == {
+        "error": "rate_limited",
+        "provider_outcomes": {"github": "rate_limited"},
+    }

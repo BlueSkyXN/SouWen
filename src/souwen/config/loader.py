@@ -13,7 +13,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from .models import DEFAULT_SEARCH_PROVIDERS, SouWenConfig
+from .models import DEFAULT_SEARCH_PROVIDERS, SourceChannelConfig, SouWenConfig
 from .template import _DEFAULT_CONFIG_TEMPLATE
 
 logger = logging.getLogger("souwen.config")
@@ -129,39 +129,40 @@ def _reject_retired_auth_env(values: dict[str, str | None]) -> None:
         raise ValueError(f"功能环境变量已移除: {', '.join(retired_features)}")
 
 
-def _load_yaml_config() -> dict:
-    """尝试加载 YAML 配置文件,返回扁平化的配置字典
+class ConfigurationError(ValueError):
+    """可安全展示给用户的配置错误，不包含原始值或 YAML 片段。"""
 
-    查找顺序:./souwen.yaml → ~/.config/souwen/config.yaml
-    YAML 文件使用嵌套分组结构(paper:、patents: 等),加载后展平为与
-    SouWenConfig 字段名一致的键值对,供 Pydantic 模型初始化.
 
-    Returns:
-        字典,键为配置字段名
+def config_path() -> Path:
+    """返回当前选中的 YAML 路径。缺省并且没有文件时，返回初始化目标。"""
+    if explicit := os.environ.get("SOUWEN_CONFIG_FILE"):
+        return Path(explicit).expanduser()
+    local = Path("souwen.yaml")
+    return local if local.is_file() else Path("~/.config/souwen/config.yaml").expanduser()
 
-    Warning:
-        配置文件解析失败时返回空字典并记录日志,不中断程序
-    """
-    if yaml is None:
+
+def _load_yaml_config(*, strict: bool = False) -> dict:
+    """显式选择的文件必须存在且可解析。默认加载仍兼容历史配置。"""
+    path = config_path()
+    explicit = bool(os.environ.get("SOUWEN_CONFIG_FILE"))
+    if not path.is_file():
+        if explicit or path.exists():
+            raise ConfigurationError("找不到配置文件，请检查 --config 或使用 config init 创建")
         return {}
-
-    candidates = [
-        Path("souwen.yaml"),
-        Path("~/.config/souwen/config.yaml").expanduser(),
-    ]
-
-    raw: dict | None = None
-    for path in candidates:
-        if path.is_file():
-            try:
-                with open(path, encoding="utf-8") as f:
-                    raw = yaml.safe_load(f)
-            except (yaml.YAMLError, OSError) as exc:
-                logger.warning("配置文件 %s 解析失败,已跳过: %s", path, exc)
-                return {}
-            break
-
-    if not raw or not isinstance(raw, dict):
+    if yaml is None:  # pragma: no cover
+        raise ConfigurationError("读取配置文件需要 PyYAML，请重新安装 SouWen")
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeError, OSError):
+        if strict or explicit:
+            raise ConfigurationError(
+                "无法读取配置，请检查文件权限、UTF-8 编码和 YAML 语法"
+            ) from None
+        logger.warning("配置 YAML 解析失败，已跳过。请运行 souwen config check")
+        return {}
+    if not isinstance(raw, dict):
+        if strict or explicit:
+            raise ConfigurationError("配置顶层应为键值对，请参考 souwen config init 生成的模板")
         return {}
     retired_keys = _retired_auth_yaml_keys(raw)
     if retired_keys:
@@ -171,17 +172,21 @@ def _load_yaml_config() -> dict:
     valid_fields = set(SouWenConfig.model_fields)
     flat: dict = {}
     for key, values in raw.items():
-        if key in _NESTED_CONFIG_FIELDS and isinstance(values, dict):
+        if key in _NESTED_CONFIG_FIELDS or key == "http_backend":
             # 这些字段是嵌套结构，直接传递给 Pydantic 解析。
             flat[key] = values
-        elif isinstance(values, dict):
+        elif isinstance(values, dict) and key not in valid_fields:
             # 嵌套分组结构: paper: {openalex_api_key: ...}
             for k, v in values.items():
                 if k in valid_fields:
                     flat[k] = v
+                elif strict:
+                    raise ConfigurationError("配置分组中有未知字段，请对照默认模板检查字段名")
         elif key in valid_fields:
             # 扁平结构: openalex_api_key: ...
             flat[key] = values
+        elif strict:
+            raise ConfigurationError("配置中有未知字段，请对照默认模板检查字段名")
     if _is_previous_search_template(flat.get("search_defaults")):
         flat["search_defaults"] = dict(DEFAULT_SEARCH_PROVIDERS)
     return flat
@@ -218,7 +223,7 @@ def _coerce_env_value(field_name: str, raw_val: str, env_key: str):
         try:
             return int(val)
         except (ValueError, TypeError):
-            logger.warning("环境变量 %s=%r 无法转为整数,已忽略", env_key, val)
+            logger.warning("环境变量 %s 无法转为整数，已忽略", env_key)
             return None
     if field_name in (
         "proxy_pool",
@@ -252,7 +257,7 @@ def _coerce_env_value(field_name: str, raw_val: str, env_key: str):
     return val
 
 
-def _load_env_mapping(values: dict[str, str | None]) -> dict:
+def _load_env_mapping(values: dict[str, str | None], *, strict: bool = False) -> dict:
     """将 .env 或 os.environ 的键值映射为 SouWenConfig kwargs。"""
     _reject_retired_auth_env(values)
     kwargs: dict = {}
@@ -268,17 +273,25 @@ def _load_env_mapping(values: dict[str, str | None]) -> dict:
             continue
         source_key = alias_key or env_key
         parsed = _coerce_env_value(field_name, val, source_key)
+        if strict and (
+            parsed is None
+            or (
+                SouWenConfig.model_fields[field_name].annotation is bool
+                and val.lower() not in {"1", "0", "true", "false", "yes", "no", "on", "off"}
+            )
+        ):
+            raise ConfigurationError(f"请检查环境变量 {source_key} 的格式")
         if parsed is not None:
             kwargs[field_name] = parsed
     return kwargs
 
 
-def _load_dotenv_config() -> dict:
+def _load_dotenv_config(*, strict: bool = False) -> dict:
     """加载当前目录 .env，优先级低于 YAML，且不污染 os.environ。"""
     path = Path(".env")
     if not path.is_file():
         return {}
-    return _load_env_mapping(dotenv_values(path))
+    return _load_env_mapping(dotenv_values(path), strict=strict)
 
 
 @lru_cache(maxsize=1)
@@ -303,11 +316,23 @@ def get_config() -> SouWenConfig:
     Note:
         若需要重新加载配置,调用 reload_config().
     """
-    kwargs: dict = _load_dotenv_config()
-    kwargs.update(_load_yaml_config())
-    kwargs.update(_load_env_mapping(dict(os.environ)))
-    _drop_removed_domain_defaults(kwargs)
+    return load_config()
 
+
+def load_config(*, strict: bool = False) -> SouWenConfig:
+    """合并同一套配置来源。config check 还检查通常会被忽略的输入错误。"""
+    kwargs = _load_dotenv_config(strict=strict)
+    kwargs.update(_load_yaml_config(strict=strict))
+    kwargs.update(_load_env_mapping(dict(os.environ), strict=strict))
+    _drop_removed_domain_defaults(kwargs)
+    sources = kwargs.get("sources")
+    if strict and isinstance(sources, dict):
+        for channel in sources.values():
+            if (
+                isinstance(channel, dict)
+                and channel.keys() - SourceChannelConfig.model_fields.keys()
+            ):
+                raise ConfigurationError("sources 中存在未知的频道配置字段，请对照模板检查")
     return SouWenConfig(**kwargs)
 
 
@@ -359,18 +384,15 @@ def ensure_config_file() -> Path | None:
     Note:
         用于初次设置或 Docker 容器首次启动时生成默认配置模板.
     """
-    candidates = [
-        Path("souwen.yaml"),
-        Path("~/.config/souwen/config.yaml").expanduser(),
-    ]
-    for p in candidates:
-        if p.is_file():
-            return p
-
-    target = Path("~/.config/souwen/config.yaml").expanduser()
+    target = config_path()
+    if target.is_file():
+        return target
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(_DEFAULT_CONFIG_TEMPLATE, encoding="utf-8")
+        with open(
+            target, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)
+        ) as stream:
+            stream.write(_DEFAULT_CONFIG_TEMPLATE)
         return target
     except OSError:
         return None

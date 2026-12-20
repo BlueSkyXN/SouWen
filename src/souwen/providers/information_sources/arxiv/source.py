@@ -33,9 +33,32 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 
 logger = logging.getLogger(__name__)
+
+
+def _corpus_count(content: str) -> int:
+    # 月度统计页另列投稿数和迁入数，仅读取原站标明的可用文章总量。
+    match = re.search(
+        r"\btotal number of articles available is\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?=\s|\.(?![0-9])|$)",
+        content.replace("*", "").replace("\u00a0", " "),
+        re.IGNORECASE,
+    )
+    if not match:
+        raise ValueError("missing article count")
+    return int(match.group(1).replace(",", ""))
+
+
+SOURCE_METRICS = SourceMetrics(
+    unit="articles",
+    corpus_url="https://arxiv.org/stats/monthly_submissions",
+    parse_corpus=_corpus_count,
+    query_url="https://export.arxiv.org/api/query",
+    query_field="opensearch:totalResults",
+)
+
 
 ARXIV_PROVIDER_MANIFEST = ProviderManifest.model_validate(
     {
@@ -368,7 +391,8 @@ class ArxivClient:
 
         # 总数
         total_el = root.find("opensearch:totalResults", _NS)
-        total = int(self._text(total_el)) if total_el is not None else 0
+        total_text = self._text(total_el)
+        total = reported_count(int(total_text)) if total_text.isdecimal() else None
 
         entries = root.findall("atom:entry", _NS)
         results: list[PaperResult] = []
@@ -407,7 +431,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
     items = tuple(_item(paper, index) for index, paper in enumerate(results, 1))
     return SearchPage(
         items=items,
-        page=PageInfo(limit=limit, total=response.total_results),
+        page=PageInfo(limit=limit, total=getattr(response, "total_results", None)),
         meta=SearchMeta(requested=("arxiv",), succeeded=("arxiv",)),
         context=context,
     )
@@ -425,7 +449,7 @@ def _response_items(response: Any, limit: int) -> Sequence[Any]:
     ):
         raise ValueError("invalid arXiv response")
     total = getattr(response, "total_results", None)
-    if not isinstance(total, int) or isinstance(total, bool) or total < len(results):
+    if total is not None and (reported_count(total) is None or total < len(results)):
         raise ValueError("invalid arXiv total")
     return results
 
@@ -452,6 +476,10 @@ def _item(paper: Any, rank: int) -> SearchItem:
     ):
         raise ValueError("invalid arXiv identifier")
     identifier = match.group(1)
+    identifiers = [SearchIdentifier(scheme="arxiv", value=identifier)]
+    doi = getattr(paper, "doi", None)
+    if isinstance(doi, str) and re.fullmatch(r"10\.\d{4,9}/\S+", doi) and len(doi) <= 512:
+        identifiers.append(SearchIdentifier(scheme="doi", value=doi))
     return SearchItem(
         id=f"arxiv:{identifier}",
         title=paper.title.strip(),
@@ -462,7 +490,7 @@ def _item(paper: Any, rank: int) -> SearchItem:
         attributes=SearchAttributes(
             year=paper.year,
             authors=tuple(author.name for author in paper.authors),
-            identifiers=(SearchIdentifier(scheme="arxiv", value=identifier),),
+            identifiers=tuple(identifiers),
         ),
     )
 

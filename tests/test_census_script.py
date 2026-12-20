@@ -301,3 +301,85 @@ def test_census_compares_all_continuation_slices_without_counting_extra_samples(
     assert len(probes) == 1
     if not defect:
         assert "chars=40001 pages=3" in result
+
+
+@pytest.mark.parametrize("status", [200, 502])
+def test_search_probe_records_partial_and_complete_failures_without_raw_errors(status):
+    class Client:
+        def json_request(self, path, *, method, payload):
+            assert path == "/search" and payload["diagnostics"] is True
+            return status, {
+                "results": [],
+                "sources": [],
+                "partial": True,
+                "error": "provider_unavailable",
+                "provider_outcomes": {
+                    "github": "rate_limited",
+                    "stackoverflow": 0,
+                    "invalid": "raw_error_text",
+                    "slow": "provider_timeout",
+                    "x": True,
+                },
+            }
+
+    probe = census.run_search_probe(
+        Client(), query="example", domain="code", provider=None, page_limit=5, min_results=3
+    )
+    assert not probe.valid
+    assert probe.provider_outcomes == {
+        "github": "rate_limited",
+        "stackoverflow": 0,
+        "slow": "provider_timeout",
+    }
+    report = census.build_report(mode="domains", label="direct", base_url="", outcomes=[probe])
+    text = census.render_markdown(report)
+    assert (
+        "github=rate_limited" in text and "stackoverflow=0" in text and "raw_error_text" not in text
+    )
+
+
+def test_configuration_status_stays_separate_from_frozen_probe_results():
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.json_request.return_value = (
+        200,
+        {
+            "sources": [
+                {
+                    "id": "selfhost",
+                    "availability": "unavailable",
+                    "reason": "missing_configuration",
+                },
+                {"id": "site", "availability": "available", "reason": "available"},
+                {"id": "other", "availability": "unavailable", "reason": "disabled"},
+            ]
+        },
+    )
+    outcomes = [
+        census.ProbeOutcome(label=k, query=str(i), valid=False, http_status=502)
+        for k in ("site", "selfhost")
+        for i in range(3)
+    ]
+    report = census.build_report(mode="sources", label="direct", base_url="", outcomes=outcomes)
+    report["availability"] = census.source_availability(client)
+    assert {v["label"]: v["outcome"] for v in census.source_statuses(report)} == {
+        "site": "FAIL",
+        "selfhost": "SKIP",
+        "other": "SKIP",
+    }
+    assert len(report["probes"]) == 6 and len(report["verdicts"]) == 2
+    assert all(v["outcome"] == "FAIL" for v in report["verdicts"])
+    with pytest.raises(ValueError, match="目录"):
+        census.source_statuses({**report, "availability": {"site": "available"}})
+    client.json_request.return_value = (401, {"detail": "unauthorized"})
+    with pytest.raises(census.CensusError):
+        census.source_availability(client)
+
+
+def test_standalone_diagnostic_codes_match_the_runtime():
+    from souwen.platform.provider_spi import ProviderErrorCode
+
+    assert census.PROVIDER_ERROR_CODES == {item.value for item in ProviderErrorCode} | {
+        "provider_timeout"
+    }

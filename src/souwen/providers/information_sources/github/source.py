@@ -140,10 +140,15 @@ class GitHubClient(SouWenHttpClient):
 
     @staticmethod
     def _check_response(resp, url=None):
-        if resp.status_code == 403 and resp.headers.get("x-ratelimit-remaining") == "0":
-            reset = resp.headers.get("x-ratelimit-reset", "")
-            delay = max(0.0, float(reset) - time.time()) if reset.isdigit() else None
-            raise RateLimitError("GitHub 搜索配额已用完", retry_after=delay)
+        if resp.status_code in (403, 429):
+            wait = SouWenHttpClient._parse_retry_after(resp.headers.get("retry-after", ""))
+            exhausted = resp.headers.get("x-ratelimit-remaining") == "0"
+            if exhausted:
+                reset = resp.headers.get("x-ratelimit-reset", "")
+                if reset.isdigit():
+                    wait = max(wait or 0.0, float(reset) - time.time(), 0.0)
+            if exhausted or wait is not None:
+                raise RateLimitError("GitHub 搜索请求受限", retry_after=wait)
         SouWenHttpClient._check_response(resp, url)
 
     async def search(
@@ -350,7 +355,7 @@ def build_provider(
     config: SouWenConfig,
     reviewed_proxy: str | None,
 ) -> Any:
-    from souwen.server.v2_runtime import _RuntimeClientAdapter
+    from souwen.providers.runtime_clients.adapter import _RuntimeClientAdapter
 
     with without_source_channel_overrides(
         proxy=reviewed_proxy,

@@ -180,7 +180,7 @@ async def _probe_source(runtime: TargetRuntime, source: str, queries: list[str])
                 continue
             # 程序错误（AttributeError/TypeError/接口断裂）不算体检数据，
             # 显式记录避免把实现缺陷吞成"源失效"。
-            program_error = f"{type(exc).__name__}: {exc}"[:200]
+            program_error = type(exc).__name__
             break
         if sum(1 for item in page.items if _item_valid(item)) >= _MIN_VALID_RESULTS:
             valid += 1
@@ -274,7 +274,7 @@ async def _probe_fetch_targets(
                         total=1,
                         detail="",
                         used_level=None,
-                        program_error=f"{type(exc).__name__}: {exc}"[:200],
+                        program_error=type(exc).__name__,
                     )
                 )
                 continue
@@ -438,7 +438,20 @@ def _run_levels(levels: list[str], *, only: set[str] | None) -> list[LiveReport]
     return reports
 
 
-def print_live_reports(reports: list[LiveReport], *, json_file: str | None = None) -> None:
+def print_live_reports(
+    reports: list[LiveReport], *, json_file: str | None = None, json_stdout: bool = False
+) -> None:
+    if json_file or json_stdout:
+        payload = [dataclasses.asdict(report) for report in reports]
+        if json_file:
+            Path(json_file).parent.mkdir(parents=True, exist_ok=True)
+            Path(json_file).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            print(f"\nreport written to {json_file}", file=sys.stderr)
+        if json_stdout:
+            print(json.dumps(payload, ensure_ascii=False))
+            return
     for report in reports:
         counts = report.counts
         print(
@@ -461,21 +474,6 @@ def print_live_reports(reports: list[LiveReport], *, json_file: str | None = Non
                 f"  [{marker}] {verdict.source:22} {verdict.valid_count}/{verdict.total} "
                 f"used={used:11} {detail}"
             )
-    if json_file:
-        payload = [
-            {
-                "level": report.level,
-                "started_at": report.started_at,
-                "duration_seconds": report.duration_seconds,
-                "verdicts": [dataclasses.asdict(verdict) for verdict in report.verdicts],
-            }
-            for report in reports
-        ]
-        Path(json_file).parent.mkdir(parents=True, exist_ok=True)
-        Path(json_file).write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print(f"\nreport written to {json_file}", file=sys.stderr)
 
 
 __all__ = ["LiveReport", "LevelVerdict", "print_live_reports", "run_live_census"]

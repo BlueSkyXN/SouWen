@@ -137,6 +137,10 @@
       "kind": "search",
       "domain": "web"
     },
+    "bing_news": {
+      "kind": "search",
+      "domain": "news"
+    },
     "brave": {
       "kind": "search",
       "domain": "web"

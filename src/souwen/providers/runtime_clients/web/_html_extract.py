@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+from importlib.util import find_spec
 from typing import Any
 
-# 可选依赖探测
-_HAS_TRAFILATURA = False
-_HAS_HTML2TEXT = False
+# 列举数据源时只探测模块，在提取正文时再加载可选的解析器。
+_HAS_TRAFILATURA = find_spec("trafilatura") is not None
+_HAS_HTML2TEXT = find_spec("html2text") is not None
 
 _SCRIPT_BLOCK_RE = re.compile(
     r"<script\b[^>]*>.*?</script\b[^>]*>",
@@ -17,20 +18,6 @@ _STYLE_BLOCK_RE = re.compile(
     r"<style\b[^>]*>.*?</style\b[^>]*>",
     flags=re.DOTALL | re.IGNORECASE,
 )
-
-try:
-    import trafilatura  # noqa: F401
-
-    _HAS_TRAFILATURA = True
-except ImportError:
-    pass
-
-try:
-    import html2text as _html2text_mod  # noqa: F401
-
-    _HAS_HTML2TEXT = True
-except ImportError:
-    pass
 
 
 def _strip_html(html: str) -> str:

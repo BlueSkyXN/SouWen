@@ -1,8 +1,8 @@
 """`tools/gen_sources_doc.py` 的确定性回归。
 
 PRD 成功标准第 4 条要求仓库里每个保留源在最近一次体检里都有结果，
-`docs/sources.md` 由体检生成。零 Key 镜像里需免费 Key 的源没有探测
-结果，必须显式列为 NOT PROBED，而不是从分母里消失。
+`docs/sources.md` 由体检生成。缺配置和已禁用的来源列为 SKIP，
+缺少目录信息的旧报告中，未覆盖的来源列为 NOT PROBED。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def _verdict(label: str, outcome: str, valid: int, total: int, detail: str = "")
 
 def test_declared_sources_covers_every_retained_module_with_manifest_ids():
     declared = gen_sources_doc.declared_sources()
-    assert len(declared) == 39
+    assert len(declared) == 40
     # 目录名与 manifest id 不一致的那个源必须用 manifest id
     assert "builtin-fetch" in declared
     assert "builtin" not in declared
@@ -94,4 +94,13 @@ def test_checked_in_sources_doc_covers_all_retained_sources():
     declared = gen_sources_doc.declared_sources()
     for source_id in declared:
         assert f"`{source_id}`" in text, f"{source_id} missing from docs/sources.md"
-    assert "共 39 源" in text
+    assert "共 40 源" in text
+
+
+def test_render_reports_configuration_coverage_without_inventing_query_results():
+    report = _report("warp-on", [_verdict("site", "FAIL", 0, 3)])
+    report["availability"] = {"site": "missing_configuration", "video": "disabled"}
+    text = gen_sources_doc.render(gen_sources_doc.merge_best(report), {"site": (), "video": ()})
+    assert "SKIP 2" in text and "其中 0 源有体检结果" in text
+    assert "`site` | SKIP | – | [warp-on] missing_configuration" in text
+    assert "`video` | SKIP | – | [warp-on] disabled" in text

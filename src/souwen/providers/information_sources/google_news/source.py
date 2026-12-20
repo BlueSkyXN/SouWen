@@ -3,24 +3,16 @@
 from __future__ import annotations
 
 import re
-from datetime import timezone
-from email.utils import parsedate_to_datetime
-from xml.etree.ElementTree import ParseError
-
-from defusedxml import ElementTree
-from defusedxml.common import DefusedXmlException
 
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
-from souwen.common_runtime.provider_support.scraper.base import BaseScraper
-from souwen.common_runtime.transport.errors import SourceUnavailableError
 from souwen.platform.provider_spec import (
     HttpOperation,
     ScraperSearchProvider,
     client_scraper_spec,
     scraper_search_manifest,
 )
-from souwen.platform.provider_spec.search_scraper import canonical_public_url
 from souwen.providers.runtime_clients.models import WebSearchResponse, WebSearchResult
+from souwen.providers.runtime_clients.web.news_rss import NewsRSSClient, parse_feed
 
 MANIFEST = scraper_search_manifest("google_news", "GoogleNewsSearchProvider", ["news.google.com"])
 SPEC = client_scraper_spec(
@@ -33,54 +25,12 @@ SPEC = client_scraper_spec(
 
 
 def _parse_feed(body: bytes, limit: int) -> list[WebSearchResult]:
-    try:
-        root = ElementTree.fromstring(body, forbid_dtd=True)
-        channel = root.find("channel") if root.tag == "rss" else None
-    except (DefusedXmlException, ParseError, LookupError, ValueError) as exc:
-        raise SourceUnavailableError("无法解析新闻订阅源") from exc
-    if channel is None:
-        raise SourceUnavailableError("新闻订阅源缺少频道")
-    seen = set()
-    results = []
-    for item in channel.findall("item"):
-        title = (item.findtext("title") or "").strip()
-        publisher = (item.findtext("source") or "").strip()
-        try:
-            url = canonical_public_url(item.findtext("link"))
-        except ValueError:
-            continue
-        if not title or url in seen:
-            continue
-        seen.add(url)
-        try:
-            date = parsedate_to_datetime(item.findtext("pubDate") or "")
-            published = date.astimezone(timezone.utc).date().isoformat() if date.tzinfo else ""
-        except (TypeError, ValueError, OverflowError):
-            published = ""
-        results.append(
-            WebSearchResult(
-                source=MANIFEST.id,
-                engine=MANIFEST.id,
-                title=title[:2048],
-                url=url,
-                snippet=" | ".join(filter(None, (publisher[:200], published))),
-            )
-        )
-        if len(results) >= limit:
-            break
-    if not results and channel.find("item") is not None:
-        raise SourceUnavailableError("新闻订阅源未提供有效条目")
-    return results
+    return parse_feed(body, limit, MANIFEST.id)
 
 
-class GoogleNewsClient(BaseScraper):
+class GoogleNewsClient(NewsRSSClient):
     ENGINE_NAME = MANIFEST.id
     BASE_URL = "https://news.google.com/rss/search"
-
-    def _validate_search_response(self, response) -> None:
-        # 状态码正常的验证页不应使出口被记为可用。
-        if response.status_code != 200 or b"<rss" not in response.content[:1024]:
-            raise SourceUnavailableError("新闻订阅源未返回 RSS")
 
     async def search(self, query: str, max_results: int = 8) -> WebSearchResponse:
         chinese = re.search(r"[\u3400-\u9fff]", query)
@@ -89,13 +39,7 @@ class GoogleNewsClient(BaseScraper):
             if chinese
             else {"hl": "en-US", "gl": "US", "ceid": "US:en"}
         )
-        response = await self._fetch(self.BASE_URL, params={"q": query, **locale})
-        if response.status_code != 200:
-            raise SourceUnavailableError("新闻订阅源暂时不可用")
-        results = _parse_feed(response.content, max_results)
-        return WebSearchResponse(
-            query=query, source=MANIFEST.id, results=results, total_results=len(results)
-        )
+        return await self._read_feed(query, locale, max_results)
 
 
 class GoogleNewsSearchProvider(ScraperSearchProvider):

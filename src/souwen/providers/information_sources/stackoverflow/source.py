@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import html
 import logging
+import re
+import time
 from collections.abc import Sequence, Mapping
 from hashlib import sha256
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
+from souwen.common_runtime.transport import RateLimitError
 from souwen.config import get_config, SouWenConfig
 from souwen.platform.provider_spec import (
     ClientSearchProviderSpec,
@@ -100,6 +103,51 @@ STACKOVERFLOW_PROVIDER_SPEC = ClientSearchProviderSpec(
 logger = logging.getLogger("souwen.providers.runtime_clients.web.stackoverflow")
 
 
+# Stack Overflow 主站使用英文。只转换能完整识别的中文术语，不截掉未知限定词。
+_TERMS = {
+    "装饰器": "decorator",
+    "组合式": "composition",
+    "索引": "index",
+    "优化": "optimization",
+    "原理": "internals",
+    "实现": "implementation",
+    "实战": "example",
+    "示例": "example",
+    "入门": "beginner",
+    "用法": "usage",
+    "配置": "configuration",
+    "教程": "tutorial",
+    "依赖注入": "dependency injection",
+    "泛型": "generics",
+    "并发": "concurrency",
+    "线程池": "thread pool",
+    "异步": "async",
+    "协程": "coroutine",
+    "容器": "container",
+    "网络": "networking",
+    "连接池": "connection pool",
+    "分布式锁": "distributed lock",
+    "内存泄漏": "memory leak",
+    "超时": "timeout",
+    "报错": "error",
+    "异常": "exception",
+    "缓存": "cache",
+    "事务": "transaction",
+    "性能": "performance",
+    "死锁": "deadlock",
+}
+
+
+def _english_query(query: str) -> str:
+    if not re.search("[a-zA-Z]", query) or any(ch in query for ch in "\"'[]:`"):
+        return query
+    parts = re.split(r"([\u3400-\u9fff]+)", query)
+    if len(parts) == 1 or any(term not in _TERMS for term in parts[1::2]):
+        return query
+    parts[1::2] = [_TERMS[term] for term in parts[1::2]]
+    return " ".join(part.strip() for part in parts if part.strip())
+
+
 class StackOverflowClient(SouWenHttpClient):
     """StackOverflow（StackExchange）搜索客户端
 
@@ -115,6 +163,7 @@ class StackOverflowClient(SouWenHttpClient):
     def __init__(self, api_key: str | None = None):
         # 从参数或配置读取 API Key（可选）
         config = get_config()
+        self._backoff_until = 0.0
         self.api_key = (
             api_key
             if api_key is not None
@@ -140,9 +189,11 @@ class StackOverflowClient(SouWenHttpClient):
             sort: 排序字段 "relevance"/"votes"/"creation"/"activity"
             order: 排序方向 "desc" 或 "asc"
         """
-        # 构建查询参数
+        delay = self._backoff_until - time.monotonic()
+        if delay > 0:
+            raise RateLimitError("Stack Exchange 要求等待", retry_after=delay)
         params: dict[str, Any] = {
-            "q": query,
+            "q": _english_query(query) if site == "stackoverflow" else query,
             "site": site,
             "pagesize": min(max_results, 100),  # API 单页上限 100
             "sort": sort,
@@ -162,6 +213,9 @@ class StackOverflowClient(SouWenHttpClient):
 
             raise ParseError(f"StackOverflow 响应解析失败: {e}") from e
 
+        backoff = data.get("backoff")
+        if type(backoff) is int and backoff > 0:
+            self._backoff_until = time.monotonic() + backoff
         results: list[WebSearchResult] = []
         # 解析 items 数组
         for item in data.get("items", []):
@@ -320,7 +374,7 @@ def build_provider(
     config: SouWenConfig,
     reviewed_proxy: str | None,
 ) -> Any:
-    from souwen.server.v2_runtime import _RuntimeClientAdapter
+    from souwen.providers.runtime_clients.adapter import _RuntimeClientAdapter
 
     with without_source_channel_overrides(
         proxy=reviewed_proxy,

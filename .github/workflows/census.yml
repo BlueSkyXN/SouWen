@@ -6,8 +6,17 @@ name: census
 on:
   push:
     branches: [main, agent-first]
+  workflow_call:
+    inputs:
+      require_pass:
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
+      require_pass:
+        description: "要求两个出口全部达到核心搜索、抓取和续读门槛"
+        type: boolean
+        default: true
       sha:
         description: "预期的完整提交 SHA，留空则使用所选分支或标签的提交"
         required: false
@@ -268,10 +277,15 @@ jobs:
           pattern: census-reports-*
           path: census-results
       - name: Verify frozen samples and summarize availability
+        env:
+          STRICT: ${{ inputs.require_pass || github.event_name == 'schedule' || github.event_name == 'push' }}
         run: |
+          set -euo pipefail
+          flags=()
+          if [ "$STRICT" = true ]; then flags+=(--require-pass); fi
           python3 -m scripts.ci.census_summary census-results \
             --sha "$(git rev-parse HEAD)" --output census-summary \
-            --summary-file "$GITHUB_STEP_SUMMARY"
+            --summary-file "$GITHUB_STEP_SUMMARY" "${flags[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:

@@ -101,6 +101,7 @@ class FetchReaderService:
         max_chars: int = DEFAULT_MAX_CHARS,
         start: int = 0,
         provider: str | None = None,
+        refresh: bool = False,
         context: RequestContext,
         execution: ExecutionContext,
     ) -> FetchPage:
@@ -120,7 +121,7 @@ class FetchReaderService:
         try:
             execution.raise_if_cancelled_or_expired()
             cached = self._cache.get(cache_key)
-            if cached is not None and cached.expires_at > self._clock():
+            if not refresh and cached is not None and cached.expires_at > self._clock():
                 self._cache.move_to_end(cache_key)
                 source = cached.page_source
             else:
