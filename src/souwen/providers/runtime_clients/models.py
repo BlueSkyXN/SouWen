@@ -440,6 +440,7 @@ class SearchResponse(BaseModel):
     query: str
     source: str
     total_results: int | None = None
+    total_relation: Literal["eq", "gte", "estimate"] = "eq"
     results: (
         list[PaperResult]
         | list[PatentResult]

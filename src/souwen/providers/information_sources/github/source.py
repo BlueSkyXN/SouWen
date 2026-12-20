@@ -26,6 +26,7 @@ from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import WebSearchResponse, WebSearchResult
 from typing import Any, Protocol
 
@@ -34,6 +35,10 @@ from souwen.platform.provider_spec import (
     search_manifest,
     web_search_projection,
     canonical_public_url,
+)
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("repositories", "https://api.github.com/search/repositories", "total_count"),
 )
 
 GITHUB_PROVIDER_MANIFEST = search_manifest(
@@ -207,14 +212,18 @@ class GitHubClient(SouWenHttpClient):
                 )
             )
 
-        total_count = data.get("total_count", len(results))
+        total_count = (
+            reported_count(data.get("total_count"))
+            if data.get("incomplete_results") is False
+            else None
+        )
         logger.info("GitHub 返回 %d 条结果 (query=%s, total=%s)", len(results), query, total_count)
 
         return WebSearchResponse(
             query=query,
             source="github",
             results=results,
-            total_results=len(results),
+            total_results=total_count,
         )
 
 

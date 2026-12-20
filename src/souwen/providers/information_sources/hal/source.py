@@ -32,12 +32,27 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 
 from souwen.platform.provider_spec import search_manifest
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("records", "https://api.archives-ouvertes.fr/search/", "response.numFound"),
+    corpus=CorpusMetric(
+        "records",
+        "https://api.archives-ouvertes.fr/search/?q=%2A%3A%2A&rows=0&wt=json",
+        "response.numFound",
+    ),
+)
 
 HAL_PROVIDER_MANIFEST = search_manifest("hal", "HalSearchProvider", ["api.archives-ouvertes.fr"])
 
@@ -190,6 +205,18 @@ class HalClient:
             uri = _first(doc.get("uri_s"))
             if uri:
                 source_url = uri
+                # HAL 机构站的同一记录统一指向主站，不扩大抓取主机范围。
+                parsed = urlsplit(uri)
+                if (
+                    isinstance(hal_id, str)
+                    and _ID.fullmatch(hal_id)
+                    and parsed.scheme == "https"
+                    and re.fullmatch(r"[a-z0-9-]+\.hal\.science", parsed.netloc)
+                    and re.fullmatch(rf"/{re.escape(hal_id)}(?:v[0-9]+)?/?", parsed.path)
+                    and not parsed.query
+                    and not parsed.fragment
+                ):
+                    source_url = f"https://hal.science{parsed.path}"
             elif hal_id:
                 source_url = f"https://hal.science/{hal_id}"
             else:
@@ -260,7 +287,11 @@ class HalClient:
 
         response_block = data.get("response") or {}
         docs = response_block.get("docs") or []
-        total = response_block.get("numFound", len(docs))
+        total = (
+            reported_count(response_block.get("numFound"))
+            if response_block.get("numFoundExact", True) is True
+            else None
+        )
 
         results: list[PaperResult] = []
         for doc in docs:
@@ -304,9 +335,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or getattr(response, "per_page", None) != limit
         or not isinstance(results, Sequence)
         or isinstance(results, (str, bytes))
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
+        or (total is not None and (reported_count(total) is None or total < len(results)))
         or len(results) > limit
     ):
         raise ValueError("invalid HAL response")

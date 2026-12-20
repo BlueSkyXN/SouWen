@@ -435,7 +435,7 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
     search = SearchModuleService(
         manager,
         search_selector,
-        reported_totals=frozenset(metrics),
+        reported_totals=frozenset(key for key, metric in metrics.items() if metric.query),
         provider_timeout=config.search_provider_timeout,
         provider_timeouts=provider_timeouts,
         request_budget=config.search_request_budget,

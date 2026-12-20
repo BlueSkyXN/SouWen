@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping, Sequence
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
@@ -31,7 +30,12 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
-from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -40,21 +44,12 @@ from urllib.parse import urlsplit
 from souwen.platform.provider_spec import search_manifest
 
 
-def _corpus_count(content: str) -> int:
-    count = reported_count(json.loads(content)["meta"]["count"])
-    if count is None:
-        raise ValueError("invalid works count")
-    return count
-
-
 SOURCE_METRICS = SourceMetrics(
-    unit="works",
-    corpus_url="https://api.openalex.org/works?per_page=1&select=id",
-    parse_corpus=_corpus_count,
-    query_url="https://api.openalex.org/works",
-    query_field="meta.count",
+    query=QueryMetric("works", "https://api.openalex.org/works", "meta.count"),
+    corpus=CorpusMetric(
+        "works", "https://api.openalex.org/works?per_page=1&select=id", "meta.count"
+    ),
 )
-
 
 OPENALEX_PROVIDER_MANIFEST = search_manifest(
     "openalex", "OpenAlexSearchProvider", ["api.openalex.org"], max_egress="proxy"

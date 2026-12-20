@@ -17,6 +17,12 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.book_catalog import BookCatalogBinding, BookCatalogSearchProvider
 from souwen.platform.provider_spec.models import HttpOperation
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import (
     Author,
     BookIdentifier,
@@ -30,6 +36,15 @@ from urllib.parse import quote
 
 
 from souwen.platform.provider_spec import search_manifest
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("text items", "https://archive.org/advancedsearch.php", "response.numFound"),
+    corpus=CorpusMetric(
+        "text items",
+        "https://archive.org/advancedsearch.php?q=mediatype%3Atexts&rows=0&output=json",
+        "response.numFound",
+    ),
+)
 
 INTERNET_ARCHIVE_PROVIDER_MANIFEST = search_manifest(
     "internet_archive", "InternetArchiveSearchProvider", ["archive.org"], max_egress="proxy"
@@ -240,7 +255,9 @@ class InternetArchiveClient:
         return SearchResponse(
             query=query,
             source="internet_archive",
-            total_results=total if isinstance(total, int) and total >= 0 else None,
+            total_results=reported_count(total)
+            if body.get("numFoundExact", True) is True
+            else None,
             page=page,
             per_page=per_page,
             results=results,

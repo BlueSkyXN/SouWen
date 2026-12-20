@@ -192,21 +192,33 @@ async def _sources(agent: AgentRuntime, args: argparse.Namespace) -> int:
         header = "原站收录量" if args.query is None else "关键词命中量"
         lines = [f"{header}（按来源分别报告）"]
         for stat in stats:
-            lines.append(stat_line(stat))
-            if stat.source_url:
-                lines.append(f"  {stat.source_url}")
+            for row in (stat, *stat.breakdown):
+                lines.append(stat_line(row))
+                if row.source_url:
+                    lines.append(f"  {row.source_url}")
         if not stats:
             lines.append("该领域暂无提供统计的源")
         emit(
             {
                 "metric": kind,
                 "stats": [asdict(stat) for stat in stats],
-                "partial": not stats or any(stat.status != "reported" for stat in stats),
+                "partial": not stats
+                or any(
+                    row.status != "reported" for stat in stats for row in (stat, *stat.breakdown)
+                ),
             },
             "\n".join(lines),
             args.json,
         )
-        return 0 if any(stat.status in {"reported", "stale"} for stat in stats) else 1
+        return (
+            0
+            if any(
+                row.status in {"reported", "stale"}
+                for stat in stats
+                for row in (stat, *stat.breakdown)
+            )
+            else 1
+        )
     if args.refresh and not args.stats:
         raise ConfigurationError("sources --refresh 需要同时指定 --stats")
     counts = {}
@@ -227,7 +239,9 @@ async def _sources(agent: AgentRuntime, args: argparse.Namespace) -> int:
             count = f"{stat.corpus_count:,}" if stat.corpus_count is not None else "—"
             line += f"  {count} ({stat.status})"
         elif item.supports_stats:
-            line += "  支持统计"
+            line += "  支持" + "、".join(
+                "收录量" if mode == "corpus" else "命中量" for mode in item.stats_modes
+            )
         rows.append(row)
         lines.append(line)
     emit({"sources": rows, "returned": len(rows)}, "\n".join(lines), args.json)

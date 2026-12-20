@@ -72,15 +72,20 @@ def search_output(run: SearchRun, *, domain: str, stats: bool, as_json: bool) ->
         for count in run.counts:
             matched = "不支持" if count.status == "unsupported" else "未知"
             if count.matched is not None:
-                matched = f"{count.matched:,}"
+                matched = format_count(count.matched, count.relation)
             print(f"  {count.provider}  命中 {matched}  本页 {count.returned}")
     for failure in page.meta.failed:
         print(f"  {failure.provider}  {failure.code}", file=sys.stderr)
 
 
+def format_count(value: int, relation: str | None) -> str:
+    prefix = {"gte": "≥", "estimate": "约 "}.get(relation, "")
+    return f"{prefix}{value:,}"
+
+
 def stat_line(stat: SourceStat) -> str:
     count = stat.corpus_count if stat.corpus_count is not None else stat.matched
-    number = f"{count:,} {stat.unit}" if count is not None else "—"
+    number = f"{format_count(count, stat.relation)} {stat.unit}" if count is not None else "—"
     age = f"  缓存 {stat.age_seconds} 秒" if stat.cached else ""
     observed = f"  {stat.observed_at}" if stat.observed_at else ""
     problem = f"  {stat.error}" if stat.error else ""

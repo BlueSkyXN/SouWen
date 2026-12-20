@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
-from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
+from souwen.providers.runtime_clients.metrics import CorpusMetric, SourceMetrics, reported_count
 
 if TYPE_CHECKING:
     from souwen.agent import AgentRuntime, AgentSourceStatus
@@ -33,6 +33,8 @@ class SourceStat:
     cached: bool = False
     age_seconds: int | None = None
     error: str | None = None
+    relation: Literal["eq", "gte", "estimate"] | None = None
+    breakdown: tuple[SourceStat, ...] = ()
 
 
 def _read_cache(path: Path, base: SourceStat) -> SourceStat | None:
@@ -49,6 +51,7 @@ def _read_cache(path: Path, base: SourceStat) -> SourceStat | None:
             base,
             status="reported",
             corpus_count=count,
+            relation="eq",
             observed_at=observed.isoformat(),
             cached=True,
             age_seconds=int(age),
@@ -84,7 +87,7 @@ def _write_cache(path: Path, result: SourceStat) -> None:
 
 
 async def _corpus(
-    runtime: AgentRuntime, metric: SourceMetrics, base: SourceStat, path: Path, refresh: bool
+    runtime: AgentRuntime, metric: CorpusMetric, base: SourceStat, path: Path, refresh: bool
 ) -> SourceStat:
     cached = _read_cache(path, base)
     if (
@@ -97,9 +100,9 @@ async def _corpus(
     try:
         # 只允许固定地址和内置抓取器。存档或第三方镜像不能作为当前总数。
         page = await runtime.fetch(
-            metric.corpus_url, provider="builtin-fetch", max_chars=100_000, refresh=True
+            metric.url, provider="builtin-fetch", max_chars=100_000, refresh=True
         )
-        count = reported_count(metric.parse_corpus(page.content))
+        count = metric.parse(page.content)
         if count is None:
             raise ValueError("invalid count")
     except ProviderError as exc:
@@ -111,6 +114,7 @@ async def _corpus(
             base,
             status="reported",
             corpus_count=count,
+            relation="eq",
             observed_at=datetime.now(timezone.utc).isoformat(),
             age_seconds=0,
         )
@@ -130,19 +134,22 @@ async def source_stat(
     cache_dir: Path,
     refresh: bool,
 ) -> SourceStat:
-    if metric is None:
+    selected = (metric.corpus if query is None else metric.query) if metric else None
+    if selected is None:
         return SourceStat(item.id, "unsupported")
-    base = SourceStat(
-        provider=item.id,
-        status="unknown",
-        unit=metric.unit,
-        source_url=metric.corpus_url if query is None else metric.query_url,
-        field=None if query is None else metric.query_field,
-    )
+    base = SourceStat(item.id, "unknown", selected.unit, selected.url, selected.field)
     if item.availability != "available":
         return replace(base, status="unavailable", error=item.reason)
     if query is None:
-        return await _corpus(runtime, metric, base, cache_dir / f"{item.id}.json", refresh)
+        assert metric and metric.corpus
+        result = await _corpus(runtime, metric.corpus, base, cache_dir / f"{item.id}.json", refresh)
+        # 各分项独立缓存和过期。顺序读取同站点的多个口径，避免瞬时并发。
+        details = []
+        for index, part in enumerate(metric.breakdown):
+            info = SourceStat(item.id, "unknown", part.unit, part.url, part.field)
+            path = cache_dir / f"{item.id}-{index}.json"
+            details.append(await _corpus(runtime, part, info, path, refresh))
+        return replace(result, breakdown=tuple(details))
     try:
         run = await runtime.search_detailed(
             query, domain=item.domain or "web", limit=1, providers=(item.id,)
@@ -154,6 +161,7 @@ async def source_stat(
         base,
         status="reported" if matched is not None else "unknown",
         matched=matched,
+        relation=run.counts[0].relation,
         observed_at=datetime.now(timezone.utc).isoformat(),
         age_seconds=0,
     )
@@ -170,18 +178,17 @@ async def collect_stats(
 ) -> tuple[SourceStat, ...]:
     if query is not None and (not query.strip() or len(query) > 4096 or refresh):
         raise ProviderError(ProviderErrorCode.INVALID_REQUEST)
-    return tuple(
-        await asyncio.gather(
-            *(
-                source_stat(
-                    runtime,
-                    item,
-                    metrics.get(item.id),
-                    query=query,
-                    cache_dir=cache_dir,
-                    refresh=refresh,
-                )
-                for item in sources
+    gate = asyncio.Semaphore(4)
+
+    async def collect(item: AgentSourceStatus) -> SourceStat:
+        async with gate:
+            return await source_stat(
+                runtime,
+                item,
+                metrics.get(item.id),
+                query=query,
+                cache_dir=cache_dir,
+                refresh=refresh,
             )
-        )
-    )
+
+    return tuple(await asyncio.gather(*(collect(item) for item in sources)))

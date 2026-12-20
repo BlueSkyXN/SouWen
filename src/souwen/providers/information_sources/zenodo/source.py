@@ -32,11 +32,16 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 
 
 from souwen.platform.provider_spec import search_manifest
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("publications", "https://zenodo.org/api/records", "hits.total"),
+)
 
 ZENODO_PROVIDER_MANIFEST = search_manifest(
     "zenodo",
@@ -292,15 +297,12 @@ class ZenodoClient:
         hits_obj: dict[str, Any] = data.get("hits", {}) or {}
         records = hits_obj.get("hits", []) or []
 
-        # total 在不同 API 版本下可能为 int 或 {"value": int}
-        total_raw = hits_obj.get("total", len(records))
-        if isinstance(total_raw, dict):
-            total = int(total_raw.get("value", len(records)))
-        else:
-            try:
-                total = int(total_raw)
-            except (ValueError, TypeError):
-                total = len(records)
+        raw_total = hits_obj.get("total")
+        relation = "eq"
+        if isinstance(raw_total, dict):
+            relation = raw_total.get("relation", "eq")
+            raw_total = raw_total.get("value")
+        total = reported_count(raw_total) if relation in ("eq", "gte") else None
 
         results: list[PaperResult] = []
         for record in records:
@@ -312,6 +314,7 @@ class ZenodoClient:
         return SearchResponse(
             query=query,
             total_results=total,
+            total_relation=relation if total is not None else "eq",
             page=1,
             per_page=size,
             results=results,
@@ -344,14 +347,16 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or not isinstance(results, Sequence)
         or isinstance(results, (str, bytes))
         or len(results) > limit
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
+        or (total is not None and (reported_count(total) is None or total < len(results)))
     ):
         raise ValueError("invalid Zenodo response")
     return SearchPage(
         items=tuple(_item(item, rank) for rank, item in enumerate(results, 1)),
-        page=PageInfo(limit=limit, total=total),
+        page=PageInfo(
+            limit=limit,
+            total=total,
+            total_relation=getattr(response, "total_relation", None) if total is not None else None,
+        ),
         meta=SearchMeta(requested=("zenodo",), succeeded=("zenodo",)),
         context=context,
     )

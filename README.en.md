@@ -62,8 +62,8 @@ the process remembers the last working level per host. Missing Chromium or a pro
 skips that level.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **40 built-in Provider v2 packages** and **40 capability adapters**.
-  - Search: **36** packages · LLM Search: **0** · Fetch: **4**.
+- **41 built-in Provider v2 packages** and **41 capability adapters**.
+  - Search: **37** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
 For stdio MCP from source, install `".[mcp,tls,web]"` and run `souwen mcp`.

@@ -32,12 +32,29 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 
 from souwen.platform.provider_spec import search_manifest
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric(
+        "records", "https://www.ebi.ac.uk/europepmc/webservices/rest/search", "hitCount"
+    ),
+    corpus=CorpusMetric(
+        "records",
+        "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=%2A&format=json&pageSize=1&resultType=idlist",
+        "hitCount",
+    ),
+)
 
 EUROPEPMC_PROVIDER_MANIFEST = search_manifest(
     "europepmc", "EuropePmcSearchProvider", ["www.ebi.ac.uk"]
@@ -292,12 +309,7 @@ class EuropePmcClient:
             except ParseError as exc:
                 logger.debug("跳过解析失败的 Europe PMC 论文: %s", exc)
 
-        # hitCount 为字段名，而非 totalHits
-        total_results: int
-        try:
-            total_results = int(data.get("hitCount", len(results)))
-        except (ValueError, TypeError):
-            total_results = len(results)
+        total_results = reported_count(data.get("hitCount"))
 
         return SearchResponse(
             query=query,
@@ -334,9 +346,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or getattr(response, "per_page", None) != limit
         or not isinstance(results, Sequence)
         or isinstance(results, (str, bytes))
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
+        or (total is not None and (reported_count(total) is None or total < len(results)))
         or len(results) > limit
     ):
         raise ValueError("invalid Europe PMC response")

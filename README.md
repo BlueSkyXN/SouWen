@@ -73,8 +73,8 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
 对应级别自动跳过。
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **40 个内置 Provider v2 package**，共 **40 个 capability adapter**。
-  - Search：**36** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
+- **41 个内置 Provider v2 package**，共 **41 个 capability adapter**。
+  - Search：**37** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
 
 ## 接入 MCP

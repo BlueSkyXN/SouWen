@@ -200,6 +200,11 @@
       "kind": "search",
       "domain": "paper"
     },
+    "ietf": {
+      "kind": "search",
+      "domain": "paper",
+      "probes": ["Ethernet", "congestion control", "IPv6"]
+    },
     "internet_archive": {
       "kind": "search",
       "domain": "book"

@@ -16,6 +16,12 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.book_catalog import BookCatalogBinding, BookCatalogSearchProvider
 from souwen.platform.provider_spec.models import HttpOperation
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import (
     Author,
     BookIdentifier,
@@ -29,6 +35,13 @@ from urllib.parse import urlparse
 
 
 from souwen.platform.provider_spec import search_manifest
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("book records", "https://www.loc.gov/books/", "pagination.total"),
+    corpus=CorpusMetric(
+        "book records", "https://www.loc.gov/books/?fo=json&c=1", "pagination.total"
+    ),
+)
 
 LIBRARY_OF_CONGRESS_PROVIDER_MANIFEST = search_manifest(
     "library_of_congress", "LibraryOfCongressSearchProvider", ["www.loc.gov"], max_egress="proxy"
@@ -185,7 +198,7 @@ class LibraryOfCongressClient:
         return SearchResponse(
             query=query,
             source="library_of_congress",
-            total_results=total if isinstance(total, int) else None,
+            total_results=reported_count(total),
             results=results,
             page=page,
             per_page=per_page,

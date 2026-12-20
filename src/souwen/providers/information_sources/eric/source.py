@@ -19,12 +19,27 @@ from souwen.platform.provider_spec.models import (
     SearchRequestMapping,
     SearchResponseMapping,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 
 
 from souwen.platform.provider_spec import search_manifest
 
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("records", "https://api.ies.ed.gov/eric/", "response.numFound"),
+    corpus=CorpusMetric(
+        "records",
+        "https://api.ies.ed.gov/eric/?search=%2A%3A%2A&format=json&rows=1",
+        "response.numFound",
+    ),
+)
 
 ERIC_PROVIDER_MANIFEST = search_manifest(
     "eric", "EricSearchProvider", ["api.ies.ed.gov"], config_keys=("max_retries", "timeout_seconds")
@@ -194,7 +209,7 @@ class EricClient:
 
         results = [self._parse_record(item) for item in documents if isinstance(item, dict)]
         total = body.get("numFound")
-        total_results = total if isinstance(total, int) else None
+        total_results = reported_count(total) if body.get("numFoundExact", True) is True else None
         return SearchResponse(
             query=query,
             source="eric",

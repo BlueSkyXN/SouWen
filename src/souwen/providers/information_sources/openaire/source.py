@@ -31,11 +31,28 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 
 
 from souwen.platform.provider_spec import search_manifest
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric(
+        "research products", "https://api.openaire.eu/graph/v4/research-products", "header.numFound"
+    ),
+    corpus=CorpusMetric(
+        "research products",
+        "https://api.openaire.eu/graph/v4/research-products?page=1&page_size=1",
+        "header.numFound",
+    ),
+)
 
 OPENAIRE_PROVIDER_MANIFEST = search_manifest(
     "openaire",
@@ -384,9 +401,7 @@ class OpenAireClient:
 
         return SearchResponse(
             query=query,
-            total_results=total
-            if isinstance(total, int) and total >= len(results)
-            else len(results),
+            total_results=reported_count(total),
             page=1,
             per_page=size,
             results=results,
@@ -421,9 +436,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or not isinstance(results, Sequence)
         or isinstance(results, (str, bytes))
         or len(results) > limit
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
+        or (total is not None and (reported_count(total) is None or total < len(results)))
     ):
         raise ValueError("invalid OpenAIRE response")
     return SearchPage(

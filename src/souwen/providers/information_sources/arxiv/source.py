@@ -33,7 +33,12 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
-from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 
 logger = logging.getLogger(__name__)
@@ -52,13 +57,14 @@ def _corpus_count(content: str) -> int:
 
 
 SOURCE_METRICS = SourceMetrics(
-    unit="articles",
-    corpus_url="https://arxiv.org/stats/monthly_submissions",
-    parse_corpus=_corpus_count,
-    query_url="https://export.arxiv.org/api/query",
-    query_field="opensearch:totalResults",
+    query=QueryMetric("articles", "https://export.arxiv.org/api/query", "opensearch:totalResults"),
+    corpus=CorpusMetric(
+        "articles",
+        "https://arxiv.org/stats/monthly_submissions",
+        "articles available",
+        _corpus_count,
+    ),
 )
-
 
 ARXIV_PROVIDER_MANIFEST = search_manifest("arxiv", "ArxivSearchProvider", ["export.arxiv.org"])
 

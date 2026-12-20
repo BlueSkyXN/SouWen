@@ -26,7 +26,7 @@ def _verdict(label: str, outcome: str, valid: int, total: int, detail: str = "")
 
 def test_declared_sources_covers_every_retained_module_with_manifest_ids():
     declared = gen_sources_doc.declared_sources()
-    assert len(declared) == 40
+    assert len(declared) == 41
     # 目录名与 manifest id 不一致的那个源必须用 manifest id
     assert "builtin-fetch" in declared
     assert "builtin" not in declared
@@ -94,7 +94,7 @@ def test_checked_in_sources_doc_covers_all_retained_sources():
     declared = gen_sources_doc.declared_sources()
     for source_id in declared:
         assert f"`{source_id}`" in text, f"{source_id} missing from docs/sources.md"
-    assert "共 40 源" in text
+    assert "共 41 源" in text
 
 
 def test_render_reports_configuration_coverage_without_inventing_query_results():

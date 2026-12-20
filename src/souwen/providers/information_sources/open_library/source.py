@@ -15,6 +15,7 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.book_catalog import BookCatalogBinding, BookCatalogSearchProvider
 from souwen.platform.provider_spec.models import HttpOperation
+from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import (
     Author,
     BookEdition,
@@ -28,6 +29,10 @@ from typing import Any, Protocol
 
 
 from souwen.platform.provider_spec import search_manifest
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("works", "https://openlibrary.org/search.json", "numFound"),
+)
 
 OPEN_LIBRARY_PROVIDER_MANIFEST = search_manifest(
     "open_library", "OpenLibrarySearchProvider", ["openlibrary.org"], max_egress="proxy"
@@ -266,7 +271,8 @@ class OpenLibraryClient:
         return SearchResponse(
             query=query,
             source="open_library",
-            total_results=total if isinstance(total, int) and total >= 0 else None,
+            total_results=reported_count(total),
+            total_relation="eq" if payload.get("numFoundExact") is True else "estimate",
             page=page,
             per_page=per_page,
             results=results,

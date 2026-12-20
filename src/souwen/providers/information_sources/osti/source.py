@@ -30,6 +30,7 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -37,6 +38,10 @@ from urllib.parse import urlsplit
 
 from souwen.platform.provider_spec import search_manifest
 
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("records", "https://www.osti.gov/api/v1/records", "X-Total-Count"),
+)
 
 OSTI_PROVIDER_MANIFEST = search_manifest("osti", "OstiSearchProvider", ["www.osti.gov"])
 
@@ -183,10 +188,7 @@ class OstiClient:
         )
         records = self._records(response.json(), context="search")
         total_value = response.headers.get("x-total-count")
-        try:
-            total_results = int(total_value) if total_value is not None else len(records)
-        except ValueError:
-            total_results = len(records)
+        total_results = reported_count(total_value, digits=True)
 
         return SearchResponse(
             query=query,
@@ -237,12 +239,9 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
     results, total = getattr(response, "results", None), getattr(response, "total_results", None)
     if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
         raise ValueError("invalid OSTI search results")
-    if (
-        not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
-        or len(results) > limit
-    ):
+    if (total is not None and (reported_count(total) is None or total < len(results))) or len(
+        results
+    ) > limit:
         raise ValueError("invalid OSTI result total")
     if getattr(response, "page", None) != 1 or getattr(response, "per_page", None) != limit:
         raise ValueError("existing OSTI page does not match canonical request")

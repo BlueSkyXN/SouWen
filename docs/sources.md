@@ -8,7 +8,7 @@
 > 源码 SHA：`c58db75d3088c91ec0fd9aafc279c5e9149db140`
 > WARP：`warp=on verified after 1 attempts`
 
-汇总：PASS 31 · SKIP 5 · WARN 4，共 40 源（其中 35 源有体检结果）。
+汇总：PASS 31 · SKIP 5 · WARN 4 · NOT PROBED 1，共 41 源（其中 35 源有体检结果）。
 
 | 源 | 结果 | 有效/总数 | 备注 |
 |---|---|---|---|
@@ -52,3 +52,4 @@
 | `searxng` | SKIP | – | [warp-on] missing_configuration |
 | `uspto_odp` | SKIP | – | [warp-on] missing_configuration |
 | `youtube` | SKIP | – | [warp-on] missing_configuration |
+| `ietf` | NOT PROBED | – | not covered by this run |

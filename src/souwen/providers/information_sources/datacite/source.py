@@ -15,6 +15,12 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spec.research_output import ResearchOutputSearchProvider
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import (
     FundingReference,
     RelatedIdentifier,
@@ -35,6 +41,15 @@ from urllib.parse import quote
 
 from souwen.platform.provider_spec import search_manifest
 
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("findable DOIs", "https://api.datacite.org/dois", "meta.total"),
+    corpus=CorpusMetric(
+        "findable DOIs",
+        "https://api.datacite.org/dois?page%5Bsize%5D=0&disable-facets=true",
+        "meta.total",
+    ),
+)
 
 DATACITE_PROVIDER_MANIFEST = search_manifest(
     "datacite", "DataCiteSearchProvider", ["api.datacite.org"], max_egress="proxy"
@@ -315,7 +330,7 @@ class DataCiteClient:
             except ParseError:
                 continue
         meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
-        total = meta.get("total") if isinstance(meta.get("total"), int) else None
+        total = reported_count(meta.get("total"))
         return SearchResponse(
             query=query,
             source="datacite",

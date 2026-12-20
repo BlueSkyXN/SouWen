@@ -21,9 +21,9 @@ def test_checked_in_data_sources_matches_generator():
 def test_manifest_snapshot_drives_release_candidate_metrics():
     snapshot = gen_docs._load_snapshot()
 
-    assert snapshot.package_count == 40
-    assert snapshot.adapter_count == 40
-    assert snapshot.capability_count("search") == 36
+    assert snapshot.package_count == 41
+    assert snapshot.adapter_count == 41
+    assert snapshot.capability_count("search") == 37
     assert snapshot.capability_count("fetch") == 4
     assert [manifest.id for manifest in snapshot.multi_capability] == []
 

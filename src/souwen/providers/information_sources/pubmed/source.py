@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import defusedxml.ElementTree as ET
 from collections.abc import Sequence, Mapping
 from souwen.common_runtime.provider_support.exceptions import ParseError
@@ -32,6 +33,12 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -39,6 +46,27 @@ from urllib.parse import urlsplit
 
 from souwen.platform.provider_spec import search_manifest
 
+
+def _pubmed_count(content: str) -> int | None:
+    info = json.loads(content)["einforesult"]["dbinfo"][0]
+    if not isinstance(info, dict) or info.get("dbname") != "pubmed":
+        return None
+    return reported_count(info.get("count"), digits=True)
+
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric(
+        "records",
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+        "eSearchResult.Count",
+    ),
+    corpus=CorpusMetric(
+        "records",
+        "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/einfo.fcgi?db=pubmed&retmode=json",
+        "einforesult.dbinfo[0].count",
+        _pubmed_count,
+    ),
+)
 
 PUBMED_PROVIDER_MANIFEST = search_manifest(
     "pubmed",
@@ -323,11 +351,7 @@ class PubMedClient:
             raise ParseError(f"PubMed esearch XML 解析失败: {exc}") from exc
 
         # 总数
-        count_el = search_root.find("Count")
-        try:
-            total = int(count_el.text) if count_el is not None and count_el.text else 0
-        except ValueError:
-            total = 0
+        total = reported_count(search_root.findtext("Count"), digits=True)
 
         # PMID 列表
         pmids: list[str] = []
@@ -430,12 +454,9 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
     results, total = getattr(response, "results", None), getattr(response, "total_results", None)
     if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
         raise ValueError("invalid PubMed search results")
-    if (
-        not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
-        or len(results) > limit
-    ):
+    if (total is not None and (reported_count(total) is None or total < len(results))) or len(
+        results
+    ) > limit:
         raise ValueError("invalid PubMed result total")
     if getattr(response, "page", None) != 1 or getattr(response, "per_page", None) != limit:
         raise ValueError("existing PubMed page does not match canonical request")

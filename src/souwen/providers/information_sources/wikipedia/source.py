@@ -25,12 +25,29 @@ from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spi import (
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import WebSearchResponse, WebSearchResult
 from typing import Any, Protocol
 from urllib.parse import quote
 
 
 from souwen.platform.provider_spec import search_manifest, web_search_projection
+
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric(
+        "zh articles", "https://zh.wikipedia.org/w/api.php", "query.searchinfo.totalhits"
+    ),
+    corpus=CorpusMetric(
+        "zh articles",
+        "https://zh.wikipedia.org/w/api.php?action=query&meta=siteinfo&siprop=statistics&format=json",
+        "query.statistics.articles",
+    ),
+)
 
 WIKIPEDIA_PROVIDER_MANIFEST = search_manifest(
     "wikipedia", "WikipediaSearchProvider", ["zh.wikipedia.org"], availability="always"
@@ -223,11 +240,12 @@ class WikipediaClient(SouWenHttpClient):
             effective_lang,
         )
 
+        info = data["query"].get("searchinfo")
         return WebSearchResponse(
             query=query,
             source="wikipedia",
             results=results,
-            total_results=len(results),
+            total_results=reported_count(info.get("totalhits")) if isinstance(info, dict) else None,
         )
 
 

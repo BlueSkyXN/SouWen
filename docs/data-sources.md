@@ -8,9 +8,9 @@
 
 | 指标 | 数量 |
 |---|---:|
-| Provider packages | **40** |
-| Provider adapters | **40** |
-| Search packages | **36** |
+| Provider packages | **41** |
+| Provider adapters | **41** |
+| Search packages | **37** |
 | LLM Search packages | **0** |
 | Fetch packages | **4** |
 
@@ -38,6 +38,7 @@
 | `hal` | `search` | `search:configured` | none | `api.archives-ouvertes.fr` | no | no |
 | `huggingface` | `search` | `search:configured` | none | `huggingface.co` | no | no |
 | `iacr` | `search` | `search:configured` | none | `eprint.iacr.org` | no | no |
+| `ietf` | `search` | `search:configured` | none | `datatracker.ietf.org` | no | no |
 | `internet_archive` | `search` | `search:configured` | none | `archive.org` | no | no |
 | `jina_reader` | `fetch` | `fetch:always` | optional: `JINA_API_KEY` | `r.jina.ai` | no | no |
 | `juejin` | `search` | `search:configured` | none | `api.juejin.cn` | no | no |

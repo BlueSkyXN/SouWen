@@ -356,6 +356,13 @@ def _run_levels(levels: list[str], *, only: set[str] | None) -> list[LiveReport]
                 name for name in sorted(only) if catalog[name].availability != "available"
             ]
 
+        def source_queries(source: str) -> list[str]:
+            return (
+                queries.get("sources", {})
+                .get(source, {})
+                .get("probes", queries["domains"][_domain_for(runtime, source)])
+            )
+
         async def run_all():
             # 探测与 close 必须在同一个事件循环里（httpx 客户端不能跨 loop 关闭）
             if level == "browser":
@@ -364,9 +371,7 @@ def _run_levels(levels: list[str], *, only: set[str] | None) -> list[LiveReport]
 
                 async def bounded(source: str):
                     async with semaphore:
-                        return await _probe_source(
-                            runtime, source, queries["domains"][_domain_for(runtime, source)]
-                        )
+                        return await _probe_source(runtime, source, source_queries(source))
 
                 probes = [bounded(source) for source in sources]
             else:
@@ -374,7 +379,7 @@ def _run_levels(levels: list[str], *, only: set[str] | None) -> list[LiveReport]
                     _probe_source(
                         runtime,
                         source,
-                        queries["domains"][_domain_for(runtime, source)],
+                        source_queries(source),
                     )
                     for source in sources
                 ]

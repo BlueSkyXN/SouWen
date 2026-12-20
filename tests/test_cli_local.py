@@ -105,8 +105,18 @@ def test_sources_doctor_and_config_need_no_network(capsys, monkeypatch):
     assert papers and all(row["domain"] == "paper" for row in papers)
     assert {row["id"] for row in papers if row["supports_stats"]} == {
         "arxiv",
-        "openalex",
         "crossref",
+        "datacite",
+        "doaj",
+        "eric",
+        "europepmc",
+        "hal",
+        "ietf",
+        "openaire",
+        "openalex",
+        "osti",
+        "pubmed",
+        "zenodo",
     }
     assert _json(capsys, "sources", "arxiv")["sources"][0]["availability"] == "available"
     assert _json(capsys, "config", "check")["ok"]
@@ -159,8 +169,14 @@ def test_search_json_keeps_provenance_and_counts_without_a_second_query(monkeypa
     assert "total" not in data
     assert data["partial"] and data["failed"] == [{"provider": "openalex", "code": "rate_limited"}]
     assert data["stats"] == [
-        {"provider": "arxiv", "matched": 25, "returned": 1, "status": "reported"},
-        {"provider": "crossref", "matched": 11, "returned": 1, "status": "reported"},
+        {"provider": "arxiv", "matched": 25, "returned": 1, "status": "reported", "relation": "eq"},
+        {
+            "provider": "crossref",
+            "matched": 11,
+            "returned": 1,
+            "status": "reported",
+            "relation": "eq",
+        },
     ]
     result = data["results"][0]
     assert result["provider"] == "arxiv" and result["sources"] == ["arxiv", "crossref"]
@@ -175,7 +191,7 @@ def test_length_is_not_a_total_and_zero_is_not_a_failure(capsys, monkeypatch):
         )
 
     monkeypatch.setattr(ProviderManager, "execute", execute)
-    data = _json(capsys, "search", "test", "--provider", "pubmed,arxiv", "--stats", "--limit", "1")
+    data = _json(capsys, "search", "test", "--provider", "iacr,arxiv", "--stats", "--limit", "1")
     assert data["returned"] == 0 and not data["partial"]
     assert [row["matched"] for row in data["stats"]] == [None, 0]
     assert [row["status"] for row in data["stats"]] == ["unsupported", "reported"]

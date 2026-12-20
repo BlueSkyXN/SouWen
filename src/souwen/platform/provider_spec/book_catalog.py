@@ -100,7 +100,11 @@ def project_book_catalog_search(
         items=tuple(
             _book_item(result, provider_id, rank) for rank, result in enumerate(results, 1)
         ),
-        page=PageInfo(limit=limit, total=total),
+        page=PageInfo(
+            limit=limit,
+            total=total,
+            total_relation=getattr(response, "total_relation", None) if total is not None else None,
+        ),
         meta=SearchMeta(requested=(provider_id,), succeeded=(provider_id,)),
         context=context,
     )
