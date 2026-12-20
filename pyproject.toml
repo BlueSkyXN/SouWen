@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 # 项目配置：包名、版本、描述、许可证等基本信息
 [project]
 name = "souwen"
-version = "3.0.0a6"
+version = "3.0.0"
 description = "面向 AI Agent 的学术论文 + 专利 + 网页信息统一获取工具库"
 readme = "README.md"
 license = {text = "GPL-3.0-or-later"}
@@ -13,7 +13,7 @@ requires-python = ">=3.10"
 authors = [{name = "BlueSkyXN"}]
 keywords = ["academic", "paper", "patent", "search", "arxiv", "openalex", "agent-toolkit"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",

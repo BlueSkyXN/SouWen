@@ -8,7 +8,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0a6-orange)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0a6)
+[![Version](https://img.shields.io/badge/version-3.0.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0)
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
@@ -41,7 +41,7 @@ skips that level.
   - Search: **35** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
 
-Starting with `v3.0.0a6`, the wheel includes Google News RSS, 360 Search and Yahoo! JAPAN.
+The `v3.0.0` stable wheel includes Google News RSS, 360 Search and Yahoo! JAPAN.
 To install from source, run `python -m pip install ".[mcp,tls,web]"` from the repository
 root in a new virtual environment, then start `souwen mcp` in that environment.
 
@@ -54,7 +54,7 @@ stdio (Claude Code, Codex, and other hosts):
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a6/souwen-3.0.0a6-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -105,10 +105,10 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Install & deploy
 
-Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases).
+Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0).
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a6/souwen-3.0.0a6-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl"
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP service with /mcp
