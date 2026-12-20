@@ -109,6 +109,74 @@ def test_planner_ceiling_respects_max_level() -> None:
     assert planner.effective_bounds(bounds).max_level is EgressLevel.IMPERSONATE
 
 
+@pytest.mark.parametrize(
+    ("source", "global_proxy", "policy", "expected"),
+    [
+        *[
+            (name, "http://global.test:8000", "none", [None])
+            for name in (
+                "so360",
+                "yahoo_japan",
+                "baidu",
+                "brave",
+                "yahoo",
+                "google_news",
+                "coolapk",
+            )
+        ],
+        (
+            "so360",
+            "http://global.test:8000",
+            "http://source.test:8001",
+            [None, "http://source.test:8001"],
+        ),
+        ("so360", None, "http://source.test:8001", [None, "http://source.test:8001"]),
+        ("so360", "http://global.test:8000", "inherit", [None, "http://global.test:8000"]),
+    ],
+)
+async def test_runtime_proxy_policy_reaches_transport_on_403(
+    monkeypatch, source, global_proxy, policy, expected
+):
+    from unittest.mock import AsyncMock
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.egress import planner
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+    from souwen.config import SouWenConfig
+    from souwen.platform.provider_spi import ProviderError
+    from souwen.server.v2_runtime import build_target_runtime, search_domains_by_provider
+
+    calls = []
+    cfg = SouWenConfig(proxy=global_proxy, sources={source: {"proxy": policy}})
+    shared = EgressPlanner(
+        EgressMemory(), proxy_provider=cfg.get_proxy, browser_available=lambda: False
+    )
+    monkeypatch.setattr(planner, "_planner", shared)
+
+    def session(self, *, proxy):
+        calls.append(proxy)
+        return AsyncMock(request=AsyncMock(return_value=_FakeResponse(403)))
+
+    monkeypatch.setattr(BaseScraper, "_lazy_curl", session)
+    monkeypatch.setattr(BaseScraper, "_polite_delay", AsyncMock())
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        domain = search_domains_by_provider()[source]
+        for _ in range(2):
+            calls.clear()
+            try:
+                result = await runtime.search("query", domain=domain, providers=(source,))
+            except ProviderError:
+                pass
+            else:
+                assert not result.results
+            assert calls == expected
+            # 再次请求可能直接从上次失败后的最高级别开始。
+            expected = expected[-1:]
+    finally:
+        await runtime.close()
+
+
 def test_effective_bounds_lower_ceiling_without_browser() -> None:
     memory = EgressMemory(clock=lambda: 0.0)
     bounds = egress_bounds_for("duckduckgo")  # max = BROWSER
@@ -122,12 +190,82 @@ def test_effective_bounds_lower_ceiling_without_browser() -> None:
     assert planner.effective_bounds(bounds).max_level is EgressLevel.PROXY
 
 
+def test_warp_reload_applies_to_inherited_proxy_only(monkeypatch):
+    from souwen.config import SouWenConfig
+    from souwen.providers.information_sources.so360.source import MANIFEST
+    from souwen.server import v2_runtime
+
+    for policy in ("inherit", "none", "http://source.test:8001"):
+        config = SouWenConfig(warp_enabled=True, sources={"so360": {"proxy": policy}})
+        current = config
+        monkeypatch.setattr(v2_runtime, "get_config", lambda: current)
+        resolve = v2_runtime._proxy_resolver(config, MANIFEST)
+        current = config.model_copy(update={"proxy": "socks5://localhost:1080"})
+        assert resolve() == current.resolve_proxy("so360")
+
+
+async def test_explicit_wait_on_later_page_preserves_results_and_pauses_the_source(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from souwen.providers.information_sources.duckduckgo_news.source import DuckDuckGoNewsClient
+
+    first = httpx.Response(200, json={"results": [{"title": "One"}], "next": "/news.js?s=5"})
+    limited = httpx.Response(429, headers={"Retry-After": "30"})
+    async with DuckDuckGoNewsClient() as client:
+        request = AsyncMock(side_effect=[first, limited])
+        monkeypatch.setattr(client, "_do_request", request)
+        monkeypatch.setattr(client, "_polite_delay", AsyncMock())
+        assert await client._paginated_search("sample", {}, 5) == [{"title": "One"}]
+        with pytest.raises(RateLimitError) as caught:
+            await client._get_vqd("next")
+        assert 0 < caught.value.retry_after <= 30
+        assert request.await_count == 2
+
+
 class _FakeResponse:
     def __init__(self, status_code: int = 200, text: str = "ok") -> None:
         self.status_code = status_code
         self.text = text
         self.headers: dict[str, str] = {}
         self.extensions: dict[str, str] = {}
+
+
+@pytest.mark.parametrize("ladder", [True, False])
+async def test_429_backoff_counts_time_already_spent_waiting(monkeypatch, ladder):
+    from types import SimpleNamespace
+
+    from souwen.common_runtime.provider_support.scraper import base
+    from souwen.providers.fetch_sources.wayback.source import WaybackClient
+
+    now = 0.0
+    attempts = []
+
+    async def delay(seconds):
+        nonlocal now
+        now += seconds
+
+    async def send(*args, **kwargs):
+        attempts.append(now)
+        return _FakeResponse(429 if len(attempts) <= 2 else 200)
+
+    monkeypatch.setattr(base, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(
+        base, "asyncio", SimpleNamespace(sleep=delay, TimeoutError=asyncio.TimeoutError)
+    )
+    async with WaybackClient() as client:
+        client._egress_enabled = ladder
+        client.min_delay = client.max_delay = 1.0
+        client._backoff_multiplier = 4.0
+        monkeypatch.setattr(client, "_do_request", send)
+        await client._fetch("https://web.archive.org/web/one")
+        # 每个间隔已覆盖指数重试和自适应等待两者，不能再把它们相加。
+        assert attempts == [4.0, 12.0, 28.0]
+        now += 20.0
+        await client._fetch("https://web.archive.org/web/two")
+        # 前一个请求已结束 20 秒，仍保留普通请求的最小间隔。
+        assert attempts[-1] == 49.0
 
 
 class _ScraperHarness:

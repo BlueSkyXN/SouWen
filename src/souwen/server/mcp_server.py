@@ -25,7 +25,7 @@ from souwen.modules.search.application.projection import (
     format_search_error,
     format_search_summary,
 )
-from souwen.platform.provider_spi import ProviderError
+from souwen.platform.provider_spi import ProviderError, SearchDomain
 
 _SEARCH_TOOL_DESCRIPTION = """Search free web sources for a query.
 
@@ -33,13 +33,12 @@ Pick the domain that matches the question:
 - web: general web pages (default)
 - news: current events
 - paper: academic papers, preprints, datasets (adds year/authors)
-- patent: patent documents
+- patent: patent documents (requires a configured provider)
 - book: books and book catalogs
 - code: code and developer Q&A
 - community: forum and community discussions (mostly Chinese)
 - wiki: encyclopedia articles
-- images: image search
-- videos: video search
+- videos: video search (requires a configured provider)
 
 The tool runs several free sources with automatic fallback; you do not pick
 sources. Results are numbered: title, URL, snippet.
@@ -47,8 +46,8 @@ sources. Results are numbered: title, URL, snippet.
 
 _FETCH_TOOL_DESCRIPTION = """Fetch one URL and return its main content as text.
 
-Long pages are truncated; the last line names the ``start`` value to pass on
-the next call to continue reading from where this page stopped. Repeated
+For long pages the last line names the ``start`` value to pass on
+the next call when more text is available. A source truncation notice means the original page may be longer. Repeated
 reads of the same URL reuse a short-lived cache, so continuation is cheap.
 """
 
@@ -121,7 +120,7 @@ def build_mcp_server(runtime: AgentRuntime, config: SouWenConfig | None = None) 
     )
 
     @mcp.tool(description=_SEARCH_TOOL_DESCRIPTION)
-    async def search(query: str, domain: str = "web", limit: int = 8) -> str:
+    async def search(query: str, domain: SearchDomain = "web", limit: int = 8) -> str:
         """Search free sources in one domain; returns numbered results as text."""
         try:
             summary = await runtime.search(query, domain=domain, limit=limit)

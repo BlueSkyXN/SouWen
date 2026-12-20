@@ -8,6 +8,10 @@
 from __future__ import annotations
 
 import logging
+import re
+import time
+
+from souwen.common_runtime.transport.errors import RateLimitError
 from collections.abc import Sequence, Mapping
 from hashlib import sha256
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
@@ -134,11 +138,19 @@ class GitHubClient(SouWenHttpClient):
             source_name="github",
         )
 
+    @staticmethod
+    def _check_response(resp, url=None):
+        if resp.status_code == 403 and resp.headers.get("x-ratelimit-remaining") == "0":
+            reset = resp.headers.get("x-ratelimit-reset", "")
+            delay = max(0.0, float(reset) - time.time()) if reset.isdigit() else None
+            raise RateLimitError("GitHub 搜索配额已用完", retry_after=delay)
+        SouWenHttpClient._check_response(resp, url)
+
     async def search(
         self,
         query: str,
         max_results: int = 10,
-        sort: str = "stars",
+        sort: str | None = None,
         order: str = "desc",
     ) -> WebSearchResponse:
         """通过 GitHub Search API 搜索仓库
@@ -147,17 +159,20 @@ class GitHubClient(SouWenHttpClient):
             query: 搜索关键词，支持 GitHub 搜索语法
                   （如 ``"machine learning language:python stars:>1000"``）
             max_results: 最大返回结果数（API 单页上限 100）
-            sort: 排序字段，可选 ``stars`` / ``forks`` / ``help-wanted-issues`` / ``updated``
+            sort: 默认按相关性排序，可选 ``stars`` / ``forks`` / ``help-wanted-issues`` / ``updated``
             order: 排序方向，``desc`` 或 ``asc``
         """
         # GitHub Search API 单页上限 100，超出需要翻页（这里只取首页）
         per_page = min(max_results, 100)
+        # 匿名搜索配额有限。中文多词检索一次覆盖简介和 README，避免重复请求。
+        plain = not sort and ":" not in query and len(query.split()) > 1
+        extended = plain and bool(re.search(r"[㐀-鿿]", query))
         params: dict[str, Any] = {
-            "q": query,
-            "sort": sort,
-            "order": order,
+            "q": f"{query} in:name,description,readme" if extended else query,
             "per_page": per_page,
         }
+        if sort:
+            params.update(sort=sort, order=order)
 
         resp = await self.get("/search/repositories", params=params)
         try:
@@ -167,15 +182,32 @@ class GitHubClient(SouWenHttpClient):
 
             raise ParseError(f"GitHub 响应解析失败: {e}") from e
 
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            from souwen.common_runtime.provider_support.exceptions import ParseError
+
+            raise ParseError("GitHub 未返回仓库列表")
+        # 普通多词查询无结果时只扩大一次范围，保留用户指定的 GitHub 语法。
+        if not data["items"] and plain and not extended:
+            expanded = await self.search(f"{query} in:name,description,readme", max_results)
+            return expanded.model_copy(update={"query": query})
+
         results: list[WebSearchResult] = []
-        for item in data.get("items", []):
+        for item in data["items"]:
             if len(results) >= max_results:
                 break
             # 仓库标题使用 owner/repo 全名，URL 使用 html_url（用户访问页）
-            full_name = (item.get("full_name") or "").strip()
-            html_url = (item.get("html_url") or "").strip()
-            if not full_name or not html_url:
+            if not isinstance(item, dict):
                 continue
+            name = item.get("full_name")
+            if not isinstance(name, str) or not 0 < len(name.strip()) <= 2048:
+                continue
+            full_name = name.strip()
+            try:
+                html_url = _canonical_url(item.get("html_url"))
+            except ValueError:
+                continue
+            description = item.get("description")
+            snippet = description.strip()[:500] if isinstance(description, str) else ""
 
             # 收集对排序/筛选有用的元数据，避免直接塞整个 item 增大体积
             raw: dict[str, Any] = {
@@ -185,8 +217,12 @@ class GitHubClient(SouWenHttpClient):
                 "updated_at": item.get("updated_at"),
                 "topics": item.get("topics") or [],
                 "open_issues": item.get("open_issues_count"),
-                "license": (item.get("license") or {}).get("spdx_id"),
-                "owner": (item.get("owner") or {}).get("login"),
+                "license": item["license"].get("spdx_id")
+                if isinstance(item.get("license"), dict)
+                else None,
+                "owner": item["owner"].get("login")
+                if isinstance(item.get("owner"), dict)
+                else None,
                 "archived": item.get("archived", False),
             }
 
@@ -195,7 +231,7 @@ class GitHubClient(SouWenHttpClient):
                     source="github",
                     title=full_name,
                     url=html_url,
-                    snippet=(item.get("description") or "").strip(),
+                    snippet=snippet,
                     engine=self.ENGINE_NAME,
                     raw=raw,
                 )
@@ -241,8 +277,16 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or total < len(results)
     ):
         raise ValueError("invalid existing web search response")
+    items = []
+    for result in results:
+        try:
+            items.append(_item(result, len(items) + 1))
+        except (ValueError, TypeError):
+            continue
+    if results and not items:
+        raise ValueError("no valid repository records")
     return SearchPage(
-        items=tuple(_item(result, rank) for rank, result in enumerate(results, 1)),
+        items=tuple(items),
         page=PageInfo(limit=limit, total=total),
         meta=SearchMeta(requested=(_PROVIDER_ID,), succeeded=(_PROVIDER_ID,)),
         context=context,
@@ -292,7 +336,7 @@ def _optional_text(value: Any) -> str | None:
         return None
     if not isinstance(value, str):
         raise ValueError("invalid snippet")
-    return value.strip() or None
+    return value.strip()[:500] or None
 
 
 _SPEC = ClientSearchSpec(_PROVIDER_ID, "code", _invoke, _project)

@@ -3,7 +3,7 @@
 - ``souwen mcp``：以 stdio 启动 MCP server，供 Agent 宿主以本地进程方式接入。
 - ``souwen serve``：启动 HTTP API（含 ``/mcp`` streamable HTTP）。
 - ``souwen doctor``：本地诊断（配置加载、runtime 构建、源可用性统计）；
-  ``--live`` 的按出口级别体检在 P3 提供。
+  --live 按出口级别探测指定源或全部可用源。
 """
 
 from __future__ import annotations
@@ -18,7 +18,20 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 
     runtime: AgentRuntime = get_agent_runtime()
     server = build_mcp_server(runtime)
-    server.run()  # stdio
+    import asyncio
+
+    from souwen.common_runtime.provider_support.browser_fetch import close_shared_pools
+
+    async def serve_stdio():
+        try:
+            await server.run_stdio_async()
+        finally:
+            try:
+                await runtime.close()
+            finally:
+                await close_shared_pools()
+
+    asyncio.run(serve_stdio())
     return 0
 
 
@@ -48,8 +61,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         levels = (
             ["direct", "impersonate", "proxy", "browser"] if args.level == "all" else [args.level]
         )
-        only = {item.strip() for item in args.only.split(",")} if args.only else None
-        reports = run_live_census(levels, only=only)
+        only = {item.strip() for item in args.only.split(",")} if args.only is not None else None
+        try:
+            reports = run_live_census(levels, only=only)
+        except (ValueError, FileNotFoundError) as exc:
+            print(f"doctor: {exc}", file=sys.stderr)
+            return 2
         print_live_reports(reports, json_file=args.json_file)
         return 0
 
@@ -71,8 +88,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         for reason, count in sorted(by_reason.items()):
             print(f"  {reason}: {count}")
         warp = "enabled" if config.warp_enabled else "disabled"
-        user_password = "set" if config.effective_user_password else "open"
-        print(f"  warp: {warp}; user auth: {user_password}")
+        if config.effective_user_password:
+            auth_status = "set"
+        elif config.user_password == "":
+            auth_status = "open"
+        else:
+            auth_status = "unset (access denied)"
+        print(f"  warp: {warp}; user auth: {auth_status}")
         return 0
     finally:
         import asyncio
@@ -104,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument(
         "--level",
         default="all",
+        choices=("direct", "impersonate", "proxy", "browser", "all"),
         help="egress level for --live: direct|impersonate|proxy|browser|all (default all)",
     )
     doctor.add_argument("--only", default=None, help="comma-separated source ids for --live")

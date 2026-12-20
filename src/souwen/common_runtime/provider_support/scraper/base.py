@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 import zlib
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit
@@ -30,6 +31,7 @@ from souwen.common_runtime.channel_overrides import (
 )
 from souwen.common_runtime.provider_support.exceptions import RateLimitError, SourceUnavailableError
 from souwen.common_runtime.provider_support.fingerprint import get_random_fingerprint
+from souwen.common_runtime.transport import HttpTransport
 
 logger = logging.getLogger("souwen.common_runtime.provider_support.scraper")
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
@@ -53,6 +55,14 @@ _WIKIMEDIA_HOST_SUFFIXES = (
 _BOT_USER_AGENT = (
     f"SouWen/{__version__} (free search & fetch for agents; https://github.com/BlueSkyXN/SouWen)"
 )
+
+
+def _respect_retry_after(response: Any) -> None:
+    """把明确的等待时间交给编排层，避免在重试等待期间耗尽单源预算。"""
+    value = response.headers.get("Retry-After")
+    delay = HttpTransport._parse_retry_after(value) if value else None
+    if delay is not None and delay > 0:
+        raise RateLimitError("目标暂时限制请求", retry_after=delay)
 
 
 def _wants_bot_user_agent(url: str) -> bool:
@@ -256,6 +266,7 @@ class BaseScraper:
         self.min_delay = min_delay
         self.max_delay = max_delay
         self._backoff_multiplier = 1.0  # 自适应退避系数，被 429 时翻倍，成功时逐步回落
+        self._last_response_at: float | None = None
         self._fingerprint = get_random_fingerprint()
         config = get_config()
         source_name = getattr(self, "ENGINE_NAME", None)
@@ -325,8 +336,9 @@ class BaseScraper:
 
         self._egress_source_id = source_name
         self._egress_bounds = egress_bounds_for(source_name or "")
-        self._egress_planner = get_egress_planner()
+        self._egress_planner = get_egress_planner(proxy_provider=lambda: proxy)
         self._egress_enabled = True
+        self._retry_at = 0.0
         self._level_httpx_direct: httpx.AsyncClient | None = None
         self._level_curl_no_proxy: Any = None
         self._level_curl_proxy: Any = None
@@ -336,12 +348,14 @@ class BaseScraper:
             self._curl_session = CurlAsyncSession(
                 impersonate=self._fingerprint.impersonate,
                 proxy=proxy,
+                trust_env=False,
                 timeout=request_timeout,
             )
         else:
             self._httpx_client = httpx.AsyncClient(
                 timeout=httpx.Timeout(request_timeout),
                 proxy=proxy,
+                trust_env=False,
                 follow_redirects=follow_redirects,
             )
 
@@ -390,8 +404,15 @@ class BaseScraper:
         """
         base_delay = random.uniform(self.min_delay, self.max_delay)
         actual_delay = base_delay * self._backoff_multiplier
+        if self._last_response_at is not None and self._backoff_multiplier > 1:
+            # 指数重试、其他处理和空闲时间均已计入两次请求的间隔，保留基础礼貌延迟。
+            elapsed = time.monotonic() - self._last_response_at
+            actual_delay = max(base_delay, actual_delay - elapsed)
         logger.debug("礼貌等待 %.1f 秒", actual_delay)
         await asyncio.sleep(actual_delay)
+
+    def _validate_search_response(self, response: Any) -> None:
+        """由具体搜索源识别状态码正常的验证页、缺失的结果容器等异常。"""
 
     async def _fetch(
         self,
@@ -457,8 +478,6 @@ class BaseScraper:
             bounds = self._egress_planner.effective_bounds(self._egress_bounds)
             decision = self._egress_planner.plan(urlsplit(url).hostname or "", self._egress_bounds)
             egress_level = decision.level
-            if decision.proxy is not None and egress_level is EgressLevel.PROXY:
-                self._proxy = decision.proxy
             # 解析请求的级别天花板是 PROXY（浏览器不属于本方法）；
             # 未解析请求原样走四级。起步级已达天花板时（如无代理环境
             # IMPERSONATE 即有效上限），解析请求没有可爬空间，直接走
@@ -496,6 +515,8 @@ class BaseScraper:
                             resp = await asyncio.wait_for(
                                 attempt, timeout=_EGRESS_PROBE_TIMEOUT_SECONDS
                             )
+                            if resp.status_code == 429:
+                                _respect_retry_after(resp)
                             if resp.status_code in (429, 401, 403) or resp.status_code >= 500:
                                 raise SourceUnavailableError(
                                     f"upstream status {resp.status_code}: {display_url}"
@@ -513,7 +534,15 @@ class BaseScraper:
                                     1 if int(egress_level) < int(request_bounds.max_level) else None
                                 ),
                             )
-                    except (SourceUnavailableError, RateLimitError) as exc:
+                            self._validate_search_response(resp)
+                    except (SourceUnavailableError, RateLimitError, asyncio.TimeoutError) as exc:
+                        if isinstance(exc, RateLimitError) and exc.retry_after is not None:
+                            if _resolved_target is None:
+                                # 分页源可能保留前几页并返回成功，后续请求仍要遵守等待时间。
+                                self._retry_at = max(
+                                    self._retry_at, time.monotonic() + exc.retry_after
+                                )
+                            raise
                         # SSRF/策略类失败与出口无关，爬级救不了：直接抛出
                         if "SSRF" in str(exc) or "被拦截" in str(exc):
                             raise
@@ -525,6 +554,15 @@ class BaseScraper:
                         ):
                             climbs += 1
                             egress_level = EgressLevel(int(egress_level) + 1)
+                            if egress_level is EgressLevel.PROXY:
+                                # 当前源没有代理时，跳过代理级别。
+                                next_step = self._egress_planner.plan(
+                                    urlsplit(url).hostname or "",
+                                    EgressBounds(
+                                        min_level=egress_level, max_level=request_bounds.max_level
+                                    ),
+                                )
+                                egress_level = next_step.level
                             last_error = exc
                             logger.info(
                                 "egress 升级到 %s 重试 %s",
@@ -537,11 +575,17 @@ class BaseScraper:
                             break
                         raise
                     self._egress_planner.report_success(urlsplit(url).hostname or "", egress_level)
-                    self._tag_egress(resp, egress_level)
+                    self._tag_egress(
+                        resp,
+                        ("proxy" if proxy_override_for_level else "direct")
+                        if _resolved_target is not None
+                        else egress_level,
+                    )
                     return resp
 
         # A configured zero means no retry after the initial request, not zero requests.
-        for attempt in range(1, max(1, self.max_retries) + 1):
+        budget = max(1, self.max_retries)
+        for attempt in range(1, budget + 1):
             await self._polite_delay()
 
             try:
@@ -560,32 +604,39 @@ class BaseScraper:
                 else:
                     resp = await self._do_request(method, url, params, request_headers, data=data)
 
+                self._last_response_at = time.monotonic()
                 if resp.status_code == 429:
+                    _respect_retry_after(resp)
                     # 被限流：退避系数翻倍（上限 16x），大幅增加后续请求间隔
                     self._backoff_multiplier = min(self._backoff_multiplier * 2, 16.0)
-                    retry_after = resp.headers.get("Retry-After")
-                    try:
-                        wait = float(retry_after) if retry_after else (2**attempt)
-                    except (ValueError, OverflowError):
-                        wait = float(2**attempt)
-                    wait = min(wait, 120.0)
+                    wait = min(2**attempt, 120.0)
+                    if attempt >= budget:
+                        raise RateLimitError("目标暂时限制请求", retry_after=wait)
                     logger.warning("被限流 (429)，第 %d 次重试，等待 %.1fs", attempt, wait)
                     await asyncio.sleep(wait)
                     continue
 
                 if resp.status_code >= 500:
+                    if attempt >= budget:
+                        raise SourceUnavailableError(f"上游 HTTP {resp.status_code}")
                     logger.warning("服务器错误 (%d)，第 %d 次重试", resp.status_code, attempt)
                     await asyncio.sleep(2**attempt)
                     continue
 
+                if _resolved_target is not None:
+                    proxy = self._proxy if _proxy_override is None else _proxy_override
+                    self._tag_egress(resp, "proxy" if proxy else "direct")
                 # 请求成功：退避系数乘 0.8 逐步回落（而非直接重置为 1，避免抖动）
                 self._backoff_multiplier = max(1.0, self._backoff_multiplier * 0.8)
                 return resp
 
+            except (RateLimitError, SourceUnavailableError):
+                raise
             except Exception as e:
                 last_error = e
                 logger.warning("请求失败 (%s)，第 %d 次重试", type(e).__name__, attempt)
-                await asyncio.sleep(2**attempt)
+                if attempt < budget:
+                    await asyncio.sleep(2**attempt)
 
         if last_error:
             raise SourceUnavailableError(
@@ -609,7 +660,11 @@ class BaseScraper:
         last_error: Exception | None = None
         budget = max(1, attempts if attempts is not None else self.max_retries)
         for attempt in range(1, budget + 1):
-            await self._polite_delay()
+            if self._retry_at <= time.monotonic():
+                await self._polite_delay()
+            remaining = self._retry_at - time.monotonic()
+            if remaining > 0:
+                raise RateLimitError("目标暂时限制请求", retry_after=remaining)
             try:
                 attempt_coro = self._do_request(
                     method, url, params, request_headers, data=data, egress_level=egress_level
@@ -621,17 +676,16 @@ class BaseScraper:
                     )
                 else:
                     resp = await attempt_coro
+                self._last_response_at = time.monotonic()
                 if resp.status_code == 429:
+                    _respect_retry_after(resp)
                     self._backoff_multiplier = min(self._backoff_multiplier * 2, 16.0)
                     if budget == 1:
                         # 还能爬级：不在本级睡等待，把时间留给更高级别
                         raise RateLimitError(f"被限流 (429): {display_url}")
-                    retry_after = resp.headers.get("Retry-After")
-                    try:
-                        wait = float(retry_after) if retry_after else (2**attempt)
-                    except (ValueError, OverflowError):
-                        wait = float(2**attempt)
-                    wait = min(wait, 120.0)
+                    wait = min(2**attempt, 120.0)
+                    if attempt >= budget:
+                        raise RateLimitError("目标暂时限制请求", retry_after=wait)
                     logger.warning("被限流 (429)，第 %d 次重试，等待 %.1fs", attempt, wait)
                     await asyncio.sleep(wait)
                     continue
@@ -642,6 +696,8 @@ class BaseScraper:
                         raise SourceUnavailableError(
                             f"服务器错误 ({resp.status_code}): {display_url}"
                         )
+                    if attempt >= budget:
+                        raise SourceUnavailableError(f"上游 HTTP {resp.status_code}")
                     logger.warning("服务器错误 (%d)，第 %d 次重试", resp.status_code, attempt)
                     await asyncio.sleep(2**attempt)
                     continue
@@ -652,7 +708,8 @@ class BaseScraper:
             except Exception as e:
                 last_error = e
                 logger.warning("请求失败 (%s)，第 %d 次重试", type(e).__name__, attempt)
-                await asyncio.sleep(2**attempt)
+                if attempt < budget:
+                    await asyncio.sleep(2**attempt)
         if last_error:
             raise SourceUnavailableError(
                 f"重试 {self.max_retries} 次后仍失败: {display_url}"
@@ -715,6 +772,7 @@ class BaseScraper:
             self._level_httpx_direct = httpx.AsyncClient(
                 timeout=httpx.Timeout(self._request_timeout),
                 proxy=None,
+                trust_env=False,
                 follow_redirects=self._follow_redirects,
             )
         return self._level_httpx_direct
@@ -729,6 +787,7 @@ class BaseScraper:
                 self._level_curl_no_proxy = CurlAsyncSession(
                     impersonate=self._fingerprint.impersonate,
                     proxy=None,
+                    trust_env=False,
                     timeout=self._request_timeout,
                 )
             return self._level_curl_no_proxy
@@ -736,6 +795,7 @@ class BaseScraper:
             self._level_curl_proxy = CurlAsyncSession(
                 impersonate=self._fingerprint.impersonate,
                 proxy=proxy,
+                trust_env=False,
                 timeout=self._request_timeout,
             )
         return self._level_curl_proxy
@@ -800,6 +860,8 @@ class BaseScraper:
                     else:
                         resp = await chain
             except (SourceUnavailableError, RateLimitError) as exc:
+                if isinstance(exc, RateLimitError) and exc.retry_after is not None:
+                    raise
                 # SSRF/策略类失败与出口无关，爬级救不了：直接抛出
                 if "SSRF" in str(exc) or "被拦截" in str(exc):
                     raise
@@ -923,7 +985,9 @@ class BaseScraper:
                     )
                 client = self._lazy_direct_httpx()
                 return await client.request(method, url, params=params, headers=headers, data=data)
-            # PROXY（以及尚未接管的高级别）：带代理执行
+            # 未配置代理时不能把实际直连标记为代理。
+            if not self._proxy:
+                raise SourceUnavailableError("代理出口未配置")
             session = self._lazy_curl(proxy=self._proxy)
             if session is not None:
                 return await session.request(
@@ -934,8 +998,13 @@ class BaseScraper:
                     data=data,
                     allow_redirects=self._follow_redirects,
                 )
-            client = self._lazy_direct_httpx()
-            return await client.request(method, url, params=params, headers=headers, data=data)
+            async with httpx.AsyncClient(
+                proxy=self._proxy,
+                trust_env=False,
+                timeout=self._request_timeout,
+                follow_redirects=self._follow_redirects,
+            ) as client:
+                return await client.request(method, url, params=params, headers=headers, data=data)
         if self._use_curl_cffi and self._curl_session is not None:
             # curl_cffi 路径 — TLS 指纹模拟
             return await self._curl_session.request(

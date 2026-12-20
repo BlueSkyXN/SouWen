@@ -74,6 +74,7 @@ RUN if [ -n "${SOUWEN_SOURCE_SHA}" ]; then \
 
 # 步骤 1：复制项目配置和版本信息，安装 Server 运行面依赖
 COPY pyproject.toml README.md LICENSE ./
+COPY scripts/census/queries.json /app/scripts/census/queries.json
 COPY src/souwen/__init__.py ./src/souwen/__init__.py
 RUN pip install ".[server,mcp,tls,web,robots,scraper,browser]"
 
@@ -91,7 +92,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
 
 # 步骤 3：复制运行时所需的脚本和配置文件
 COPY souwen.example.yaml ./
-COPY scripts/census/queries.json /app/scripts/census/queries.json
 COPY scripts/warp-init.sh /usr/local/bin/warp-init.sh
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/warp-init.sh /usr/local/bin/entrypoint.sh

@@ -380,3 +380,38 @@ def test_body_at_or_above_usable_threshold_does_not_escalate() -> None:
 
     assert browser.calls == 0
     assert batch.items[0].status == "success"
+
+
+def test_short_index_recovers_unique_article_headings_without_navigation():
+    from souwen.providers.runtime_clients.web._extractor_chain import recover_short_html
+
+    markup = """<body><nav><a href="/menu"><h3>Menu</h3></a></nav>
+        <main><a href="/one"><h3>First story</h3></a>
+        <h2><a href="/two">Second story</a></h2>
+        <a href="/three"><h3>Third story</h3></a>
+        <a href="/one"><h3>First story</h3></a>
+        <aside><a href="/about"><h3>About</h3></a></aside>
+        <div hidden><a href="/junk"><h3>Hidden</h3></a></div></main></body>"""
+    short = recover_short_html(markup, {"content": "Magazine"})
+    assert short["content"] == "Magazine\n\n- First story\n- Second story\n- Third story"
+    article = {"content": "A substantial article. " * 50}
+    assert recover_short_html(markup, article) == article
+
+
+def test_empty_shell_and_challenge_copyright_are_not_articles():
+    from souwen.providers.runtime_clients.web._extractor_chain import recover_short_html
+
+    for html, text in [
+        ("<head><title>Profile</title></head><body><script>setup()</script></body>", "Profile"),
+        (
+            "<body>Click the button below to continue shopping<button>Continue</button><footer>All rights reserved</footer></body>",
+            "All rights reserved",
+        ),
+    ]:
+        assert not recover_short_html(html, {"content": text})["content"]
+    assert (
+        recover_short_html("<body>Real short page</body>", {"content": "Real short page"})[
+            "content"
+        ]
+        == "Real short page"
+    )

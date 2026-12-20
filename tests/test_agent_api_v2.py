@@ -751,7 +751,7 @@ def test_target_runtime_has_one_default_provider_for_every_public_search_domain(
     expected = {
         "paper": "huggingface",
         "book": "library_of_congress",
-        "web": "yahoo",
+        "web": "yahoo_japan",
         "news": "duckduckgo_news",
         "code": "stackoverflow",
         "community": "juejin",
@@ -1041,3 +1041,198 @@ async def test_limit_truncation_reaches_entries_when_the_first_batch_deduplicate
     assert len(http_payload["results"]) == 3
     assert content_blocks[0].text == format_search_summary(python_summary)
     assert [r["url"] for r in http_payload["results"]] == [r.url for r in python_summary.results]
+
+
+@pytest.mark.parametrize(
+    ("route", "payload"),
+    [
+        ("search", {"query": "  "}),
+        ("search", {"query": "q", "providers": ["github", "github"]}),
+        ("search", {"query": "q", "providers": ["invalid name"]}),
+        ("search", {"query": "q", "domain": "images"}),
+        ("fetch", {"url": "this is not a URL"}),
+        ("fetch", {"url": "https://example.com/", "provider": "bad id"}),
+    ],
+)
+def test_invalid_agent_input_is_a_client_error(route, payload):
+    assert _app().post("/" + route, json=payload).status_code == 422
+
+
+async def test_empty_paper_defaults_and_inprocess_browser_shutdown(monkeypatch):
+    from souwen.server.browser_executor import InProcessBrowserFetchExecutor
+    from souwen.server import v2_runtime
+
+    monkeypatch.setattr(v2_runtime, "_browser_client", InProcessBrowserFetchExecutor)
+    config = SouWenConfig(search_defaults={**SouWenConfig().search_defaults, "paper": []})
+    runtime = build_target_runtime(config)
+    assert runtime.services.search._selector.select_default(
+        SearchRequest(query="ok", domains=("web",))
+    )
+    await runtime.close()
+
+
+def test_http_only_adds_truncation_flag_when_upstream_limited():
+    from dataclasses import replace
+
+    runtime = _FakeAgentRuntime()
+    runtime.page = replace(runtime.page, truncated=True)
+    assert (
+        _app(runtime).post("/fetch", json={"url": "https://example.com/a"}).json()["truncated"]
+        is True
+    )
+
+
+@pytest.mark.parametrize("provider", [None, "builtin-fetch"])
+async def test_disabled_builtin_never_launches_browser_or_implicit_archive(monkeypatch, provider):
+    from unittest.mock import AsyncMock
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.provider_support import browser_fetch
+
+    monkeypatch.setattr(browser_fetch, "chromium_available", lambda: True)
+    cfg = SouWenConfig(sources={"builtin-fetch": {"enabled": False}})
+    target = build_target_runtime(cfg)
+    browser = AsyncMock()
+    manager = AsyncMock()
+    monkeypatch.setattr(target.manager, "execute", manager)
+    monkeypatch.setattr(target.browser_client, "fetch", browser)
+    runtime = AgentRuntime(target, cfg)
+    try:
+        with pytest.raises(ProviderError) as caught:
+            await runtime.fetch("https://example.org/a", provider=provider)
+        assert caught.value.code is ProviderErrorCode.PROVIDER_UNAVAILABLE
+        manager.assert_not_awaited()
+        browser.assert_not_awaited()
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize("policy", ["none", "socks5://source.test:9000"])
+async def test_builtin_static_and_browser_share_reviewed_proxy(monkeypatch, policy):
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.provider_support import browser_fetch
+    from souwen.providers.runtime_clients.web.builtin import BuiltinFetcherClient
+    from souwen.server import browser_executor
+
+    seen = []
+
+    async def static(self, *args, **kwargs):
+        seen.append(self._proxy)
+        raise ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE)
+
+    async def rendered(url, *, proxy, **kwargs):
+        seen.append(proxy)
+        return browser_fetch.BrowserPageOutcome(
+            url, "Title", "content " * 100, "text/html", None, False
+        )
+
+    monkeypatch.setattr(browser_fetch, "chromium_available", lambda: True)
+    monkeypatch.setattr(BuiltinFetcherClient, "fetch", static)
+    monkeypatch.setattr(browser_executor, "fetch_page_content", rendered)
+    cfg = SouWenConfig(
+        proxy="http://global.test:8000", sources={"builtin-fetch": {"proxy": policy}}
+    )
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        page = await runtime.fetch("https://example.org/a", provider="builtin-fetch")
+        assert page.egress == "browser"
+        assert seen == [cfg.resolve_proxy("builtin-fetch")] * 2
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.parametrize(
+    ("provider", "retries", "proxy"),
+    [
+        ("so360", 3, None),
+        ("so360", 1, None),
+        ("yahoo_japan", 3, "http://proxy.test:8080"),
+        ("google_news", 0, None),
+        ("duckduckgo_news", 3, None),
+        ("juejin", 3, None),
+        ("coolapk", 3, None),
+    ],
+)
+def test_upstream_retry_after_reaches_http_and_suppresses_second_request(
+    monkeypatch, provider, retries, proxy
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.egress import planner
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+    from souwen.server.v2_runtime import search_domains_by_provider
+
+    monkeypatch.setattr(
+        planner,
+        "_planner",
+        planner.EgressPlanner(memory=planner.EgressMemory(), browser_available=lambda: False),
+    )
+    request = AsyncMock(return_value=httpx.Response(429, headers={"Retry-After": "30"}))
+    monkeypatch.setattr(BaseScraper, "_polite_delay", AsyncMock())
+    monkeypatch.setattr(BaseScraper, "_do_request", request)
+    cfg = SouWenConfig(max_retries=retries, proxy=proxy)
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    payload = {
+        "query": "sample",
+        "providers": [provider],
+        "domain": search_domains_by_provider()[provider],
+    }
+    try:
+        with _app(runtime) as client:
+            for _ in range(2):
+                response = client.post("/search", json=payload)
+                assert response.status_code == 429
+                assert 0 < int(response.headers["Retry-After"]) <= 30
+        request.assert_awaited_once()
+    finally:
+        asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize("stage", ["builtin", "availability", "snapshot"])
+def test_fetch_retry_after_survives_client_mapping(monkeypatch, mock_public_dns, httpx_mock, stage):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.provider_support import browser_fetch
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+
+    limited = httpx.Response(429, headers={"Retry-After": "31"})
+    pinned = AsyncMock(return_value=limited)
+    snapshot = AsyncMock(return_value=limited)
+    monkeypatch.setattr(BaseScraper, "_do_resolved_request", pinned)
+    monkeypatch.setattr(BaseScraper, "_do_request", snapshot)
+    monkeypatch.setattr(BaseScraper, "_polite_delay", AsyncMock())
+    monkeypatch.setattr(browser_fetch, "chromium_available", lambda: True)
+    if stage == "availability":
+        httpx_mock.add_response(status_code=429, headers={"Retry-After": "31"})
+    elif stage == "snapshot":
+        match = {
+            "available": True,
+            "url": "https://web.archive.org/web/20250101/https://example.org/",
+        }
+        httpx_mock.add_response(json={"archived_snapshots": {"closest": match}})
+    provider = "builtin-fetch" if stage == "builtin" else "wayback"
+    cfg = SouWenConfig()
+    target = build_target_runtime(cfg)
+    browser = AsyncMock(side_effect=ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE))
+    monkeypatch.setattr(target.browser_client, "fetch", browser)
+    runtime = AgentRuntime(target, cfg)
+    try:
+        with _app(runtime) as client:
+            response = client.post(
+                "/fetch", json={"url": "https://example.org/", "provider": provider}
+            )
+        assert response.status_code == 429
+        assert response.headers["Retry-After"] == "31"
+        browser.assert_not_awaited()
+        assert pinned.await_count == int(stage == "builtin")
+        assert snapshot.await_count == int(stage == "snapshot")
+    finally:
+        asyncio.run(runtime.close())

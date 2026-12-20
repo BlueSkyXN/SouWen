@@ -9,6 +9,7 @@ frameworks are intentionally outside this module.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -174,17 +175,20 @@ class SearchModuleService:
         *,
         provider_timeout: float = DEFAULT_PROVIDER_TIMEOUT_SECONDS,
         request_budget: float = DEFAULT_REQUEST_BUDGET_SECONDS,
+        provider_timeouts: Mapping[str, float] | None = None,
         demote_after: int = DEFAULT_FAILURES_BEFORE_DEMOTION,
         demote_seconds: float = DEFAULT_DEMOTION_SECONDS,
     ) -> None:
         self._manager = manager
         self._selector = selector
         self._provider_timeout = provider_timeout
+        self._provider_timeouts = provider_timeouts or {}
         self._request_budget = request_budget
         self._demote_after = demote_after
         self._demote_seconds = demote_seconds
         self._consecutive_failures: dict[str, int] = {}
         self._demoted_until: dict[str, float] = {}
+        self._retry_at: dict[str, float] = {}
 
     async def search(
         self,
@@ -195,28 +199,42 @@ class SearchModuleService:
         """Execute one selected provider or explicitly requested multi-provider fanout."""
 
         execution.raise_if_cancelled_or_expired()
-        selections = self._order_for_memory(self._select(request))
+        selections = self._select(request)
         outcomes: list[_ProviderOutcome] = []
-        # 点名源时一次跑完；不点名时每批 3 个，凑够结果或全部失败再取下一批。
-        batched = request.providers is None and len(selections) > DEFAULT_BATCH_SIZE
-        batches = (
-            [
-                selections[index : index + DEFAULT_BATCH_SIZE]
-                for index in range(0, len(selections), DEFAULT_BATCH_SIZE)
+        # 降级源排在健康源后面，仍共用每批的三个并发名额。
+        if request.providers is not None:
+            batches = [selections]
+            ready_count = len(selections)
+        else:
+            now = time.monotonic()
+            ready = [s for s in selections if self._demoted_until.get(s.provider.id, 0) <= now]
+            deferred = [s for s in selections if self._demoted_until.get(s.provider.id, 0) > now]
+            ordered = tuple(ready + deferred)
+            ready_count = len(ready)
+            batches = [
+                ordered[i : i + DEFAULT_BATCH_SIZE]
+                for i in range(0, len(ordered), DEFAULT_BATCH_SIZE)
             ]
-            if batched
-            else [selections]
-        )
+        batched = len(batches) > 1
         wanted = request.page.limit if request.page is not None else 8
-        deadline = time.monotonic() + self._request_budget
+        deadline = min(time.monotonic() + self._request_budget, execution.deadline_monotonic)
         unrun: list[SearchProviderSelection] = []
         for index, batch in enumerate(batches):
             if time.monotonic() >= deadline:
                 unrun.extend(selection for later in batches[index:] for selection in later)
                 break
             execution.raise_if_cancelled_or_expired()
-            outcomes.extend(await self._run_batch(batch, request, context, execution))
-            self._remember(outcomes[-len(batch) :])
+            current = await self._run_batch(
+                batch,
+                request,
+                context,
+                execution,
+                deadline,
+                outcomes,
+                ready_count - index * DEFAULT_BATCH_SIZE,
+            )
+            outcomes.extend(current)
+            self._remember(current)
             # 是否继续下一批按去重后的唯一结果数判断：多个源返回同一 URL/标题
             # 时原始条目数会虚高，按原始条数提前停止会留下不足 limit 的结果。
             got = len(_merge_items(_successful_pages(outcomes))) if batched else 0
@@ -277,38 +295,84 @@ class SearchModuleService:
         request: SearchRequest,
         context: RequestContext,
         execution: ExecutionContext,
+        deadline: float,
+        previous: list[_ProviderOutcome],
+        ready_count: int,
     ) -> list[_ProviderOutcome]:
-        """Run one batch concurrently and turn a hung source into a typed timeout."""
+        """每个源独立计时，超时或上层取消时回收全部未完成任务。"""
 
-        tasks = [
-            asyncio.create_task(self._execute_selection(selection, request, context, execution))
-            for selection in batch
+        async def run(selection: SearchProviderSelection) -> _ProviderOutcome:
+            remaining = self._retry_at.get(selection.provider.id, 0.0) - time.monotonic()
+            if remaining > 0:
+                return _ProviderOutcome(
+                    selection,
+                    error=ProviderError(
+                        ProviderErrorCode.RATE_LIMITED,
+                        provider_id=selection.provider.id,
+                        retry_after_seconds=remaining,
+                    ),
+                )
+            timeout = self._provider_timeouts.get(selection.provider.id, self._provider_timeout)
+            try:
+                return await asyncio.wait_for(
+                    self._execute_selection(selection, request, context, execution), timeout
+                )
+            except asyncio.TimeoutError:
+                return _ProviderOutcome(
+                    selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED)
+                )
+
+        # 同批既有健康源又有降级源时，先给健康源一秒独占时间。提前收齐则
+        # 取消补查，健康源挂起时也不必等它超时才开始第二个十秒的等待。
+        initial = ready_count if 0 < ready_count < len(batch) else len(batch)
+        reserve = batch[initial:]
+        launch_at = time.monotonic() + min(1.0, self._provider_timeout / 3)
+        tasks = [asyncio.create_task(run(selection)) for selection in batch[:initial]]
+        pending = set(tasks)
+        wanted = request.page.limit if request.page else 8
+        satisfied = False
+        try:
+            while pending or reserve:
+                now = time.monotonic()
+                if reserve and (not pending or now >= launch_at):
+                    if now >= deadline:
+                        break
+                    for selection in reserve:
+                        task = asyncio.create_task(run(selection))
+                        tasks.append(task)
+                        pending.add(task)
+                    reserve = ()
+                until = min(launch_at, deadline) if reserve else deadline
+                done, pending = await asyncio.wait(
+                    pending,
+                    timeout=max(0.0, until - time.monotonic()),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done and time.monotonic() >= deadline:
+                    break
+                if (pending or reserve) and request.providers is None:
+                    finished = [
+                        task.result() for task in tasks if task.done() and not task.cancelled()
+                    ]
+                    if len(_merge_items(_successful_pages(previous + finished))) >= wanted:
+                        satisfied = True
+                        reserve = ()
+                        deadline = min(deadline, time.monotonic() + 0.5)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return [
+            _ProviderOutcome(selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED))
+            if task.cancelled() or task in pending
+            else task.result()
+            for selection, task in zip(batch[: len(tasks)], tasks, strict=True)
+            if not (satisfied and task in pending)
+        ] + [
+            _ProviderOutcome(selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED))
+            for selection in reserve
         ]
-        done, pending = await asyncio.wait(tasks, timeout=self._provider_timeout)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        outcomes: list[_ProviderOutcome] = []
-        for selection, task in zip(batch, tasks, strict=True):
-            if task in pending or task.cancelled():
-                outcomes.append(
-                    _ProviderOutcome(
-                        selection=selection,
-                        error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED),
-                    )
-                )
-                continue
-            result = task.result()
-            outcomes.append(
-                result
-                if isinstance(result, _ProviderOutcome)
-                else _ProviderOutcome(
-                    selection=selection,
-                    error=ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE),
-                )
-            )
-        return outcomes
 
     async def _execute_selection(
         self,
@@ -321,6 +385,11 @@ class SearchModuleService:
         try:
             page = await self._manager.execute(selection.adapter_id, request, context, execution)
         except ProviderError as error:
+            delay = error.retry_after_seconds
+            if error.code is ProviderErrorCode.RATE_LIMITED and delay and math.isfinite(delay):
+                # 从收到响应起计时，其他源仍在执行时也要遵守这次限流。
+                key = selection.provider.id
+                self._retry_at[key] = max(self._retry_at.get(key, 0), time.monotonic() + delay)
             return _ProviderOutcome(selection=selection, error=error)
         except Exception:
             # Platform diagnostics remain Platform-owned; Core exposes only a safe outcome.
@@ -330,25 +399,17 @@ class SearchModuleService:
             )
         return _ProviderOutcome(selection=selection, page=page)
 
-    def _order_for_memory(
-        self, selections: tuple[SearchProviderSelection, ...]
-    ) -> tuple[SearchProviderSelection, ...]:
-        now = time.monotonic()
-        active = [
-            selection
-            for selection in selections
-            if self._demoted_until.get(selection.provider.id, 0.0) <= now
-        ]
-        demoted = [selection for selection in selections if selection not in active]
-        return tuple(active + demoted)
-
     def _remember(self, outcomes: list[_ProviderOutcome]) -> None:
         now = time.monotonic()
         for outcome in outcomes:
             provider_id = outcome.selection.provider.id
             if outcome.page is not None:
+                if not outcome.page.items:
+                    continue
                 self._consecutive_failures.pop(provider_id, None)
                 self._demoted_until.pop(provider_id, None)
+                continue
+            if outcome.error is not None and outcome.error.code is ProviderErrorCode.RATE_LIMITED:
                 continue
             failures = self._consecutive_failures.get(provider_id, 0) + 1
             self._consecutive_failures[provider_id] = failures
@@ -412,6 +473,13 @@ def _merge_items(
                     )
                 )
                 continue
+            # 首条记录缺少 DOI 时也保留后续补齐的标识符，避免第三条跨 DOI 误合并。
+            if item.attributes and item.attributes.identifiers:
+                attrs = aggregate.item.attributes or item.attributes
+                merged = tuple(dict.fromkeys((*attrs.identifiers, *item.attributes.identifiers)))
+                aggregate.item = aggregate.item.model_copy(
+                    update={"attributes": attrs.model_copy(update={"identifiers": merged})}
+                )
             aggregate.score += contribution
             aggregate.yaml_priority = min(aggregate.yaml_priority, selection.yaml_priority)
             aggregate.local_rank = min(aggregate.local_rank, local_rank)
@@ -442,10 +510,25 @@ def _same_result(left: SearchItem, right: SearchItem) -> bool:
 
     left_identifiers = _stable_identifiers(left)
     right_identifiers = _stable_identifiers(right)
-    if left_identifiers and right_identifiers and left_identifiers.intersection(right_identifiers):
+    # DOI 冲突优先于相同题名、年份和期刊落地链接。
+    left_dois = {value for scheme, value in left_identifiers if scheme == "doi"}
+    right_dois = {value for scheme, value in right_identifiers if scheme == "doi"}
+    if left_dois and right_dois:
+        return bool(left_dois & right_dois)
+    if left_identifiers & right_identifiers:
         return True
     if left.url is not None and right.url is not None and str(left.url) == str(right.url):
         return True
+    if left.url and right.url and not (left.attributes and left.attributes.year):
+        return False
+    if (
+        left.attributes
+        and right.attributes
+        and left.attributes.authors
+        and right.attributes.authors
+    ):
+        if left.attributes.authors[0].casefold() != right.attributes.authors[0].casefold():
+            return False
     return _normalized_title_year(left) == _normalized_title_year(right)
 
 
@@ -486,13 +569,20 @@ def _canonical_failure_code(code: ProviderErrorCode) -> str:
         ProviderErrorCode.PROVIDER_UNAVAILABLE: "provider_unavailable",
         ProviderErrorCode.INVALID_UPSTREAM_RESPONSE: "provider_unavailable",
         ProviderErrorCode.POLICY_BLOCKED: "policy_blocked",
-    }[code]
+    }.get(code, "provider_unavailable")
 
 
 def _all_fail_error(errors: list[ProviderError], failures: list[ProviderFailure]) -> ProviderError:
     # 单源失败时其 code 与 provider_id 已足够描述，无需再带失败列表。
     if len(errors) == 1:
-        return errors[0]
+        error = errors[0]
+        if not error.provider_id and failures:
+            return ProviderError(
+                error.code,
+                provider_id=failures[0].provider,
+                retry_after_seconds=error.retry_after_seconds,
+            )
+        return error
     if errors and all(error.code is ProviderErrorCode.RATE_LIMITED for error in errors):
         retry_values = [
             error.retry_after_seconds for error in errors if error.retry_after_seconds is not None

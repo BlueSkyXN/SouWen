@@ -13,7 +13,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-from .models import SouWenConfig
+from .models import DEFAULT_SEARCH_PROVIDERS, SouWenConfig
 from .template import _DEFAULT_CONFIG_TEMPLATE
 
 logger = logging.getLogger("souwen.config")
@@ -42,6 +42,36 @@ _RETIRED_FEATURE_FIELDS = {
 }
 
 _NESTED_CONFIG_FIELDS = frozenset({"sources", "search_defaults"})
+
+
+def _is_previous_search_template(defaults: object) -> bool:
+    """只识别历史模板的整张候选表。单个领域相同也可能是用户的选择。"""
+    if not isinstance(defaults, dict):
+        return False
+    paper = (
+        "huggingface crossref openalex datacite zenodo eric pubmed figshare europepmc "
+        "hal doaj iacr arxiv openaire osti"
+    ).split()
+    # 这些模板都包含后来移除的空 images 项，保留它作为识别依据。
+    common = {
+        "news": ["duckduckgo_news"],
+        "patent": [],
+        "book": ["library_of_congress", "open_library", "internet_archive"],
+        "code": ["stackoverflow", "github"],
+        "community": ["juejin", "coolapk"],
+        "wiki": ["wikipedia"],
+        "images": [],
+        "videos": [],
+    }
+    old_paper = [*paper, "semantic_scholar"]
+    return any(
+        defaults == {**common, "web": web, "paper": papers}
+        for web, papers in (
+            (["yahoo"], old_paper),
+            (["yahoo", "baidu", "brave"], old_paper),
+            (["yahoo", "baidu", "brave"], paper),
+        )
+    )
 
 
 def _retired_auth_yaml_keys(raw: dict) -> list[str]:
@@ -152,6 +182,8 @@ def _load_yaml_config() -> dict:
         elif key in valid_fields:
             # 扁平结构: openalex_api_key: ...
             flat[key] = values
+    if _is_previous_search_template(flat.get("search_defaults")):
+        flat["search_defaults"] = dict(DEFAULT_SEARCH_PROVIDERS)
     return flat
 
 

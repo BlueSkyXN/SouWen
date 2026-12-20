@@ -37,9 +37,14 @@ the process remembers the last working level per host. Missing Chromium or a pro
 skips that level.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **36 built-in Provider v2 packages** and **36 capability adapters**.
-  - Search: **32** packages · LLM Search: **0** · Fetch: **4**.
+- **39 built-in Provider v2 packages** and **39 capability adapters**.
+  - Search: **35** packages · LLM Search: **0** · Fetch: **4**.
 <!-- END AUTO: SOURCE METRICS -->
+
+The counts above and the default source lists below describe the current source tree.
+The `uvx` and wheel examples use `v3.0.0a5`, which ships with 36 sources. To use Google
+News RSS, 360 Search and Yahoo! JAPAN, run `python -m pip install ".[mcp,tls,web]"`
+from the repository root in a new virtual environment, then start `souwen mcp` from that environment.
 
 ## MCP
 
@@ -70,10 +75,20 @@ souwen serve --port 8000
 | Route | Description |
 |---|---|
 | `POST /search` | `{"query": "...", "domain": "web", "limit": 8}` → `{"results": [...], "sources": [...], "partial": bool}` |
-| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress"}` |
+| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress", "sources"}` |
 | `GET /sources` | per-source domain and availability |
 | `GET /healthz` | probe |
 | `/mcp` | MCP streamable HTTP |
+
+To search arXiv by title, send
+`{"query":"ti:\"Attention Is All You Need\"","domain":"paper","providers":["arxiv"]}`
+to `POST /search`. For `/fetch`, use an arXiv `/abs/` or `/html/` URL. Full-text extraction
+requires an HTML version of the paper. The built-in fetcher does not parse PDFs.
+
+Each `/fetch` request returns up to 200,000 characters. Pass `next_start` as `start`
+until it is `null`. `total_chars` counts retrieved text, up to 1,000,000 characters.
+The optional `"truncated": true` flag indicates that part of the original was unavailable.
+A `wayback` entry in `sources` identifies an archived snapshot.
 
 Auth: set `user_password` (env `SOUWEN_USER_PASSWORD`) and send
 `Authorization: Bearer <password>` or `X-SouWen-Token`. Unset or invalid credentials
@@ -107,10 +122,25 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 
 Zero-key sources run with no configuration. `souwen.example.yaml` is the full template:
 search candidate order (`search_defaults`, refreshed from the census), WARP modes
-(wireproxy / usque / external), and per-source overrides
-(`sources.<id>.{enabled, proxy, timeout, api_key, ...}`).
-Needs-free-key sources (patentsview, epo_ops, uspto_odp, youtube) ship disabled and
-activate once their key is configured.
+(wireproxy / usque / external), and per-source settings for activation, proxies and
+credentials. Omit `search_defaults` to follow future defaults. When the entire YAML
+candidate table matches a previous template with an empty `images` entry, SouWen
+uses the current defaults without rewriting the file. Custom lists retain their order.
+The retired `semantic_scholar` entry in a paper list is skipped with a warning.
+
+- For proxy-capable sources, `sources.<id>.proxy` selects the proxy for fallback.
+  Use `inherit` for the global setting, `none` to disable proxies, or an explicit URL.
+  Browser requests support a SOCKS5 upstream.
+- `sources.<id>.timeout` limits one source attempt in seconds. Static retrieval and
+  browser rendering share the same `builtin-fetch` budget. Disabling this source also
+  disables its browser fallback.
+
+- `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave and Yahoo supplement sparse results. Explicitly configured source lists keep their order.
+- `news` uses DuckDuckGo News and Google News RSS. Google News links may redirect.
+- `patent` and `videos` have empty default lists. Configure the free credentials, enable
+  the provider and add its ID to `search_defaults.patent` or `search_defaults.videos`.
+- Run `souwen doctor` to check local settings or `souwen doctor --live --only google_news`
+  to check a source over the network.
 
 ## Sources & census
 

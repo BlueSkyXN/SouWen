@@ -286,6 +286,9 @@ class SouWenConfig(BaseModel):
                 raise ValueError(f"search_defaults.{domain} has invalid provider ID")
             if len(provider_ids) != len(set(provider_ids)):
                 raise ValueError(f"search_defaults.{domain} provider IDs must be unique")
+            if domain == "paper" and "semantic_scholar" in provider_ids:
+                logger.warning("已跳过停用的 semantic_scholar，请从 search_defaults.paper 移除该项")
+                provider_ids = tuple(p for p in provider_ids if p != "semantic_scholar")
             normalized[domain] = provider_ids
         return normalized
 

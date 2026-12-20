@@ -8,9 +8,9 @@
 
 | 指标 | 数量 |
 |---|---:|
-| Provider packages | **36** |
-| Provider adapters | **36** |
-| Search packages | **32** |
+| Provider packages | **39** |
+| Provider adapters | **39** |
+| Search packages | **35** |
 | LLM Search packages | **0** |
 | Fetch packages | **4** |
 
@@ -33,6 +33,7 @@
 | `europepmc` | `search` | `search:configured` | none | `www.ebi.ac.uk` | no | no |
 | `figshare` | `search` | `search:configured` | none | `api.figshare.com` | no | no |
 | `github` | `search` | `search:always` | optional: `GITHUB_TOKEN` | `api.github.com` | no | no |
+| `google_news` | `search` | `search:configured` | none | `news.google.com` | no | no |
 | `hal` | `search` | `search:configured` | none | `api.archives-ouvertes.fr` | no | no |
 | `huggingface` | `search` | `search:configured` | none | `huggingface.co` | no | no |
 | `iacr` | `search` | `search:configured` | none | `eprint.iacr.org` | no | no |
@@ -47,11 +48,13 @@
 | `patentsview` | `search` | `search:configured` | required: `PATENTSVIEW_API_KEY` | `search.patentsview.org` | no | no |
 | `pubmed` | `search` | `search:configured` | optional: `PUBMED_API_KEY` | `eutils.ncbi.nlm.nih.gov` | no | no |
 | `searxng` | `search` | `search:configured` | none | `configured_self_hosted_endpoint` | no | no |
+| `so360` | `search` | `search:configured` | none | `www.so.com` | yes | no |
 | `stackoverflow` | `search` | `search:always` | optional: `STACKOVERFLOW_API_KEY` | `api.stackexchange.com` | no | no |
 | `uspto_odp` | `search` | `search:configured` | required: `USPTO_API_KEY` | `data.uspto.gov` | no | no |
 | `wayback` | `fetch` | `fetch:always` | none | `archive.org`, `web.archive.org` | no | no |
 | `wikipedia` | `search` | `search:always` | none | `zh.wikipedia.org` | no | no |
 | `yahoo` | `search` | `search:configured` | none | `search.yahoo.com` | no | no |
+| `yahoo_japan` | `search` | `search:configured` | none | `search.yahoo.co.jp` | yes | no |
 | `youtube` | `search` | `search:configured` | required: `YOUTUBE_API_KEY` | `www.googleapis.com` | no | no |
 | `zenodo` | `search` | `search:always` | optional: `ZENODO_ACCESS_TOKEN` | `zenodo.org` | no | no |
 

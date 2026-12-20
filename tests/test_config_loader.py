@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import json
 import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
 from souwen.config import SouWenConfig, get_config
 from souwen.config.loader import ensure_config_file, reload_config
@@ -370,3 +372,52 @@ def test_removed_domain_empty_defaults_are_migrated(monkeypatch, tmp_path):
     kwargs2 = {"search_defaults": {"web": [], "images": ["custom_source"]}}
     _drop_removed_domain_defaults(kwargs2)
     assert "images" in kwargs2["search_defaults"]
+
+
+@pytest.mark.parametrize(
+    ("web", "retired_paper"),
+    [(["yahoo"], True), (["yahoo", "baidu", "brave"], True), (["yahoo", "baidu", "brave"], False)],
+)
+def test_previous_template_uses_current_defaults_without_rewriting_yaml(
+    tmp_path, web, retired_paper
+):
+    old = {k: list(v) for k, v in SouWenConfig().search_defaults.items()}
+    old.update(web=web, news=["duckduckgo_news"], images=[])
+    if retired_paper:
+        old["paper"].append("semantic_scholar")
+    path = tmp_path / ".config/souwen/config.yaml"
+    path.parent.mkdir(parents=True)
+    original = yaml.safe_dump({"search_defaults": old, "timeout": 17})
+    path.write_text(original)
+    cfg = reload_config()
+    assert cfg.search_defaults == SouWenConfig().search_defaults
+    assert cfg.timeout == 17
+    assert path.read_text() == original
+
+
+def test_custom_order_and_env_override_survive_retired_source(tmp_path, monkeypatch):
+    from souwen.server.v2_runtime import _build_search_selector
+
+    custom = {**SouWenConfig().search_defaults, "images": [], "web": ["yahoo"]}
+    custom["paper"] = ["openalex", "semantic_scholar", "crossref"]
+    custom["news"] = ["duckduckgo_news"]
+    (tmp_path / "souwen.yaml").write_text(yaml.safe_dump({"search_defaults": custom}))
+    cfg = reload_config()
+    assert cfg.search_defaults["web"] == ("yahoo",)
+    assert cfg.search_defaults["news"] == ("duckduckgo_news",)
+    assert cfg.search_defaults["paper"] == ("openalex", "crossref")
+    _build_search_selector(cfg)
+    custom.update(web=["baidu", "brave"], paper=["semantic_scholar"])
+    monkeypatch.setenv("SOUWEN_SEARCH_DEFAULTS", json.dumps(custom))
+    cfg = reload_config()
+    assert cfg.search_defaults["web"] == ("baidu", "brave")
+    assert cfg.search_defaults["paper"] == ()
+    custom["web"] = ["typo"]
+    monkeypatch.setenv("SOUWEN_SEARCH_DEFAULTS", json.dumps(custom))
+    with pytest.raises(RuntimeError, match="unknown Search default provider"):
+        _build_search_selector(reload_config())
+
+
+def test_generated_config_inherits_future_search_defaults():
+    assert "search_defaults" not in yaml.safe_load(ensure_config_file().read_text())
+    assert reload_config().search_defaults == SouWenConfig().search_defaults

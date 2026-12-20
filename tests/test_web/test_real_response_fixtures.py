@@ -82,3 +82,39 @@ class TestJuejinRealFixture:
         assert "juejin.cn/post/" in first.url
         # 真实响应的 snippet 是富文本，解析链应产出纯文本
         assert "<" not in (first.snippet or "")
+
+
+@pytest.mark.parametrize(
+    ("source", "client_name", "key", "expected"),
+    [
+        ("so360", "So360Client", "q", "www.jb51.net"),
+        ("yahoo_japan", "YahooJapanClient", "p", "docs.python.org"),
+    ],
+)
+async def test_organic_search_uses_original_links_and_excludes_unrelated_cards(
+    source, client_name, key, expected
+):
+    from importlib import import_module
+    from types import SimpleNamespace
+    from urllib.parse import urlsplit
+
+    from souwen.common_runtime.transport.errors import SourceUnavailableError
+
+    client_type = getattr(
+        import_module(f"souwen.providers.information_sources.{source}.source"), client_name
+    )
+    fixture = (FIXTURES / f"{source}_organic.html").read_text()
+    unrelated = '<aside><h3><a href="https://example.org/promo">Sponsored</a></h3></aside>'
+    async with client_type() as client:
+        client._fetch = AsyncMock(
+            return_value=SimpleNamespace(text=unrelated + fixture + fixture, status_code=200)
+        )
+        page = await client.search("Python asyncio")
+        client._fetch.assert_awaited_once_with(client.BASE_URL, params={key: "Python asyncio"})
+        (item,) = page.results
+        assert urlsplit(item.url).hostname == expected
+        assert item.title and "asyncio" in item.title.lower() and item.snippet
+        assert item.source == source
+        assert not client.parse(fixture.replace("https://", "file:///"))
+        with pytest.raises(SourceUnavailableError):
+            client._validate_search_response(SimpleNamespace(status_code=200, text=unrelated))

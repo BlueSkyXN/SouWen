@@ -797,3 +797,144 @@ async def test_batch_advance_counts_unique_results_with_the_merge_rules() -> Non
 
     assert manager.calls == [selection.adapter_id for selection in selections]
     assert len(result.items) == 3
+
+
+async def test_title_match_does_not_bridge_conflicting_dois():
+    context = _context()
+    first, second, third = (_selection(key) for key in ("first", "second", "third"))
+    manager = _Manager(
+        {
+            choice.adapter_id: _page(
+                context,
+                _item(
+                    key,
+                    title="Introduction",
+                    provider=key,
+                    year=2026,
+                    doi=doi,
+                    url=f"https://example.org/{key}",
+                ),
+            )
+            for choice, key, doi in [
+                (first, "one", None),
+                (second, "two", "10.1/a"),
+                (third, "three", "10.1/b"),
+            ]
+        }
+    )
+    page = await SearchModuleService(manager, _Selector((first, second, third))).search(
+        SearchRequest(query="Introduction", domains=("paper",)), context, _execution()
+    )
+    assert len(page.items) == 2
+    assert {item.attributes.identifiers[0].value for item in page.items} == {"10.1/a", "10.1/b"}
+
+
+async def test_cancelled_search_drains_child_and_total_budget_caps_single_batch():
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    class Manager:
+        async def execute(self, *args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+    selector = _Selector((_selection("slow"),))
+    request = SearchRequest(query="x", domains=("web",))
+    service = SearchModuleService(Manager(), selector)
+    task = asyncio.create_task(service.search(request, _context(), _execution()))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert stopped.is_set()
+    for options in ({"request_budget": 0.04}, {"provider_timeouts": {"slow": 0.04}}):
+        stopped.clear()
+        with pytest.raises(ProviderError) as exc:
+            await asyncio.wait_for(
+                SearchModuleService(Manager(), selector, **options).search(
+                    request, _context(), _execution()
+                ),
+                1.0,
+            )
+        assert exc.value.code is ProviderErrorCode.DEADLINE_EXCEEDED
+        assert stopped.is_set()
+
+
+async def test_rate_limit_is_remembered_immediately_and_not_extended_by_later_calls(monkeypatch):
+    from types import SimpleNamespace
+    from souwen.modules.search.application import orchestration
+    from souwen.platform.provider_spi import execution
+
+    # 调度器和请求截止时间使用同一时钟，避免依赖测试机已经运行多久。
+    now = 100.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(orchestration, "time", clock)
+    monkeypatch.setattr(execution, "time", clock)
+    source = _selection("limited")
+    manager = _Manager(
+        {source.adapter_id: ProviderError(ProviderErrorCode.RATE_LIMITED, retry_after_seconds=12)}
+    )
+    service = SearchModuleService(manager, _Selector((source,)))
+    request = _limited_request(1)
+    for now, delay in ((100.0, 12.0), (109.0, 3.0)):
+        with pytest.raises(ProviderError) as caught:
+            await service.search(request, _context(), _execution())
+        assert caught.value.retry_after_seconds == delay
+    assert manager.calls == [source.adapter_id]
+    now = 112.0
+    manager.outcomes[source.adapter_id] = _page(_context(), _item("one", provider="limited"))
+    assert (await service.search(request, _context(), _execution())).items
+    assert manager.calls == [source.adapter_id, source.adapter_id]
+
+
+async def test_healthy_result_does_not_call_demoted_source_when_already_full():
+    healthy, spare = _selection("healthy"), _selection("spare")
+    manager = _Manager({healthy.adapter_id: _page(_context(), _item("first", provider="healthy"))})
+    service = SearchModuleService(manager, _Selector((spare, healthy)))
+    service._demoted_until["spare"] = time.monotonic() + 60
+    page = await service.search(_limited_request(1), _context(), _execution())
+    assert manager.calls == [healthy.adapter_id]
+    assert page.meta.succeeded == ("healthy",)
+    assert not page.meta.partial
+
+
+async def test_demoted_source_starts_before_slow_peer_times_out():
+    healthy, spare = _selection("healthy"), _selection("spare")
+    fallback_started = asyncio.Event()
+
+    class Manager:
+        async def execute(self, adapter_id, request, context, execution):
+            if adapter_id == healthy.adapter_id:
+                await fallback_started.wait()
+            else:
+                fallback_started.set()
+            provider = adapter_id.removesuffix("-adapter")
+            return _page(context, _item(provider, provider=provider))
+
+    service = SearchModuleService(Manager(), _Selector((spare, healthy)), provider_timeout=0.3)
+    service._demoted_until["spare"] = time.monotonic() + 60
+    page = await service.search(_limited_request(2), _context(), _execution())
+    assert {i.id for i in page.items} == {"healthy", "spare"}
+    assert not page.meta.partial
+
+
+async def test_later_batch_can_stop_when_initial_and_new_results_together_fill_limit():
+    choices = tuple(_selection(x) for x in "abcde")
+    stopped = asyncio.Event()
+
+    class Manager:
+        async def execute(self, adapter_id, request, context, execution):
+            provider = adapter_id.removesuffix("-adapter")
+            if provider == "e":
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+            return _page(context, _item(provider, provider=provider))
+
+    service = SearchModuleService(Manager(), _Selector(choices))
+    page = await asyncio.wait_for(service.search(_limited_request(4), _context(), _execution()), 2)
+    assert len(page.items) == 4 and not page.meta.partial
+    assert stopped.is_set()

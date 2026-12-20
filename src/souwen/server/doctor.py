@@ -31,6 +31,7 @@ from souwen.server.v2_runtime import TargetRuntime, build_target_runtime
 _QUERIES_CANDIDATES = (
     Path("scripts/census/queries.json"),
     Path("/app/scripts/census/queries.json"),
+    Path(__file__).with_name("census_queries.json"),
 )
 _PROBES_PER_SOURCE = 3
 _MIN_VALID_RESULTS = 3
@@ -196,7 +197,9 @@ async def _probe_source(runtime: TargetRuntime, source: str, queries: list[str])
     )
 
 
-async def _probe_fetch_targets(runtime: TargetRuntime, queries: dict) -> list[LevelVerdict]:
+async def _probe_fetch_targets(
+    runtime: TargetRuntime, queries: dict, provider: str | None = None
+) -> list[LevelVerdict]:
     """每级别抽样固定抓取 URL（fetch 模式）：覆盖抓取链而不仅是搜索源。
 
     queries.json 的 fetch_urls 按 static/js/anticrawl 三类组织；每类取
@@ -213,6 +216,8 @@ async def _probe_fetch_targets(runtime: TargetRuntime, queries: dict) -> list[Le
         targets = [str(item) for item in groups[:_FETCH_PROBES_PER_LEVEL]]
     else:
         targets = []
+    if provider is not None:
+        targets = queries.get("fetch_source_probes", {}).get(provider, [])
     targets = targets[:_FETCH_PROBES_PER_LEVEL]
     if not targets:
         return []
@@ -222,25 +227,27 @@ async def _probe_fetch_targets(runtime: TargetRuntime, queries: dict) -> list[Le
 
     verdicts: list[LevelVerdict] = []
     for target_url in targets:
+        label = f"fetch:{provider}:{target_url[:48]}" if provider else f"fetch:{target_url[:48]}"
         valid = False
         used = None
         try:
             batch = await runtime.services.fetch.fetch(
-                FetchRequest(targets=(target_url,)),
+                FetchRequest(
+                    targets=(target_url,),
+                    providers=(ProviderRef(id=provider, kind="fetch"),) if provider else None,
+                ),
                 RequestContext(request_id=f"doctor-fetch-{target_url[:40]}"),
                 ExecutionContext.with_timeout(30),
             )
             item = batch.items[0]
             content = (item.content or "").strip()
             # 与 census 冻结口径一致：≥500 字符且非验证/错误页（非仅非空）
-            from souwen.providers.runtime_clients.web._extractor_chain import (
-                looks_like_blocked_content,
-            )
+            from souwen.common_runtime.content import is_interstitial
 
             valid = bool(
                 item.status == "success"
                 and len(content) >= 500
-                and not looks_like_blocked_content(content[:4000], content)
+                and not is_interstitial(content, getattr(item, "title", None))
             )
             if item.status == "success" and not valid:
                 detail = f"content too short or blocked ({len(content)} chars)"
@@ -260,7 +267,7 @@ async def _probe_fetch_targets(runtime: TargetRuntime, queries: dict) -> list[Le
             else:
                 verdicts.append(
                     LevelVerdict(
-                        source=f"fetch:{target_url[:48]}",
+                        source=label,
                         level="",
                         outcome="ERROR",
                         valid_count=0,
@@ -273,7 +280,7 @@ async def _probe_fetch_targets(runtime: TargetRuntime, queries: dict) -> list[Le
                 continue
         verdicts.append(
             LevelVerdict(
-                source=f"fetch:{target_url[:48]}",
+                source=label,
                 level="",
                 outcome=outcome,
                 valid_count=1 if valid else 0,
@@ -299,6 +306,16 @@ def _domain_for(runtime: TargetRuntime, source: str) -> str:
 def run_live_census(levels: list[str], *, only: set[str] | None = None) -> list[LiveReport]:
     """Run the frozen per-source probes at each pinned egress level."""
 
+    from souwen.common_runtime.egress import planner as planner_module
+
+    previous = planner_module._planner
+    try:
+        return _run_levels(levels, only=only)
+    finally:
+        planner_module._planner = previous
+
+
+def _run_levels(levels: list[str], *, only: set[str] | None) -> list[LiveReport]:
     queries = _load_queries()
     config: SouWenConfig = get_config()
     proxy_provider = lambda: config.get_proxy() or None  # noqa: E731
@@ -308,7 +325,7 @@ def run_live_census(levels: list[str], *, only: set[str] | None = None) -> list[
         from souwen.common_runtime.egress import planner as planner_module
 
         planner_module._planner = _PinnedPlanner(level, proxy_provider)
-        runtime = build_target_runtime(SouWenConfig())
+        runtime = build_target_runtime(config)
         started = time.time()
         report = LiveReport(
             level=level,
@@ -324,15 +341,20 @@ def run_live_census(levels: list[str], *, only: set[str] | None = None) -> list[
             for item in runtime.services.provider_items
             if item.capabilities[0] == "search" and item.availability == "available"
         ]
-        if only:
+        if only is not None:
+            if not only or only - catalog.keys():
+                asyncio.run(runtime.close())
+                raise ValueError("Unknown source id. Check the names in /sources.")
             sources = [source for source in sources if source in only]
         unavailable = [
             item.provider
             for item in runtime.services.provider_items
             if item.capabilities[0] == "search" and item.availability != "available"
         ]
-        if only:
-            unavailable = [source for source in unavailable if source in only]
+        if only is not None:
+            unavailable = [
+                name for name in sorted(only) if catalog[name].availability != "available"
+            ]
 
         async def run_all():
             # 探测与 close 必须在同一个事件循环里（httpx 客户端不能跨 loop 关闭）
@@ -356,21 +378,23 @@ def run_live_census(levels: list[str], *, only: set[str] | None = None) -> list[
                     )
                     for source in sources
                 ]
-            verdicts = await asyncio.gather(*probes)
-            verdicts += await _probe_fetch_targets(runtime, queries)
             try:
-                await runtime.close()
-            except Exception:
-                pass
-            try:
-                from souwen.common_runtime.provider_support.browser_fetch import (
-                    close_shared_pools,
-                )
+                verdicts = list(await asyncio.gather(*probes))
+                if only is None:
+                    verdicts += await _probe_fetch_targets(runtime, queries)
+                else:
+                    for name in sorted(only):
+                        item = catalog[name]
+                        if item.capabilities[0] == "fetch" and item.availability == "available":
+                            verdicts += await _probe_fetch_targets(runtime, queries, name)
+                return verdicts
+            finally:
+                from souwen.common_runtime.provider_support.browser_fetch import close_shared_pools
 
-                await close_shared_pools()
-            except Exception:
-                pass
-            return verdicts
+                try:
+                    await runtime.close()
+                finally:
+                    await close_shared_pools()
 
         verdicts = asyncio.run(run_all())
         planner = planner_module._planner

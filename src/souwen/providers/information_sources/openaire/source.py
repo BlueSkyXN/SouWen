@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from collections.abc import Mapping, Sequence
 from souwen.common_runtime.provider_support.exceptions import ParseError
@@ -84,7 +83,7 @@ OPENAIRE_PROVIDER_SPEC = ClientSearchProviderSpec(
         host="api.openaire.eu",
         base_path="/",
         protocol="json",
-        operations=(HttpOperation(method="GET", endpoint="/search/researchProducts"),),
+        operations=(HttpOperation(method="GET", endpoint="/graph/v4/research-products"),),
     ),
     auth=AuthDeclaration(
         placement="bearer", reference="OPENAIRE_API_KEY", field_name="Authorization", required=False
@@ -92,8 +91,6 @@ OPENAIRE_PROVIDER_SPEC = ClientSearchProviderSpec(
     configuration_keys=("enabled",),
 )
 
-
-logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://api.openaire.eu"
 
@@ -122,8 +119,7 @@ class OpenAireClient:
     特点:
         - 聚合欧盟各国机构仓储，覆盖论文/预印本/数据集等
         - 可选 API Key（匿名亦可访问，但限流更严）
-        - JSON 响应使用 ``{"$": "text", "@classid": "..."}`` 嵌套结构，
-          需通过 :func:`_extract_text` 与 :func:`_as_list` 安全解析
+        - 使用 Graph V4 的全文检索和分页参数，保留 DOI 和 OpenAIRE 标识符。
     """
 
     def __init__(self, api_key: str | None = None) -> None:
@@ -165,6 +161,9 @@ class OpenAireClient:
     # 内部工具
     # ------------------------------------------------------------------
 
+    async def close(self) -> None:
+        await self._client.close()
+
     @staticmethod
     def _extract_text(obj: Any) -> str:
         """从 OpenAIRE ``{"$": "text"}`` 嵌套结构中提取文本。
@@ -183,6 +182,58 @@ class OpenAireClient:
         if obj is None:
             return ""
         return str(obj)
+
+    @staticmethod
+    def _graph_product(item: dict[str, Any]) -> PaperResult:
+        """Graph V4 使用扁平记录，旧的 OAF 元数据仍由 _parse_result 读取。"""
+
+        def text(value):
+            return value.strip() if isinstance(value, str) else ""
+
+        title = text(item.get("mainTitle"))
+        ident = text(item.get("id"))
+        doi = next(
+            (
+                text(pid.get("value"))
+                for pid in _as_list(item.get("pids"))
+                if isinstance(pid, dict)
+                and text(pid.get("scheme")).lower() == "doi"
+                and _DOI.fullmatch(text(pid.get("value")))
+                and len(text(pid.get("value"))) <= 508
+            ),
+            None,
+        )
+        if not title or (not doi and (not _PID.fullmatch(ident) or len(ident) > 503)):
+            raise ParseError("OpenAIRE 记录缺少题名或有效标识符")
+        names = dict.fromkeys(
+            text(author.get("fullName"))
+            for author in _as_list(item.get("authors"))
+            if isinstance(author, dict) and text(author.get("fullName"))
+        )
+        description = next((text(d) for d in _as_list(item.get("descriptions")) if text(d)), "")
+        published = text(item.get("publicationDate"))
+        lang = item.get("language")
+        language = text(lang.get("code")) if isinstance(lang, dict) else ""
+        source_url = (
+            f"https://doi.org/{doi}"
+            if doi
+            else f"https://explore.openaire.eu/search/publication?pid={ident}"
+        )
+        return PaperResult(
+            source="openaire",
+            source_url=source_url,
+            title=title[:2048],
+            authors=[Author(name=name) for name in names],
+            abstract=description[:20000] or None,
+            doi=doi,
+            publication_date=published or None,
+            year=int(published[:4]) if re.match(r"^[0-9]{4}", published) else None,
+            raw={
+                "openaire_id": ident or None,
+                "result_type": text(item.get("type"))[:64] or None,
+                "language": language if 2 <= len(language) <= 35 else None,
+            },
+        )
 
     @classmethod
     def _parse_result(cls, result: dict[str, Any]) -> PaperResult:
@@ -341,49 +392,30 @@ class OpenAireClient:
         """
         await self._limiter.acquire()
 
-        params: dict[str, str | int] = {
-            "keywords": query,
-            "page": 1,
-            "size": size,
-            "format": "json",
-        }
-
-        resp = await self._client.get("/search/researchProducts", params=params)
-        data: dict[str, Any] = resp.json()
-
-        response_block = data.get("response") or {}
-
-        # 总数：header.total.$
-        total: int | None = None
-        header = response_block.get("header") or {}
-        total_obj = header.get("total")
-        if isinstance(total_obj, dict):
-            try:
-                total = int(total_obj.get("$", 0))
-            except (TypeError, ValueError):
-                total = None
-        elif isinstance(total_obj, (int, str)):
-            try:
-                total = int(total_obj)
-            except (TypeError, ValueError):
-                total = None
-
-        # 结果：results.result 可能是 dict（单条）或 list
-        results_block = response_block.get("results") or {}
-        raw_results = _as_list(results_block.get("result"))
-
+        resp = await self._client.get(
+            "/graph/v4/research-products",
+            params={"search": query, "page": 1, "page_size": size},
+        )
+        data = resp.json()
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ParseError("OpenAIRE Graph 未返回检索列表")
+        total = (data.get("header") or {}).get("numFound")
         results: list[PaperResult] = []
-        for item in raw_results:
+        for item in data["results"]:
             if not isinstance(item, dict):
                 continue
             try:
-                results.append(self._parse_result(item))
-            except ParseError as exc:
-                logger.debug("跳过解析失败的 OpenAIRE result: %s", exc)
+                results.append(self._graph_product(item))
+            except ParseError:
+                continue
+        if data["results"] and not results:
+            raise ParseError("OpenAIRE Graph 未返回有效条目")
 
         return SearchResponse(
             query=query,
-            total_results=total if total is not None else len(results),
+            total_results=total
+            if isinstance(total, int) and total >= len(results)
+            else len(results),
             page=1,
             per_page=size,
             results=results,

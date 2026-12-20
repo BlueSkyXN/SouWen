@@ -38,6 +38,7 @@ class HttpTransport:
         follow_redirects: bool,
     ) -> None:
         self.base_url = base_url
+        self._proxy = proxy
         self.timeout = timeout
         self.max_retries = max_retries
         self._client = httpx.AsyncClient(
@@ -45,6 +46,7 @@ class HttpTransport:
             headers=headers,
             timeout=httpx.Timeout(timeout),
             proxy=proxy,
+            trust_env=False,
             follow_redirects=follow_redirects,
             limits=httpx.Limits(
                 max_connections=100,
@@ -157,7 +159,8 @@ class HttpTransport:
     def _parse_retry_after(value: str) -> float | None:
         """解析 Retry-After 头，支持秒数和 HTTP-date 两种格式"""
         try:
-            return float(value)
+            delay = float(value)
+            return delay if 0 <= delay < float("inf") else None
         except ValueError:
             pass
         from email.utils import parsedate_to_datetime

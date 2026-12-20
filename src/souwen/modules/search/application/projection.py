@@ -56,7 +56,14 @@ def project_search_page(page: SearchPage) -> CompactSearchSummary:
     )
     return CompactSearchSummary(
         results=items,
-        sources=tuple(page.meta.succeeded),
+        sources=tuple(
+            dict.fromkeys(
+                source.provider
+                for item in page.items
+                for source in item.provenance
+                if source.outcome == "success"
+            )
+        ),
         partial=page.meta.partial,
     )
 
@@ -65,6 +72,8 @@ def format_search_summary(summary: CompactSearchSummary) -> str:
     """Render the compact multi-line text MCP and CLI return for ``search``."""
 
     if not summary.results:
+        if summary.partial:
+            return "No results. Some sources failed. Retry later or choose another domain."
         return "No results. Try a broader query or another domain."
     lines: list[str] = []
     for index, item in enumerate(summary.results, start=1):
@@ -90,7 +99,7 @@ def format_search_summary(summary: CompactSearchSummary) -> str:
 
 _RECOVERY_HINT = {
     ProviderErrorCode.RATE_LIMITED: "wait a moment and retry",
-    ProviderErrorCode.DEADLINE_EXCEEDED: "retry with a narrower query or fewer sources",
+    ProviderErrorCode.DEADLINE_EXCEEDED: "retry with a narrower query",
     ProviderErrorCode.INVALID_REQUEST: "check the query and domain arguments",
     ProviderErrorCode.POLICY_BLOCKED: "the request is blocked by policy; adjust the query",
 }
@@ -106,7 +115,7 @@ def format_search_error(error: ProviderError) -> str:
         tried = f"{error.provider_id}: {error.code.value}"
     else:
         tried = error.code.value
-    hint = _RECOVERY_HINT.get(error.code, "retry later or pick sources explicitly")
+    hint = _RECOVERY_HINT.get(error.code, "retry later or choose another domain")
     return f"Search failed on every candidate ({tried}). To proceed: {hint}."
 
 
@@ -116,7 +125,7 @@ def format_search_error_from_failures(
     """Same actionable sentence built directly from canonical failures."""
 
     tried = ", ".join(f"{failure.provider}: {failure.code}" for failure in failures)
-    return f"Search failed on every candidate ({tried}). To proceed: retry later or pick sources explicitly."
+    return f"Search failed on every candidate ({tried}). To proceed: retry later or choose another domain."
 
 
 __all__ = [

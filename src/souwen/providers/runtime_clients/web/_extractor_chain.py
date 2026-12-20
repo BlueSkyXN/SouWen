@@ -12,6 +12,8 @@ import asyncio
 import logging
 from typing import Any
 
+from souwen.common_runtime.content import is_interstitial
+
 logger = logging.getLogger("souwen.providers.runtime_clients.web.extractor_chain")
 
 # SPEC 4.3：提取正文短于该阈值视为失败，触发升级
@@ -138,7 +140,38 @@ async def extract_body(html: str, url: str) -> dict[str, Any]:
                 return third
 
     best = max(candidates, key=lambda item: len(item.get("content") or ""))
-    return best
+    return recover_short_html(html, best)
+
+
+def recover_short_html(html: str, extracted: dict[str, Any]) -> dict[str, Any]:
+    """正文算法会漏掉以文章目录为主体的页面，也会把空壳页的标题当正文。"""
+    from bs4 import BeautifulSoup
+
+    content = (extracted.get("content") or "").strip()
+    if _sufficient(content) or "<" not in html:
+        return extracted
+    doc = BeautifulSoup(html, "lxml")
+    body = doc.body
+    if body is None:
+        return extracted
+    for node in body.select("script, style, template, noscript, svg, [hidden], [aria-hidden=true]"):
+        node.decompose()
+    visible = body.get_text(" ", strip=True)
+    if not visible or is_interstitial(visible, extracted.get("title")):
+        return {**extracted, "content": ""}
+    if is_interstitial(content):
+        return extracted
+    for node in body.select("nav, header, footer, aside, [role=navigation]"):
+        node.decompose()
+    headings = {}
+    for entry in body.select("a[href] h2, a[href] h3, h2 a[href], h3 a[href]"):
+        title = " ".join(entry.stripped_strings)
+        if title and title not in content:
+            headings[title] = None
+    if len(headings) < 3:
+        return extracted
+    listing = "\n".join(f"- {title}" for title in headings)
+    return {**extracted, "content": f"{content}\n\n{listing}".strip()}
 
 
 def looks_like_blocked_content(html: str, content: str | None) -> bool:
@@ -149,6 +182,8 @@ def looks_like_blocked_content(html: str, content: str | None) -> bool:
     """
 
     body = (content or "").strip()
+    if is_interstitial(body):
+        return True
     if body and len(body) >= MIN_BODY_CHARS:
         return False
     haystack = f"{body}\n{html[:4000]}".lower()
@@ -159,19 +194,9 @@ def looks_like_blocked_content(html: str, content: str | None) -> bool:
 
 
 def content_quality(content: str | None, *, html: str | None = None) -> str:
-    """Shared production quality gate (SPEC 4.3 replaces the old 63-char rule).
-
-    正文达到 200 字阈值即 high；短正文只有在拿不到原始 HTML（非 HTML
-    抓取链路）时才按长度判 low，否则交给 looks_like_blocked_content
-    （验证页 / JS 空壳 / 短正文统一升级判定）。
-    """
-
+    """短正文和验证提示都不能作为高质量候选。"""
     body = (content or "").strip()
-    if len(body) >= MIN_BODY_CHARS:
-        return "high"
-    if html is not None and looks_like_blocked_content(html, body):
-        return "low"
-    return "low" if body else "low"
+    return "high" if len(body) >= MIN_BODY_CHARS and not is_interstitial(body) else "low"
 
 
 __all__ = [

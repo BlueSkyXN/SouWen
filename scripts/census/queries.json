@@ -180,6 +180,10 @@
       "kind": "search",
       "domain": "code"
     },
+    "google_news": {
+      "kind": "search",
+      "domain": "news"
+    },
     "hal": {
       "kind": "search",
       "domain": "paper"
@@ -231,6 +235,10 @@
       "kind": "search",
       "domain": "web"
     },
+    "so360": {
+      "kind": "search",
+      "domain": "web"
+    },
     "stackoverflow": {
       "kind": "search",
       "domain": "code"
@@ -243,6 +251,10 @@
       "domain": "wiki"
     },
     "yahoo": {
+      "kind": "search",
+      "domain": "web"
+    },
+    "yahoo_japan": {
       "kind": "search",
       "domain": "web"
     },

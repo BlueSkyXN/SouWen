@@ -56,6 +56,7 @@ class ProbeOutcome:
     duration_seconds: float = 0.0
     served_by: list[str] = field(default_factory=list)
     category: str = ""  # fetch URL category: static | js | anticrawl
+    egress: str = ""
 
 
 @dataclass(slots=True)
@@ -285,10 +286,17 @@ def run_fetch_probe(
         outcome.error = _error_code(payload)
         return outcome
     outcome.valid = fetch_content_success(payload, min_chars=min_chars)
+    if isinstance(payload, dict):
+        outcome.egress = str(payload.get("egress") or "")
+        outcome.served_by = list(payload.get("sources") or [])
     content = payload.get("content") if isinstance(payload, dict) else None
     outcome.result_count = len(content) if isinstance(content, str) else 0
     if not outcome.valid and not outcome.error:
-        outcome.error = f"content {outcome.result_count} chars"
+        outcome.error = (
+            f"content {outcome.result_count} chars"
+            if outcome.result_count < min_chars
+            else "verification or error page"
+        )
     return outcome
 
 
@@ -390,15 +398,64 @@ def run_plan(client: Client, plan: list[dict[str, Any]]) -> list[ProbeOutcome]:
         outcome.category = entry.get("category", "")
         outcomes.append(outcome)
         marker = "ok " if outcome.valid else "MISS"
+        unit = "chars" if entry["kind"] == "fetch" else "results"
+        detail = outcome.error or f"{outcome.result_count} {unit}"
         print(
-            f"[{marker}] {entry['target']} :: {entry['query'][:60]} :: "
-            f"{outcome.error or f'{outcome.result_count} results'}",
+            f"[{marker}] {entry['target']} :: {entry['query'][:60]} :: {detail}"
+            f" | sources={','.join(outcome.served_by) or '-'} egress={outcome.egress or '-'}"
+            f" duration={outcome.duration_seconds:.2f}s",
             file=sys.stderr,
         )
     return outcomes
 
 
-def aggregate(outcomes: list[ProbeOutcome]) -> list[SourceVerdict]:
+def verify_continuation(client: Client, outcomes: list[ProbeOutcome]) -> str:
+    """用本轮已抓到的长页逐段比对全文，续读不计作额外的探测样本。"""
+    sample = next((p for p in outcomes if p.valid and 20_000 < p.result_count < 200_000), None)
+    if sample is None:
+        return "FAIL no long page available"
+
+    def fetch(start: int, size: int) -> dict:
+        status, page = client.json_request(
+            "/fetch",
+            method="POST",
+            payload={"url": sample.query, "start": start, "max_chars": size},
+        )
+        if status != 200 or not isinstance(page, dict):
+            raise CensusError("failed to read page")
+        return page
+
+    try:
+        reference = fetch(0, 200_000)
+        text = reference.get("content")
+        if (
+            not isinstance(text, str)
+            or len(text) != sample.result_count
+            or reference.get("total_chars") != len(text)
+            or reference.get("truncated")
+            or reference.get("next_start") is not None
+        ):
+            return "FAIL incomplete reference"
+        pages = 0
+        for start in range(0, len(text), 20_000):
+            page = fetch(start, 20_000)
+            end = min(start + 20_000, len(text))
+            if (
+                page.get("start") != start
+                or page.get("total_chars") != len(text)
+                or page.get("content") != text[start:end]
+                or page.get("truncated")
+                or page.get("next_start") != (end if end < len(text) else None)
+                or "next_start" not in page
+            ):
+                return f"FAIL {sample.label} offset={start}"
+            pages += 1
+    except CensusError:
+        return f"FAIL {sample.label} read error"
+    return f"PASS {sample.label} chars={len(text)} pages={pages}"
+
+
+def aggregate(outcomes: list[ProbeOutcome], *, mode: str = "sources") -> list[SourceVerdict]:
     verdicts: list[SourceVerdict] = []
     grouped: dict[str, list[ProbeOutcome]] = {}
     for outcome in outcomes:
@@ -412,7 +469,13 @@ def aggregate(outcomes: list[ProbeOutcome]) -> list[SourceVerdict]:
         detail = errors or (
             f"{valid}/{len(group)} valid" if valid < len(group) else "all probes valid"
         )
-        verdicts.append(verdict_from_counts(label, valid, len(group), detail=detail))
+        if mode == "sources":
+            verdicts.append(verdict_from_counts(label, valid, len(group), detail=detail))
+        else:
+            passed = valid >= 9 and len(group) == 10 if mode == "domains" else valid == len(group)
+            verdicts.append(
+                SourceVerdict(label, "PASS" if passed else "FAIL", valid, len(group), detail)
+            )
     return verdicts
 
 
@@ -428,6 +491,14 @@ def render_markdown(report: dict[str, Any]) -> str:
         "| Target | Outcome | Valid | Detail |",
         "|---|---|---|---|",
     ]
+    if report["mode"] == "fetch":
+        lines.insert(4, f"- Valid pages: {report['valid_count']}/{report['total']} (target: 24/30)")
+        if "continuation" in report:
+            lines.insert(5, f"- Continuation: {report['continuation']}")
+    elif report["mode"] == "domains":
+        lines.insert(
+            4, "- Core domains: web, news, paper, code, community, wiki (target: 9/10 each)"
+        )
     for verdict in report["verdicts"]:
         lines.append(
             f"| `{verdict['label']}` | {verdict['outcome']} | "
@@ -454,7 +525,7 @@ def build_report(
     base_url: str,
     outcomes: list[ProbeOutcome],
 ) -> dict[str, Any]:
-    verdicts = aggregate(outcomes)
+    verdicts = aggregate(outcomes, mode=mode)
     ordered = {"FAIL": 0, "WARN": 1, "PASS": 2, "SKIP": 3}
     verdicts.sort(key=lambda item: (ordered[item.outcome], item.label))
     if any(item.outcome == "FAIL" for item in verdicts):
@@ -465,9 +536,19 @@ def build_report(
         overall = "PASS"
     else:
         overall = "SKIP"
+    # 领域验收只看六个零 Key 核心领域，另列需配置的扩展领域。
+    if mode == "domains":
+        required = {"web", "news", "paper", "code", "community", "wiki"}
+        passed = {v.label for v in verdicts if v.outcome == "PASS"}
+        overall = "PASS" if required <= passed else "FAIL"
+    valid_count = sum(probe.valid for probe in outcomes)
+    if mode == "fetch":
+        overall = "PASS" if len(outcomes) == 30 and valid_count >= 24 else "FAIL"
     return {
         "schema_version": 1,
         "script": "census",
+        "valid_count": valid_count,
+        "total": len(outcomes),
         "mode": mode,
         "label": label,
         "base_url": base_url.rstrip("/"),
@@ -490,6 +571,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--label", default="", help="Environment label recorded in the report")
     parser.add_argument("--json-file", type=Path, default=None)
     parser.add_argument("--markdown-report", type=Path, default=None)
+    parser.add_argument(
+        "--verify-continuation", action="store_true", help="Verify long-page slices in fetch mode"
+    )
     parser.add_argument("--request-timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--min-interval", type=float, default=DEFAULT_MIN_INTERVAL_SECONDS)
     parser.add_argument(
@@ -515,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=args.request_timeout,
         min_interval=args.min_interval,
     )
+    started_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     started = time.perf_counter()
     outcomes = run_plan(client, plan)
     report = build_report(
@@ -523,6 +608,12 @@ def main(argv: list[str] | None = None) -> int:
         base_url=args.base_url,
         outcomes=outcomes,
     )
+    if args.mode == "fetch" and args.verify_continuation:
+        report["continuation"] = verify_continuation(client, outcomes)
+        print(f"continuation: {report['continuation']}", file=sys.stderr)
+        if report["continuation"].startswith("FAIL"):
+            report["overall"] = "FAIL"
+    report["started_at"] = started_at
     report["duration_seconds"] = round(time.perf_counter() - started, 1)
     markdown = render_markdown(report)
     if args.json_file:
@@ -541,6 +632,7 @@ def main(argv: list[str] | None = None) -> int:
         counts[verdict["outcome"]] = counts.get(verdict["outcome"], 0) + 1
     print(
         f"census {args.mode} [{args.label}]: overall={report['overall']} "
+        f"valid={report['valid_count']}/{report['total']} "
         + " ".join(f"{key}={value}" for key, value in sorted(counts.items())),
         file=sys.stderr,
     )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
+from souwen.common_runtime.transport.errors import RateLimitError
 from souwen.providers.runtime_clients.models import WebSearchResponse, WebSearchResult
 
 
@@ -47,6 +48,8 @@ class DdgSiteSearchClient(SouWenHttpClient):
                 )
                 for item in resp.results
             ]
+        except RateLimitError:
+            raise
         except Exception as e:
             logger.warning("%s 搜索失败: %s", self.ENGINE_NAME, e)
             results = []

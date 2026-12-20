@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass
 
 from souwen.common_runtime.egress.levels import EgressBounds, EgressLevel
@@ -106,11 +108,16 @@ def _default_browser_availability() -> bool:
 _planner: EgressPlanner | None = None
 
 
-def get_egress_planner() -> EgressPlanner:
+def get_egress_planner(*, proxy_provider: Callable[[], str | None] | None = None) -> EgressPlanner:
     global _planner
     if _planner is None:
         _planner = EgressPlanner()
-    return _planner
+    if proxy_provider is None:
+        return _planner
+    # 各客户端独立选择代理，共享主机成败记忆和 doctor 的实际出口记录。
+    scoped = copy(_planner)
+    scoped._proxy_provider = proxy_provider
+    return scoped
 
 
 __all__ = ["EgressDecision", "EgressPlanner", "get_egress_planner"]

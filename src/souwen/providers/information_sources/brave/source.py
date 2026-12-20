@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from bs4 import BeautifulSoup
+from souwen.common_runtime.transport.errors import SourceUnavailableError
 from collections.abc import Mapping
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
@@ -50,6 +51,16 @@ class BraveClient(BaseScraper):
     def __init__(self, **kwargs):
         # 初始化爬虫配置：最小延迟 1.5s、最大延迟 4.0s、最多重试 3 次
         super().__init__(min_delay=1.5, max_delay=4.0, max_retries=3, **kwargs)
+
+    def _validate_search_response(self, response) -> None:
+        if response.status_code != 200:
+            raise SourceUnavailableError("搜索页不可用")
+        soup = BeautifulSoup(response.text, "lxml")
+        if (
+            not soup.select_one(".snippet")
+            and "no results found" not in soup.get_text(" ", strip=True).casefold()
+        ):
+            raise SourceUnavailableError("搜索页缺少结果和无结果提示")
 
     async def search(self, query: str, max_results: int = 20) -> WebSearchResponse:
         """搜索 Brave

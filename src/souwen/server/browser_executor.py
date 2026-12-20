@@ -49,7 +49,7 @@ class InProcessBrowserFetchExecutor:
             outcome = await fetch_page_content(
                 str(request.target),
                 max_code_points=max_code_points,
-                timeout_seconds=30.0,
+                timeout_seconds=min(30.0, execution.remaining_seconds),
                 proxy=self._proxy(),
             )
         except BrowserAcquisitionError as exc:
@@ -83,6 +83,10 @@ class InProcessBrowserFetchExecutor:
                 ),
             ),
         )
+
+    async def close(self) -> None:
+        # 浏览器池由应用生命周期统一释放，执行器本身不持有页面或进程。
+        return None
 
     async def readiness(self, request_context, execution):  # pragma: no cover - trivial
         from souwen.platform.provider_spi import ProviderProbe

@@ -86,6 +86,11 @@ jobs:
           from mcp import ClientSession, StdioServerParameters
           from mcp.client.stdio import stdio_client
           from souwen import __version__
+          from souwen.server.doctor import _load_queries
+
+          queries = _load_queries()
+          if not all(queries.get(key) for key in ("domains", "sources", "fetch_urls")):
+              raise SystemExit("安装包缺少 doctor --live 所需的体检样本")
 
           expected = os.environ["RELEASE_VERSION"]
           if __version__ != expected or version("souwen") != expected:

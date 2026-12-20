@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlparse
 
 from souwen.common_runtime.security import resolve_fetch_target_async
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+from souwen.common_runtime.transport.errors import RateLimitError
 from souwen.providers.runtime_clients.models import FetchResponse, FetchResult
 
 logger = logging.getLogger("souwen.providers.runtime_clients.web.builtin")
@@ -432,6 +433,14 @@ class BuiltinFetcherClient(BaseScraper):
 
             final_url = current_url
 
+            if enforce_target_contract and resp.status_code >= 400:
+                return FetchResult(
+                    url=url,
+                    final_url=final_url,
+                    source=self.PROVIDER_NAME,
+                    error=f"目标页面返回 HTTP {resp.status_code}",
+                    raw={"status_code": resp.status_code, "target_error_code": "upstream_error"},
+                )
             # 大小保护一：响应头声明的 Content-Length
             content_length_header = resp.headers.get("content-length") or resp.headers.get(
                 "Content-Length"
@@ -718,6 +727,9 @@ class BuiltinFetcherClient(BaseScraper):
             )
 
         except Exception as exc:
+            if enforce_target_contract and isinstance(exc, RateLimitError):
+                # 交给 Provider 保留 429 和等待时间，禁止浏览器立即重试同一目标。
+                raise
             logger.warning("Builtin fetch failed: url=%s err=%s", url, exc)
             return FetchResult(
                 url=url,

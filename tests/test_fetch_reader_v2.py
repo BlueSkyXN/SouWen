@@ -22,6 +22,7 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
 )
+from souwen.providers.runtime_clients.web._extractor_chain import content_quality
 
 
 def _result(
@@ -43,7 +44,7 @@ def _result(
             ContentMetadata(
                 media_type="text/markdown",
                 truncated=False,
-                quality="low" if len(content.strip()) <= 63 else "high",
+                quality=content_quality(content),
             )
             if status == "success"
             else None
@@ -222,6 +223,10 @@ def test_format_page_header_and_tail() -> None:
     )
     assert "start=" not in complete_text
     assert "(untitled)" in complete_text
+    from dataclasses import replace
+
+    archived = format_fetch_page(replace(complete, sources=("wayback",)))
+    assert "sources: wayback" in archived.splitlines()[0]
 
 
 def test_cache_bounds_entries_fifo() -> None:
@@ -253,3 +258,140 @@ def test_cache_bounds_entries_fifo() -> None:
     asyncio.run(scenario())
     assert module.calls == urls + [urls[0]]
     assert set(reader._cache.keys()) == {urls[0], urls[2]}
+
+
+async def test_same_url_concurrent_read_uses_one_snapshot_and_reports_upstream_limit():
+    import asyncio
+
+    url = "https://example.com/long"
+
+    class Module:
+        calls = 0
+
+        async def fetch(self, request, context, execution):
+            self.calls += 1
+            assert request.content.max_code_points >= 250000
+            await asyncio.sleep(0)
+            item = _result(url, "a" * 250000)
+            item = item.model_copy(
+                update={
+                    "content_metadata": item.content_metadata.model_copy(update={"truncated": True})
+                }
+            )
+            return FetchBatch(items=(item,), meta=FetchMeta(), context=context)
+
+    module = Module()
+    reader = FetchReaderService(module)
+
+    def read(start):
+        return reader.read(url, start=start, context=_context(), execution=_execution())
+
+    a, b = await asyncio.gather(read(0), read(100))
+    assert module.calls == 1
+    assert a.total_chars == b.total_chars == 250000
+    assert a.next_start == 20000
+    assert b.truncated
+    tail = await read(240000)
+    assert tail.content == "a" * 10000 and tail.next_start is None
+    assert "source truncated" in format_fetch_page(tail)
+    assert "250001-250000" not in format_fetch_page(await read(250000))
+
+
+@pytest.mark.parametrize(
+    ("title", "notice"),
+    [
+        ("Sign in to continue", "x" * 600),
+        (None, "## 环境异常\n\n当前环境异常，完成验证后即可继续访问。\n\n去验证"),
+        ("微信公众平台", "当前环境异常，完成验证后即可继续访问。 去验证"),
+        ("Skip to", "#### To continue, please click the “Continue shopping” button below."),
+        ("Profile", "Show more posts from example"),
+        (
+            "JavaScript is not available.",
+            "# JavaScript is not available.\n\n"
+            "We’ve detected that JavaScript is disabled in this browser. Please enable it.",
+        ),
+    ],
+)
+async def test_interstitial_is_not_cached_or_returned(title, notice):
+    url = "https://example.com/article"
+    module = _FakeModule(_result(url, notice, title=title))
+    reader = _reader(module)
+    with pytest.raises(ProviderError):
+        await reader.read(url, context=_context(), execution=_execution())
+    module.result = _result(url, "正文" * 300)
+    page = await reader.read(url, context=_context(), execution=_execution())
+    assert page.content == "正文" * 300
+    assert len(module.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "403 Forbidden - HTTP | MDN",
+        "404 Not Found: meaning and examples",
+        "CAPTCHA - Wikipedia",
+        "Access denied when connecting to a database",
+        "环境异常时，如何定位网络问题",
+        "JavaScript is not available.",
+        "Show more posts from example",
+    ],
+)
+async def test_technical_headings_are_not_block_pages(title):
+    url = "https://example.org/docs"
+    body = f"# {title}\n\n" + "The following examples explain the response. " * 20
+    module = _FakeModule(_result(url, body, title=title))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+async def test_article_quoting_a_verification_prompt_remains_readable():
+    url = "https://example.org/help"
+    body = "环境异常\n\n遇到「当前环境异常，完成验证后即可继续访问」的提示时，请先检查网络。"
+    module = _FakeModule(_result(url, body, title="环境异常"))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+async def test_profile_with_posts_and_a_load_more_button_remains_readable():
+    url = "https://example.org/profile"
+    body = "Show more posts from example\n\nOur next event starts on Friday."
+    module = _FakeModule(_result(url, body))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+@pytest.mark.parametrize("title", ["403 Forbidden", "404 Not Found", "CAPTCHA"])
+async def test_article_with_only_the_technical_term_as_title(title):
+    url = "https://example.org/reference"
+    body = (
+        f"# {title}\n\n"
+        f"The term **{title}** is often used in the documentation for web applications. "
+        "This guide explains how it applies to clients and servers.\n\n"
+        "The next section compares several examples and describes the response that a client "
+        "can expect when it repeats a request."
+    )
+    module = _FakeModule(_result(url, body, title=title))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+@pytest.mark.parametrize(
+    ("title", "notice"),
+    [
+        ("Access Denied", "Access to this resource is restricted."),
+        ("Access Denied - example", "You don't have permission to access this resource."),
+        ("403 Forbidden - nginx", "nginx/1.24"),
+        ("404 Not Found - example", "The requested URL was not found."),
+        ("CAPTCHA verification", "Please complete the CAPTCHA to continue."),
+        ("Wait", "Verify that you are a human"),
+        ("Skip to", 'To continue, please click the "Continue shopping" button below.'),
+        (
+            "JavaScript is not available.",
+            "We've detected that JavaScript is disabled in this browser.",
+        ),
+    ],
+)
+def test_real_challenge_indicators_survive_long_page_padding(title, notice):
+    from souwen.common_runtime.content import is_interstitial
+
+    assert is_interstitial(notice + "\n" + "Footer links " * 100, title)

@@ -84,6 +84,9 @@ souwen = "souwen.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/souwen"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"scripts/census/queries.json" = "souwen/server/census_queries.json"
+
 [tool.hatch.build]
 exclude = ["/.codex", "/.claude"]
 

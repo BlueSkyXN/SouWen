@@ -45,7 +45,6 @@ __all__ = [
     "ContentMetadata",
     "ErrorDetail",
     "ErrorResponse",
-    "EvidenceItem",
     "ExecutionContext",
     "FetchBatch",
     "FetchContentOptions",

@@ -241,3 +241,63 @@ def test_fetch_mode_client_timeout_covers_browser_escalation():
     """fetch 模式的默认请求超时必须覆盖 builtin 阶梯 + Chromium 启动。"""
 
     assert census.DEFAULT_TIMEOUT_SECONDS >= 60.0
+
+
+@pytest.mark.parametrize(
+    ("valid", "expected"), [(2, "FAIL"), (6, "FAIL"), (9, "PASS"), (10, "PASS")]
+)
+def test_domain_and_source_have_distinct_thresholds(valid, expected):
+    probes = [
+        census.ProbeOutcome(name, str(i), i < valid)
+        for name in ("web", "news", "paper", "code", "community", "wiki")
+        for i in range(10)
+    ]
+    probes.append(census.ProbeOutcome("videos", "no-key", False))
+    report = census.build_report(mode="domains", label="test", base_url="local", outcomes=probes)
+    assert report["overall"] == expected
+    assert next(v for v in report["verdicts"] if v["label"] == "web")["outcome"] == expected
+    assert "9/10" in census.render_markdown(report)
+
+
+@pytest.mark.parametrize(
+    ("valid", "expected"), [(19, "FAIL"), (23, "FAIL"), (24, "PASS"), (30, "PASS")]
+)
+def test_each_fetch_and_whole_sample_use_separate_thresholds(valid, expected):
+    probes = [census.ProbeOutcome(f"url-{i}", str(i), i < valid) for i in range(30)]
+    report = census.build_report(mode="fetch", label="test", base_url="local", outcomes=probes)
+    assert report["overall"] == expected
+    assert sum(v["outcome"] == "PASS" for v in report["verdicts"]) == valid
+    assert f"{valid}/30" in census.render_markdown(report)
+
+
+@pytest.mark.parametrize("defect", [None, "gap", "content", "missing_end", "truncated"])
+def test_census_compares_all_continuation_slices_without_counting_extra_samples(defect):
+    text = "甲" * 20000 + "乙" * 20000 + "丙"
+
+    class Client:
+        def json_request(self, path, *, method, payload):
+            start = payload["start"]
+            end = min(start + payload["max_chars"], len(text))
+            result = dict(
+                content=text[start:end],
+                start=start,
+                total_chars=len(text),
+                next_start=end if end < len(text) else None,
+            )
+            if start == 20000:
+                if defect == "gap":
+                    result["next_start"] += 1
+                if defect == "content":
+                    result["content"] = "甲" * 20000
+                if defect == "truncated":
+                    result["truncated"] = True
+            if start == 40000 and defect == "missing_end":
+                result.pop("next_start")
+            return 200, result
+
+    probes = [census.ProbeOutcome("static[0]", "https://example.org", True, result_count=len(text))]
+    result = census.verify_continuation(Client(), probes)
+    assert result.startswith("FAIL" if defect else "PASS")
+    assert len(probes) == 1
+    if not defect:
+        assert "chars=40001 pages=3" in result

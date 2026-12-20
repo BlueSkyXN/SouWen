@@ -46,9 +46,14 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
 对应级别自动跳过。
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
-- **36 个内置 Provider v2 package**，共 **36 个 capability adapter**。
-  - Search：**32** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
+- **39 个内置 Provider v2 package**，共 **39 个 capability adapter**。
+  - Search：**35** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
+
+上面的数量和下文的默认选源适用于当前源码。下文的 `uvx` 和 wheel 示例固定使用
+`v3.0.0a5`，该版本包含 36 个源。要使用 Google 新闻 RSS、360 搜索和 Yahoo! JAPAN，
+请在仓库根目录的新虚拟环境中运行 `python -m pip install ".[mcp,tls,web]"`，
+然后用该环境的 `souwen mcp` 启动服务。
 
 ## 接入 MCP
 
@@ -83,10 +88,19 @@ souwen serve --port 8000
 | 路由 | 说明 |
 |---|---|
 | `POST /search` | `{"query": "...", "domain": "web", "limit": 8}` → `{"results": [...], "sources": [...], "partial": bool}` |
-| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress"}` |
+| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress", "sources"}` |
 | `GET /sources` | 每个源的领域与可用性 |
 | `GET /healthz` | 探针 |
 | `/mcp` | MCP streamable HTTP |
+
+HTTP 请求可以指定来源。例如向 `POST /search` 发送
+`{"query":"ti:\"Attention Is All You Need\"","domain":"paper","providers":["arxiv"]}`
+可按题名搜索 arXiv。读取论文时请传入 `/abs/` 或 `/html/` 链接。全文提取依赖
+arXiv 提供的 HTML 版本，内置抓取器不解析 PDF。
+
+`/fetch` 每次最多返回 20 万字符。把 `next_start` 作为下一次的 `start`，直到它为 `null`。
+`total_chars` 是已取得的正文长度，上限为 100 万字符。若原文还有未取得的部分，响应额外包含
+`"truncated": true`。当 `sources` 包含 `wayback` 时，正文来自历史快照。
 
 鉴权：配置 `user_password`（环境变量 `SOUWEN_USER_PASSWORD`）后，所有请求需
 `Authorization: Bearer <password>` 或 `X-SouWen-Token`。未配置或无效凭据一律 401
@@ -120,8 +134,20 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 
 最小配置即可运行（全部零 Key 源）。`souwen.example.yaml` 是完整模板：
 搜索候选顺序（`search_defaults`，随体检更新）、WARP 模式（wireproxy / usque / external）、
-按源的频道覆盖（`sources.<id>.{enabled, proxy, timeout, api_key, ...}`）。
-需免费 Key 的源（patentsview、epo_ops、uspto_odp、youtube）默认关闭，配置对应 key 才启用。
+按源设置启用状态、代理和凭据。省略 `search_defaults` 即可跟随版本更新。加载仍含空
+`images` 项且整张候选表与历史默认模板一致的 YAML 时，程序使用当前默认表，保留原文件。
+自定义列表保留原顺序，论文列表中的已退役项 `semantic_scholar` 会跳过并提示。
+
+- `sources.<id>.proxy` 控制支持代理的源在升级出口时使用的代理。`inherit` 继承全局配置，
+  `none` 禁用代理，也可指定代理地址。浏览器上游支持 SOCKS5。
+- `sources.<id>.timeout` 限制单源尝试的秒数。`builtin-fetch` 的静态请求与浏览器渲染
+  共用这段时间。禁用该源后，浏览器也不会代它抓取。
+
+- `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave 和 Yahoo。已有自定义候选列表的部署保留原配置。
+- `news` 默认使用 DuckDuckGo News 和 Google 新闻 RSS。后者返回的链接可能经聚合页跳转。
+- `patent` 和 `videos` 默认候选为空。配置对应的免费凭据、启用源，并将源名填进模板的
+  `search_defaults.patent` 或 `search_defaults.videos`，才可按领域搜索。
+- `souwen doctor` 检查本地配置和可用源。用 `souwen doctor --live --only google_news` 联网检查指定源。
 
 ## 源与体检
 

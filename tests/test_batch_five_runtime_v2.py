@@ -99,7 +99,7 @@ def test_every_batch_five_search_factory_dispatches_and_closes_with_reviewed_con
         )
     )
     catalog = {item.provider: item for item in runtime.services.provider_items}
-    assert len(catalog) == 36
+    assert len(catalog) == 39
     assert all(catalog[provider_id].availability == "available" for provider_id in _SOURCE_IDS)
 
     async def exercise() -> None:

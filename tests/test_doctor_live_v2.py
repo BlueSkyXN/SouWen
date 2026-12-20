@@ -174,6 +174,26 @@ class _FakeRuntime:
         return None
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, "unset (access denied)"), ("", "open"), ("test-only-value", "set")],
+)
+def test_doctor_prints_only_auth_status(monkeypatch, capsys, value, expected):
+    from souwen import cli, config
+    from souwen.server import v2_runtime
+
+    settings = config.SouWenConfig(user_password=value, warp_enabled=False)
+    monkeypatch.setattr(config, "get_config", lambda: settings)
+    runtime = _FakeRuntime(_FakeServices(None, []))
+    monkeypatch.setattr(v2_runtime, "build_target_runtime", lambda cfg: runtime)
+
+    assert cli.main(["doctor"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == f"  warp: disabled; user auth: {expected}"
+    if value:
+        assert value not in captured.out + captured.err
+
+
 def _fake_page(provider: str):
     from souwen.platform.provider_spi import (
         PageInfo,
@@ -446,3 +466,26 @@ def test_report_used_level_uses_actual_not_requested(live_census_env, monkeypatc
         f"used_level must be the executed level (proxy), got {yahoo.used_level!r}"
     )
     assert "clamped" in yahoo.detail or "bypasses" in yahoo.detail
+
+
+def test_only_limits_network_and_uses_current_config(live_census_env, monkeypatch):
+    from souwen.common_runtime.egress import planner
+
+    previous = planner._planner
+    config = doctor.SouWenConfig(search_provider_timeout=4)
+    monkeypatch.setattr(doctor, "get_config", lambda: config)
+    seen = []
+    real = doctor.build_target_runtime
+
+    def build(cfg):
+        seen.append(cfg)
+        return real(cfg)
+
+    monkeypatch.setattr(doctor, "build_target_runtime", build)
+    reports = doctor.run_live_census(["direct"], only={"brave"})
+    assert seen == [config]
+    assert [v.source for v in reports[0].verdicts] == ["brave"]
+    assert planner._planner is previous
+    with pytest.raises(ValueError, match="Unknown source"):
+        doctor.run_live_census(["direct"], only={"unknown"})
+    assert planner._planner is previous
