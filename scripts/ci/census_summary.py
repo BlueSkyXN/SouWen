@@ -1,0 +1,167 @@
+"""复核同一次根镜像体检的两组报告，区分上游波动、出口回退和验证错误。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+from scripts import census
+
+
+def _read(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _report(folder: Path, mode: str, queries: dict) -> dict:
+    report = _read(folder / f"{mode}.json")
+    plan = census.select_queries(queries, mode, None)
+    if report["schema_version"] != 1 or report["script"] != "census":
+        raise ValueError(f"{mode} 的体检报告格式不受支持")
+    if report["label"] != folder.name or report["mode"] != mode or not plan:
+        raise ValueError(f"{mode} 的出口或模式不匹配")
+    probes = [census.ProbeOutcome(**p) for p in report["probes"]]
+    for probe, sample in zip(probes, plan, strict=True):
+        if (probe.label, probe.query) != (sample["target"], sample["query"]):
+            raise ValueError(f"{mode} 的样本或顺序与冻结输入不一致")
+        minimum = sample["min_chars" if sample["kind"] == "fetch" else "min_results"]
+        if not isinstance(probe.valid, bool) or (
+            probe.valid and (probe.http_status != 200 or probe.result_count < minimum)
+        ):
+            raise ValueError(f"{mode} 的有效结果与响应状态或数量不一致")
+
+    checked = census.build_report(mode=mode, label=folder.name, base_url="", outcomes=probes)
+    if mode == "fetch":
+        continuation = report["continuation"]
+        if continuation.startswith("FAIL "):
+            checked["overall"] = "FAIL"
+        else:
+            long_page = next(
+                (p for p in probes if p.valid and 20_000 < p.result_count < 200_000), None
+            )
+            if not long_page:
+                raise ValueError("缺少长文续读样本")
+            n = long_page.result_count
+            if continuation != f"PASS {long_page.label} chars={n} pages={(n + 19_999) // 20_000}":
+                raise ValueError("续读记录与抓取样本不一致")
+    if any(report[k] != checked[k] for k in ("total", "valid_count", "overall", "verdicts")):
+        raise ValueError(f"{mode} 的统计与逐条结果不一致")
+    return report
+
+
+def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
+    label = f"warp-{leg}"
+    if leg == "on":
+        status = (root / "warp-status.txt").read_text(encoding="utf-8").strip()
+        if status == "WARP_DID_NOT_COME_UP":
+            label = "warp-on-unavailable-fallback-direct"
+        elif not re.fullmatch(r"warp=on verified after [1-9]\d* attempts", status):
+            raise ValueError("缺少 WARP 出口验证结果")
+
+    folder = root / "reports" / label
+    if _read(folder / "checks.json") != {"sha": sha, "mcp": 200, "unauthenticated": 401}:
+        raise ValueError("提交 SHA 或 MCP 认证检查不匹配")
+    browser = (folder / "browser-availability.txt").read_text(encoding="utf-8")
+    if "chromium_available: True" not in browser.splitlines() or not re.search(
+        r"^browser_fetch: OK chars=[1-9]\d*\b", browser, re.MULTILINE
+    ):
+        raise ValueError("Chromium 未能抓取测试页面")
+    levels = _read(folder / "doctor-live.json")
+    if [r["level"] for r in levels] != ["direct", "impersonate", "proxy", "browser"]:
+        raise ValueError("doctor 缺少出口级别")
+    for level in levels:
+        if not level["verdicts"] or any(
+            v["outcome"] not in {"PASS", "WARN", "FAIL", "SKIP"} or v["program_error"]
+            for v in level["verdicts"]
+        ):
+            raise ValueError(f"doctor 在 {level['level']} 级别缺少结果或发生程序错误")
+
+    sources = _report(folder, "sources", queries)
+    domains = _report(folder, "domains", queries)
+    fetch = _report(folder, "fetch", queries)
+    counts = {v["label"]: v["valid_count"] for v in domains["verdicts"]}
+    core = {domain: counts[domain] for domain in census.CORE_DOMAINS}
+    archived = sum(p["valid"] and "wayback" in p["served_by"] for p in fetch["probes"])
+    outcome = "PASS" if domains["overall"] == fetch["overall"] == "PASS" else "FAIL"
+    if label != f"warp-{leg}":
+        outcome = "UNVERIFIED"
+    return {
+        "label": label,
+        "outcome": outcome,
+        "core": core,
+        "fetch": fetch["valid_count"],
+        "wayback": archived,
+        "continuation": fetch["continuation"],
+        "sources": dict(Counter(v["outcome"] for v in sources["verdicts"])),
+        "failed_sources": [v["label"] for v in sources["verdicts"] if v["outcome"] == "FAIL"],
+    }
+
+
+def render(summary: dict) -> str:
+    lines = [
+        f"## 双出口体检 · {summary['outcome']}",
+        "",
+        f"提交 `{summary['sha']}`。六个核心领域各需达到 9/10，抓取需达到 24/30 并通过长文续读。",
+        "",
+        "| 出口 | 结果 | 网页 | 新闻 | 论文 | 代码 | 社区 | 百科 | 抓取 | 其中快照 | 单源通过 / 警告 / 失败 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    notes = []
+    for leg, data in summary["legs"].items():
+        if data["outcome"] == "ERROR":
+            notes.append(f"- WARP {leg} 验证失败。{data['error']}")
+            continue
+        label = data["label"]
+        scores = " | ".join(f"{n}/10" for n in data["core"].values())
+        sources = " / ".join(str(data["sources"].get(k, 0)) for k in ("PASS", "WARN", "FAIL"))
+        lines.append(
+            f"| {label} | {data['outcome']} | {scores} | {data['fetch']}/30 | "
+            f"{data['wayback']} | {sources} |"
+        )
+        if data["outcome"] == "UNVERIFIED":
+            notes.append("- WARP 未连通，已回退直连。此行数据仅供参考。")
+        if data["failed_sources"]:
+            notes.append(f"- {label} 单源失败包括 {', '.join(data['failed_sources'])}。")
+        if data["continuation"].startswith("FAIL"):
+            notes.append(f"- {label} 长文续读失败。")
+    return "\n".join([*lines, "", *notes, ""])
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reports", type=Path)
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--summary-file", type=Path)
+    args = parser.parse_args(argv)
+    queries = _read(census.DEFAULT_QUERIES_PATH)
+    legs = {}
+    for leg in ("on", "off"):
+        try:
+            folder = args.reports / f"census-reports-{leg}"
+            legs[leg] = assess_leg(folder, leg, args.sha, queries)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            legs[leg] = {"outcome": "ERROR", "error": str(exc)}
+    outcomes = {leg["outcome"] for leg in legs.values()}
+    outcome = next(k for k in ("ERROR", "FAIL", "UNVERIFIED", "PASS") if k in outcomes)
+    summary = {"sha": args.sha, "outcome": outcome, "legs": legs}
+    markdown = render(summary)
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    (args.output / "summary.md").write_text(markdown, encoding="utf-8")
+    if args.summary_file:
+        with args.summary_file.open("a", encoding="utf-8") as stream:
+            stream.write(markdown)
+    print(markdown)
+    if outcome in {"FAIL", "UNVERIFIED"}:
+        print(f"::warning::双出口体检 {outcome}，请查看分项结果")
+    return int(outcome == "ERROR")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

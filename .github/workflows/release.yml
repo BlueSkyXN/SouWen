@@ -8,8 +8,13 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/workflows/ci.yml
+      - pyproject.toml
+      - src/souwen/__init__.py
+      - scripts/census/queries.json
       - scripts/ci/publish_release.py
+      - scripts/ci/check_release_package.py
       - tests/test_release_publish.py
+      - tests/test_release_package.py
 
 permissions:
   contents: read
@@ -20,7 +25,8 @@ concurrency:
 
 jobs:
   ci:
-    if: github.event.deleted != true
+    # PR 已由 ci.yml 验证。版本标签需要单独验证该提交。
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted != true
     uses: ./.github/workflows/ci.yml
 
   package:
@@ -32,10 +38,10 @@ jobs:
       sha: ${{ steps.version.outputs.sha }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.11'
           cache: pip
@@ -76,38 +82,8 @@ jobs:
           python -m venv "$venv"
           "$venv/bin/python" -m pip install "${PWD}/dist/${wheel}[mcp]"
           cd "$RUNNER_TEMP"
-          "$venv/bin/python" - <<'PY'
-          import asyncio
-          import os
-          import sys
-          from importlib.metadata import version
-          from pathlib import Path
-
-          from mcp import ClientSession, StdioServerParameters
-          from mcp.client.stdio import stdio_client
-          from souwen import __version__
-          from souwen.server.doctor import _load_queries
-
-          queries = _load_queries()
-          if not all(queries.get(key) for key in ("domains", "sources", "fetch_urls")):
-              raise SystemExit("安装包缺少 doctor --live 所需的体检样本")
-
-          expected = os.environ["RELEASE_VERSION"]
-          if __version__ != expected or version("souwen") != expected:
-              raise SystemExit(f"安装包与运行时应使用版本 {expected}")
-
-          async def verify_tools():
-              params = StdioServerParameters(command=str(Path(sys.executable).with_name("souwen")), args=["mcp"])
-              async with stdio_client(params) as streams, ClientSession(*streams) as session:
-                  await session.initialize()
-                  names = sorted(tool.name for tool in (await session.list_tools()).tools)
-                  if names != ["fetch", "search"]:
-                      raise SystemExit(f"安装包应提供 fetch 和 search，实际为 {names}")
-                  print(f"Installed souwen {expected}: {', '.join(names)}")
-
-          asyncio.run(asyncio.wait_for(verify_tools(), timeout=30))
-          PY
-      - uses: actions/upload-artifact@v4
+          "$venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/ci/check_release_package.py" "$RELEASE_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: python-release-packages
           path: dist/
@@ -123,10 +99,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: python-release-packages
           path: dist/

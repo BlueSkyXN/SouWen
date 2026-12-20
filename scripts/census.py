@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_QUERIES_PATH = Path(__file__).resolve().parent / "census" / "queries.json"
+CORE_DOMAINS = ("web", "news", "paper", "code", "community", "wiki")
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_MIN_INTERVAL_SECONDS = 1.15  # stay under the server's 60 req/min limiter
 
@@ -538,9 +539,8 @@ def build_report(
         overall = "SKIP"
     # 领域验收只看六个零 Key 核心领域，另列需配置的扩展领域。
     if mode == "domains":
-        required = {"web", "news", "paper", "code", "community", "wiki"}
         passed = {v.label for v in verdicts if v.outcome == "PASS"}
-        overall = "PASS" if required <= passed else "FAIL"
+        overall = "PASS" if passed.issuperset(CORE_DOMAINS) else "FAIL"
     valid_count = sum(probe.valid for probe in outcomes)
     if mode == "fetch":
         overall = "PASS" if len(outcomes) == 30 and valid_count >= 24 else "FAIL"

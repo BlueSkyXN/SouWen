@@ -1,0 +1,59 @@
+"""发布包检查在临时目录对照两个独立归档。"""
+
+from __future__ import annotations
+
+import io
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from scripts.ci.check_release_package import check_files
+
+VERSION = "3.0.0a6"
+STEM = f"souwen-{VERSION}"
+
+
+def _archives(root: Path, *, omit="", alter=""):
+    files = {
+        "src/souwen/cli.py": b"# CLI",
+        "src/souwen/providers/example/source.py": b"# source",
+        "scripts/census/queries.json": b'{"domains": {}}',
+    }
+    dist = root / "dist"
+    dist.mkdir()
+    with (
+        zipfile.ZipFile(dist / f"{STEM}-py3-none-any.whl", "w") as wheel,
+        tarfile.open(dist / f"{STEM}.tar.gz", "w:gz") as source,
+    ):
+        for name, content in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            if name != omit:
+                target = (
+                    name.removeprefix("src/")
+                    if name.startswith("src/")
+                    else "souwen/server/census_queries.json"
+                )
+                wheel.writestr(target, content)
+            data = b"stale" if name == alter else content
+            entry = tarfile.TarInfo(f"{STEM}/{name}")
+            entry.size = len(data)
+            source.addfile(entry, io.BytesIO(data))
+
+
+def test_release_packages_match_checkout(tmp_path):
+    _archives(tmp_path)
+    check_files(tmp_path, VERSION)
+
+
+@pytest.mark.parametrize(
+    "path", ["src/souwen/providers/example/source.py", "scripts/census/queries.json"]
+)
+@pytest.mark.parametrize(("operation", "message"), [("omit", "wheel"), ("alter", "源码包")])
+def test_missing_or_stale_packaged_files_are_rejected(tmp_path, path, operation, message):
+    _archives(tmp_path, **{operation: path})
+    with pytest.raises(ValueError, match=message):
+        check_files(tmp_path, VERSION)
