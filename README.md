@@ -7,7 +7,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0a6-orange)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0a6)
+[![Version](https://img.shields.io/badge/version-3.0.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0)
 
 **作者**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **项目地址**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **协议**: [GPLv3](LICENSE)
 
@@ -50,7 +50,7 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
   - Search：**35** 个 package · LLM Search：**0** 个 · Fetch：**4** 个。
 <!-- END AUTO: SOURCE METRICS -->
 
-从 `v3.0.0a6` 起，安装包已包含 Google 新闻 RSS、360 搜索和 Yahoo! JAPAN。
+`v3.0.0` 正式版安装包包含 Google 新闻 RSS、360 搜索和 Yahoo! JAPAN。
 从源码安装时，请在仓库根目录的新虚拟环境中运行 `python -m pip install ".[mcp,tls,web]"`，
 然后用该环境的 `souwen mcp` 启动服务。
 
@@ -63,7 +63,7 @@ stdio 方式（Claude Code、Codex 等宿主）：
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a6/souwen-3.0.0a6-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -116,10 +116,10 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## 安装与部署
 
-在虚拟环境中按用途安装。预发行包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases)。
+在虚拟环境中按用途安装。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.0.0)。
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0a6/souwen-3.0.0a6-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.0.0/souwen-3.0.0-py3-none-any.whl"
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python 库
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP 服务（含 /mcp）
