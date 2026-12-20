@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping, Sequence
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
@@ -31,68 +30,29 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
-from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-def _corpus_count(content: str) -> int:
-    count = reported_count(json.loads(content)["meta"]["count"])
-    if count is None:
-        raise ValueError("invalid works count")
-    return count
+from souwen.platform.provider_spec import search_manifest
 
 
 SOURCE_METRICS = SourceMetrics(
-    unit="works",
-    corpus_url="https://api.openalex.org/works?per_page=1&select=id",
-    parse_corpus=_corpus_count,
-    query_url="https://api.openalex.org/works",
-    query_field="meta.count",
+    query=QueryMetric("works", "https://api.openalex.org/works", "meta.count"),
+    corpus=CorpusMetric(
+        "works", "https://api.openalex.org/works?per_page=1&select=id", "meta.count"
+    ),
 )
 
-
-OPENALEX_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "openalex",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "openalex-search",
-                "capability": "search",
-                "export": "OpenAlexSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "openalex-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        # OpenAlex has anonymous access. An API key raises quota but is not a
-        # required v2 secret reference and therefore cannot make it ineligible.
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["api.openalex.org"],
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["openalex-provider-config-v1"],
-        },
-    }
+OPENALEX_PROVIDER_MANIFEST = search_manifest(
+    "openalex", "OpenAlexSearchProvider", ["api.openalex.org"], max_egress="proxy"
 )
 
 

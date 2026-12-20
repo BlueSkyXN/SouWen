@@ -403,7 +403,7 @@ def select_queries(
             if only_set is not None and source_id not in only_set:
                 continue
             if meta["kind"] == "search":
-                domain_queries = queries["domains"][meta["domain"]][:3]
+                domain_queries = meta.get("probes", queries["domains"][meta["domain"]])[:3]
                 for query in domain_queries:
                     plan.append(
                         {

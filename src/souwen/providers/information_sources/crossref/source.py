@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from collections.abc import Sequence, Mapping
@@ -33,65 +32,26 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
-from souwen.providers.runtime_clients.metrics import SourceMetrics, reported_count
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-def _corpus_count(content: str) -> int:
-    count = reported_count(json.loads(content)["message"]["total-results"])
-    if count is None:
-        raise ValueError("invalid works count")
-    return count
+from souwen.platform.provider_spec import search_manifest
 
 
 SOURCE_METRICS = SourceMetrics(
-    unit="works",
-    corpus_url="https://api.crossref.org/works?rows=0",
-    parse_corpus=_corpus_count,
-    query_url="https://api.crossref.org/works",
-    query_field="message.total-results",
+    query=QueryMetric("works", "https://api.crossref.org/works", "message.total-results"),
+    corpus=CorpusMetric("works", "https://api.crossref.org/works?rows=0", "message.total-results"),
 )
 
-
-CROSSREF_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "crossref",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "crossref-search",
-                "capability": "search",
-                "export": "CrossrefSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "crossref-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["api.crossref.org"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["crossref-provider-config-v1"],
-        },
-    }
+CROSSREF_PROVIDER_MANIFEST = search_manifest(
+    "crossref", "CrossrefSearchProvider", ["api.crossref.org"]
 )
 
 

@@ -31,47 +31,35 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import search_manifest
 
-OPENAIRE_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "openaire",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "openaire-search",
-                "capability": "search",
-                "export": "OpenAireSearchProvider",
-                "availability": "always",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "openaire-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": [], "optional_references": ["OPENAIRE_API_KEY"]},
-        "network": {
-            "egress_hosts": ["api.openaire.eu"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["openaire-provider-config-v1"],
-        },
-    }
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric(
+        "research products", "https://api.openaire.eu/graph/v4/research-products", "header.numFound"
+    ),
+    corpus=CorpusMetric(
+        "research products",
+        "https://api.openaire.eu/graph/v4/research-products?page=1&page_size=1",
+        "header.numFound",
+    ),
+)
+
+OPENAIRE_PROVIDER_MANIFEST = search_manifest(
+    "openaire",
+    "OpenAireSearchProvider",
+    ["api.openaire.eu"],
+    optional_secrets=["OPENAIRE_API_KEY"],
+    availability="always",
 )
 
 
@@ -413,9 +401,7 @@ class OpenAireClient:
 
         return SearchResponse(
             query=query,
-            total_results=total
-            if isinstance(total, int) and total >= len(results)
-            else len(results),
+            total_results=reported_count(total),
             page=1,
             per_page=size,
             results=results,
@@ -450,9 +436,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         or not isinstance(results, Sequence)
         or isinstance(results, (str, bytes))
         or len(results) > limit
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
+        or (total is not None and (reported_count(total) is None or total < len(results)))
     ):
         raise ValueError("invalid OpenAIRE response")
     return SearchPage(

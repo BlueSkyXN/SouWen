@@ -61,6 +61,7 @@ class ProviderCount:
     returned: int
     matched: int | None
     status: Literal["reported", "unknown", "unsupported"]
+    relation: Literal["eq", "gte", "estimate"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,7 +304,9 @@ class SearchModuleService:
         page = (
             first_page
             if len(successes) == 1
-            else first_page.model_copy(update={"next_cursor": None, "total": None})
+            else first_page.model_copy(
+                update={"next_cursor": None, "total": None, "total_relation": None}
+            )
         )
         merged = SearchPage(
             items=items,
@@ -325,7 +328,8 @@ class SearchModuleService:
                 status = "reported" if matched is not None else "unknown"
             else:
                 matched, status = None, "unsupported"
-            counts.append(ProviderCount(provider, len(result.items), matched, status))
+            relation = (result.page.total_relation or "eq") if matched is not None else None
+            counts.append(ProviderCount(provider, len(result.items), matched, status, relation))
         return SearchRun(merged, tuple(counts))
 
     async def _run_batch(

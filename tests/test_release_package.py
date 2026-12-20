@@ -15,7 +15,7 @@ VERSION = "3.0.0a6"
 STEM = f"souwen-{VERSION}"
 
 
-def _archives(root: Path, *, omit="", alter=""):
+def _archives(root: Path, *, omit="", alter="", extra=""):
     files = {
         "src/souwen/cli.py": b"# CLI",
         "src/souwen/skills/souwen/SKILL.md": b"# SouWen",
@@ -23,6 +23,8 @@ def _archives(root: Path, *, omit="", alter=""):
         "src/souwen/providers/example/source.py": b"# source",
         "scripts/census/queries.json": b'{"domains": {}}',
     }
+    if extra:
+        files[extra] = b"fixture"
     dist = root / "dist"
     dist.mkdir()
     with (
@@ -33,7 +35,7 @@ def _archives(root: Path, *, omit="", alter=""):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-            if name != omit:
+            if name != omit and name != extra:
                 target = (
                     name.removeprefix("src/")
                     if name.startswith("src/")
@@ -64,4 +66,11 @@ def test_release_packages_match_checkout(tmp_path):
 def test_missing_or_stale_packaged_files_are_rejected(tmp_path, path, operation, message):
     _archives(tmp_path, **{operation: path})
     with pytest.raises(ValueError, match=message):
+        check_files(tmp_path, VERSION)
+
+
+@pytest.mark.parametrize("extra", ["local/snapshot/.env.example", ".env"])
+def test_release_never_includes_local_snapshots_or_dotenv(tmp_path, extra):
+    _archives(tmp_path, extra=extra)
+    with pytest.raises(ValueError, match="开发目录或本地配置"):
         check_files(tmp_path, VERSION)

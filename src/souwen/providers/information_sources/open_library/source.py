@@ -15,6 +15,7 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.book_catalog import BookCatalogBinding, BookCatalogSearchProvider
 from souwen.platform.provider_spec.models import HttpOperation
+from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import (
     Author,
     BookEdition,
@@ -27,43 +28,14 @@ from souwen.providers.runtime_clients.models import (
 from typing import Any, Protocol
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import search_manifest
 
-OPEN_LIBRARY_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "open_library",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "open_library-search",
-                "capability": "search",
-                "export": "OpenLibrarySearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "open-library-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["openlibrary.org"],
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["open-library-provider-config-v1"],
-        },
-    }
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("works", "https://openlibrary.org/search.json", "numFound"),
+)
+
+OPEN_LIBRARY_PROVIDER_MANIFEST = search_manifest(
+    "open_library", "OpenLibrarySearchProvider", ["openlibrary.org"], max_egress="proxy"
 )
 __all__ = ["OPEN_LIBRARY_PROVIDER_MANIFEST"]
 
@@ -299,7 +271,8 @@ class OpenLibraryClient:
         return SearchResponse(
             query=query,
             source="open_library",
-            total_results=total if isinstance(total, int) and total >= 0 else None,
+            total_results=reported_count(total),
+            total_relation="eq" if payload.get("numFoundExact") is True else "estimate",
             page=page,
             per_page=per_page,
             results=results,

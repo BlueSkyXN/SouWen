@@ -30,50 +30,20 @@ from souwen.platform.provider_spi import (
     SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import search_manifest
 
 
-OSTI_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "osti",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "osti-search",
-                "capability": "search",
-                "export": "OstiSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "osti-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["www.osti.gov"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["osti-provider-config-v1"],
-        },
-    }
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("records", "https://www.osti.gov/api/v1/records", "X-Total-Count"),
 )
+
+OSTI_PROVIDER_MANIFEST = search_manifest("osti", "OstiSearchProvider", ["www.osti.gov"])
 
 __all__ = ["OSTI_PROVIDER_MANIFEST"]
 
@@ -101,14 +71,16 @@ _RECORD_URL = "https://www.osti.gov/biblio/"
 
 _YEAR_RE = re.compile(r"^(\d{4})")
 
-_OSTI_ID_RE = re.compile(r"^\d+$")
+_OSTI_ID_RE = re.compile(r"(?:code-)?[0-9]+")
 
 
 class OstiClient:
     """Query OSTI.GOV's official, credential-free records API."""
 
     def __init__(self) -> None:
-        self._client = SouWenHttpClient(base_url=_BASE_URL, source_name="osti")
+        self._client = SouWenHttpClient(
+            base_url=_BASE_URL, source_name="osti", headers={"Accept": "application/json"}
+        )
 
     async def __aenter__(self) -> OstiClient:
         await self._client.__aenter__()
@@ -218,10 +190,7 @@ class OstiClient:
         )
         records = self._records(response.json(), context="search")
         total_value = response.headers.get("x-total-count")
-        try:
-            total_results = int(total_value) if total_value is not None else len(records)
-        except ValueError:
-            total_results = len(records)
+        total_results = reported_count(total_value, digits=True)
 
         return SearchResponse(
             query=query,
@@ -236,7 +205,7 @@ class OstiClient:
         """Fetch and normalize one OSTI record by its official identifier."""
         normalized_id = osti_id.strip() if isinstance(osti_id, str) else ""
         if not _OSTI_ID_RE.fullmatch(normalized_id):
-            raise ValueError("osti_id must be a non-empty numeric OSTI record ID")
+            raise ValueError("osti_id 应为数字编号或 code- 开头的软件编号")
 
         response = await self._client.get(f"/api/v1/records/{normalized_id}")
         if response.status_code == 404:
@@ -272,12 +241,9 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
     results, total = getattr(response, "results", None), getattr(response, "total_results", None)
     if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
         raise ValueError("invalid OSTI search results")
-    if (
-        not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
-        or len(results) > limit
-    ):
+    if (total is not None and (reported_count(total) is None or total < len(results))) or len(
+        results
+    ) > limit:
         raise ValueError("invalid OSTI result total")
     if getattr(response, "page", None) != 1 or getattr(response, "per_page", None) != limit:
         raise ValueError("existing OSTI page does not match canonical request")
@@ -294,7 +260,7 @@ def _item(value: Any, rank: int) -> SearchItem:
         raise ValueError("unexpected existing OSTI paper source")
     raw = getattr(value, "raw", None)
     identifier = raw.get("osti_id") if isinstance(raw, dict) else None
-    if not isinstance(identifier, str) or not identifier.isdecimal():
+    if not isinstance(identifier, str) or _OSTI_ID_RE.fullmatch(identifier) is None:
         raise ValueError("invalid OSTI record identifier")
     parsed = urlsplit(_text(getattr(value, "source_url", None)))
     if (

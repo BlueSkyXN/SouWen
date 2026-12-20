@@ -15,6 +15,12 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spec.research_output import ResearchOutputSearchProvider
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import (
     FundingReference,
     RelatedIdentifier,
@@ -33,44 +39,20 @@ from typing import Any, Protocol
 from urllib.parse import quote
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import search_manifest
 
 
-DATACITE_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "datacite",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "datacite-search",
-                "capability": "search",
-                "export": "DataCiteSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "datacite-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["api.datacite.org"],
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["datacite-provider-config-v1"],
-        },
-    }
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("findable DOIs", "https://api.datacite.org/dois", "meta.total"),
+    corpus=CorpusMetric(
+        "findable DOIs",
+        "https://api.datacite.org/dois?page%5Bsize%5D=0&disable-facets=true",
+        "meta.total",
+    ),
+)
+
+DATACITE_PROVIDER_MANIFEST = search_manifest(
+    "datacite", "DataCiteSearchProvider", ["api.datacite.org"], max_egress="proxy"
 )
 
 __all__ = ["DATACITE_PROVIDER_MANIFEST"]
@@ -348,7 +330,7 @@ class DataCiteClient:
             except ParseError:
                 continue
         meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
-        total = meta.get("total") if isinstance(meta.get("total"), int) else None
+        total = reported_count(meta.get("total"))
         return SearchResponse(
             query=query,
             source="datacite",

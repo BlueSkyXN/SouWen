@@ -54,6 +54,7 @@ class PageInfo(CanonicalModel):
     limit: int = Field(ge=1, le=100)
     next_cursor: str | None = Field(default=None, min_length=1, max_length=2048)
     total: int | None = Field(default=None, ge=0)
+    total_relation: Literal["eq", "gte", "estimate"] | None = None
 
 
 CanonicalErrorCode: TypeAlias = Literal[

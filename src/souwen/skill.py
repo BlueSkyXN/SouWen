@@ -13,7 +13,13 @@ from souwen.cli_output import emit
 _SKILL = Path(__file__).with_name("skills") / "souwen"
 
 
-def _executable() -> Path | None:
+def _executable(*, standalone: bool) -> Path | None:
+    if standalone:
+        # Nuitka 的 sys.executable 指向缓存中的内部程序。Skill 需要用户下载的入口。
+        from shutil import which
+
+        path = Path(which(sys.argv[0]) or sys.argv[0]).absolute()
+        return path if path.is_file() else None
     name = "souwen.exe" if os.name == "nt" else "souwen"
     # pip --user 等安装方式会将入口放在解释器目录之外。
     invoked = Path(sys.argv[0]).absolute()
@@ -23,7 +29,7 @@ def _executable() -> Path | None:
     return executable if executable.is_file() else None
 
 
-def run_skill(args: argparse.Namespace) -> int:
+def run_skill(args: argparse.Namespace, *, standalone: bool = False) -> int:
     if not (_SKILL / "SKILL.md").is_file():
         raise FileNotFoundError("SKILL.md")
     if args.action == "path":
@@ -32,7 +38,7 @@ def run_skill(args: argparse.Namespace) -> int:
     root = (args.dir or Path("~/.agents/skills")).expanduser().absolute()
     destination = root / "souwen"
     files = {p.relative_to(_SKILL): p.read_bytes() for p in _SKILL.rglob("*") if p.is_file()}
-    if executable := _executable():
+    if executable := _executable(standalone=standalone):
         files[Path("cli-path.txt")] = (str(executable) + "\n").encode("utf-8")
     if destination.is_symlink():
         raise FileExistsError

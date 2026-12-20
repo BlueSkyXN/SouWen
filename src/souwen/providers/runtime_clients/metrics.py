@@ -1,22 +1,55 @@
-"""源模块可声明的公开收录量和查询命中数口径。"""
+"""各来源声明的公开统计地址、计量单位和查询响应字段。"""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
 
+def reported_count(value: object, *, digits: bool = False) -> int | None:
+    """只有明确使用数字文本的 XML、HTTP 头等通道允许字符串。"""
+    if (
+        digits
+        and isinstance(value, str)
+        and value.isascii()
+        and value.isdecimal()
+        and len(value) <= 20
+    ):
+        return int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
+@dataclass(frozen=True, slots=True)
+class QueryMetric:
+    unit: str
+    url: str
+    field: str
+
+
+@dataclass(frozen=True, slots=True)
+class CorpusMetric(QueryMetric):
+    parser: Callable[[str], int | None] | None = None
+
+    def parse(self, content: str) -> int | None:
+        if self.parser:
+            return reported_count(self.parser(content))
+        obj = json.loads(content)
+        for key in self.field.split("."):
+            if not isinstance(obj, dict) or obj.get("numFoundExact", True) is not True:
+                return None
+            obj = obj.get(key)
+        return reported_count(obj)
+
+
 @dataclass(frozen=True, slots=True)
 class SourceMetrics:
-    """仅用于有明确总数字段的源。解析器只读取固定公开地址的响应。"""
+    """分开声明全库量和命中量。分项可能重叠，只展示上游给出的数值。"""
 
-    unit: str
-    corpus_url: str
-    parse_corpus: Callable[[str], int]
-    query_url: str
-    query_field: str
+    query: QueryMetric | None = None
+    corpus: CorpusMetric | None = None
+    breakdown: tuple[CorpusMetric, ...] = ()
 
-
-def reported_count(value: object) -> int | None:
-    """缺失或格式异常时保留未知状态，拒绝把布尔值和浮点数转成条数。"""
-    return value if type(value) is int and value >= 0 else None
+    @property
+    def modes(self) -> tuple[str, ...]:
+        return tuple(mode for mode in ("corpus", "query") if getattr(self, mode) is not None)

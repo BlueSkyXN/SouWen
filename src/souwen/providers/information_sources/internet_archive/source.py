@@ -17,6 +17,12 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.book_catalog import BookCatalogBinding, BookCatalogSearchProvider
 from souwen.platform.provider_spec.models import HttpOperation
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import (
     Author,
     BookIdentifier,
@@ -29,43 +35,19 @@ from typing import Any, Protocol
 from urllib.parse import quote
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import search_manifest
 
-INTERNET_ARCHIVE_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "internet_archive",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "internet_archive-search",
-                "capability": "search",
-                "export": "InternetArchiveSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "internet-archive-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["archive.org"],
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["internet-archive-provider-config-v1"],
-        },
-    }
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("text items", "https://archive.org/advancedsearch.php", "response.numFound"),
+    corpus=CorpusMetric(
+        "text items",
+        "https://archive.org/advancedsearch.php?q=mediatype%3Atexts&rows=0&output=json",
+        "response.numFound",
+    ),
+)
+
+INTERNET_ARCHIVE_PROVIDER_MANIFEST = search_manifest(
+    "internet_archive", "InternetArchiveSearchProvider", ["archive.org"], max_egress="proxy"
 )
 __all__ = ["INTERNET_ARCHIVE_PROVIDER_MANIFEST"]
 
@@ -273,7 +255,9 @@ class InternetArchiveClient:
         return SearchResponse(
             query=query,
             source="internet_archive",
-            total_results=total if isinstance(total, int) and total >= 0 else None,
+            total_results=reported_count(total)
+            if body.get("numFoundExact", True) is True
+            else None,
             page=page,
             per_page=per_page,
             results=results,

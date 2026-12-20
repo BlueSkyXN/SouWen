@@ -29,6 +29,7 @@ from souwen.providers.information_sources.europepmc import EuropePmcSearchProvid
 from souwen.providers.information_sources.hal import HalSearchProvider
 from souwen.providers.information_sources.huggingface import HuggingFaceSearchProvider
 from souwen.providers.information_sources.iacr import IacrSearchProvider
+from souwen.providers.information_sources.ietf.source import IetfSearchProvider
 from souwen.providers.information_sources.openalex import OpenAlexSearchProvider
 from souwen.providers.information_sources.openaire import OpenAireSearchProvider
 from souwen.providers.information_sources.osti import OstiSearchProvider
@@ -220,6 +221,19 @@ def _research_output(provider_id: str) -> ResearchOutputResult:
 
 
 DEFINITIONS = (
+    SearchConformanceDefinition(
+        provider_id="ietf",
+        build_provider=lambda client, enabled: IetfSearchProvider(client, enabled=enabled),
+        request=SearchRequest(query="IPv6", domains=("paper",)),
+        success_response={
+            "objects": [
+                {"name": "rfc8200", "title": "IPv6", "type": "/api/v1/name/doctypename/rfc/"}
+            ],
+            "meta": {"total_count": 1},
+        },
+        empty_response={"objects": [], "meta": {"total_count": 0}},
+        invalid_response={"objects": [{"name": "../bad", "type": "rfc"}]},
+    ),
     _definition("arxiv", ArxivSearchProvider, _response("arxiv", _batch_one_paper("arxiv"))),
     _definition(
         "crossref",

@@ -43,6 +43,7 @@ async def test_search_uses_official_q_parameter_and_normalizes_records(httpx_moc
 
     request = httpx_mock.get_request()
     assert request is not None
+    assert request.headers["accept"] == "application/json"
     assert dict(request.url.params) == {"q": "machine learning", "rows": "5", "page": "2"}
     assert response.source == "osti"
     assert response.total_results == 4_148_752
@@ -94,7 +95,18 @@ async def test_search_rejects_invalid_pagination_before_request(rows: int, page:
             await client.search("machine learning", rows=rows, page=page)
 
 
-@pytest.mark.parametrize("osti_id", [" ", "https://www.osti.gov/api/v1/records/3012392", "3012/x"])
+@pytest.mark.parametrize(
+    "osti_id",
+    [
+        " ",
+        "https://www.osti.gov/api/v1/records/3012392",
+        "3012/x",
+        "code-",
+        "code-1/2",
+        "code-1?x",
+        "code-notanid",
+    ],
+)
 async def test_detail_rejects_non_record_id_before_request(osti_id: str):
     async with OstiClient() as client:
         with pytest.raises(ValueError, match="osti_id"):

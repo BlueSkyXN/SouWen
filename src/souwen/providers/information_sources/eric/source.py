@@ -19,48 +19,30 @@ from souwen.platform.provider_spec.models import (
     SearchRequestMapping,
     SearchResponseMapping,
 )
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import search_manifest
 
 
-ERIC_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "eric",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "eric-search",
-                "capability": "search",
-                "export": "EricSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "eric-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled", "max_retries", "timeout_seconds"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["api.ies.ed.gov"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["eric-provider-config-v1"],
-        },
-    }
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("records", "https://api.ies.ed.gov/eric/", "response.numFound"),
+    corpus=CorpusMetric(
+        "records",
+        "https://api.ies.ed.gov/eric/?search=%2A%3A%2A&format=json&rows=1",
+        "response.numFound",
+    ),
+)
+
+ERIC_PROVIDER_MANIFEST = search_manifest(
+    "eric", "EricSearchProvider", ["api.ies.ed.gov"], config_keys=("max_retries", "timeout_seconds")
 )
 
 
@@ -227,7 +209,7 @@ class EricClient:
 
         results = [self._parse_record(item) for item in documents if isinstance(item, dict)]
         total = body.get("numFound")
-        total_results = total if isinstance(total, int) else None
+        total_results = reported_count(total) if body.get("numFoundExact", True) is True else None
         return SearchResponse(
             query=query,
             source="eric",

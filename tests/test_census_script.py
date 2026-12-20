@@ -168,6 +168,17 @@ class TestPlanSelection:
             1 for meta in queries["sources"].values() if meta["kind"] == "search"
         )
 
+    def test_protocol_probes_and_existing_paper_queries(self, queries):
+        plan = census.select_queries(queries, "sources", ["ietf", "arxiv"])
+        assert [row["query"] for row in plan if row["provider"] == "ietf"] == [
+            "Ethernet",
+            "congestion control",
+            "IPv6",
+        ]
+        assert [row["query"] for row in plan if row["provider"] == "arxiv"] == queries["domains"][
+            "paper"
+        ][:3]
+
     def test_only_filter_limits_plan(self, queries):
         plan = census.select_queries(queries, "sources", ["arxiv", "wayback"])
         targets = {entry["target"] for entry in plan}

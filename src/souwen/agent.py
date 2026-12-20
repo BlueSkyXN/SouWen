@@ -54,6 +54,7 @@ class AgentSourceStatus:
     reason: str
     missing_fields: tuple[str, ...] = ()
     supports_stats: bool = False
+    stats_modes: tuple[str, ...] = ()
 
 
 class AgentRuntime:
@@ -144,6 +145,7 @@ class AgentRuntime:
     def sources(self) -> tuple[AgentSourceStatus, ...]:
         items = []
         for item in self._runtime.services.provider_items:
+            metrics = self._metrics.get(item.provider)
             items.append(
                 AgentSourceStatus(
                     id=item.provider,
@@ -152,7 +154,8 @@ class AgentRuntime:
                     availability=item.availability,
                     reason=item.reason,
                     missing_fields=item.missing_fields,
-                    supports_stats=item.provider in self._metrics,
+                    supports_stats=bool(metrics and metrics.modes),
+                    stats_modes=metrics.modes if metrics else (),
                 )
             )
         return tuple(items)
@@ -169,7 +172,11 @@ class AgentRuntime:
         sources = tuple(
             item
             for item in self.sources()
-            if (item.id == provider if provider is not None else item.supports_stats)
+            if (
+                item.id == provider
+                if provider is not None
+                else ("query" if query is not None else "corpus") in item.stats_modes
+            )
             and (domain is None or item.domain == domain)
         )
         if provider is not None and not sources:

@@ -16,6 +16,12 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.book_catalog import BookCatalogBinding, BookCatalogSearchProvider
 from souwen.platform.provider_spec.models import HttpOperation
+from souwen.providers.runtime_clients.metrics import (
+    CorpusMetric,
+    QueryMetric,
+    SourceMetrics,
+    reported_count,
+)
 from souwen.providers.runtime_clients.models import (
     Author,
     BookIdentifier,
@@ -28,43 +34,17 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import search_manifest
 
-LIBRARY_OF_CONGRESS_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "library_of_congress",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "library_of_congress-search",
-                "capability": "search",
-                "export": "LibraryOfCongressSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "library-of-congress-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["www.loc.gov"],
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["library-of-congress-provider-config-v1"],
-        },
-    }
+SOURCE_METRICS = SourceMetrics(
+    query=QueryMetric("book records", "https://www.loc.gov/books/", "pagination.total"),
+    corpus=CorpusMetric(
+        "book records", "https://www.loc.gov/books/?fo=json&c=1", "pagination.total"
+    ),
+)
+
+LIBRARY_OF_CONGRESS_PROVIDER_MANIFEST = search_manifest(
+    "library_of_congress", "LibraryOfCongressSearchProvider", ["www.loc.gov"], max_egress="proxy"
 )
 __all__ = ["LIBRARY_OF_CONGRESS_PROVIDER_MANIFEST"]
 
@@ -218,7 +198,7 @@ class LibraryOfCongressClient:
         return SearchResponse(
             query=query,
             source="library_of_congress",
-            total_results=total if isinstance(total, int) else None,
+            total_results=reported_count(total),
             results=results,
             page=page,
             per_page=per_page,

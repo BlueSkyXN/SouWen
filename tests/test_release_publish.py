@@ -19,10 +19,11 @@ RELEASE_URL = f"https://github.com/{REPO}/releases/tag/{TAG}"
 
 @pytest.fixture
 def files(tmp_path):
-    names = ["souwen-3.0.0a3-py3-none-any.whl", "souwen-3.0.0a3.tar.gz", "SHA256SUMS"]
+    names = [*publish_release._names("3.0.0a3"), "SHA256SUMS"]
     paths = [tmp_path / name for name in names]
     for path in paths:
         path.write_text(path.name, encoding="utf-8")
+    paths[-1].write_text("".join(publish_release._checksum(f) for f in paths[:-1]))
     return paths
 
 
@@ -102,13 +103,13 @@ def test_draft_resume_uploads_missing_asset_before_publication(monkeypatch, file
     monkeypatch.setattr(publish_release, "_api", api)
     monkeypatch.setattr(publish_release, "_verify_tag", verify_tag)
     monkeypatch.setattr(
-        publish_release, "_find_release", lambda *_: _release(files[:2], draft=True)
+        publish_release, "_find_release", lambda *_: _release(files[:-1], draft=True)
     )
 
     assert publish_release.publish(REPO, TAG, COMMIT, True, files[0].parent) == RELEASE_URL
 
     assert gh.call_args_list == [
-        call("release", "upload", TAG, str(files[2]), "--repo", REPO),
+        call("release", "upload", TAG, str(files[-1]), "--repo", REPO),
         call(
             "release",
             "edit",
@@ -142,3 +143,40 @@ def test_existing_published_release_is_read_only(monkeypatch, files, status):
         with pytest.raises(RuntimeError, match="附件"):
             publish_release.publish(REPO, TAG, COMMIT, True, files[0].parent)
     gh.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "missing", "binary-tampered", "wheel-tampered", "receipt-tampered"]
+)
+def test_assemble_only_verified_cli_and_package_files(files, tmp_path, fault):
+    combined = files[-1].read_bytes()
+    files[-1].write_text("".join(publish_release._checksum(f) for f in files[:2]))
+    for path in files[2:-1]:
+        path.with_name(path.name + ".sha256").write_text(publish_release._checksum(path))
+    if fault == "missing":
+        files[2].unlink()
+    elif fault == "binary-tampered":
+        files[2].write_text("wrong version")
+    elif fault == "wheel-tampered":
+        files[0].write_text("wrong version")
+    elif fault == "receipt-tampered":
+        files[2].with_name(files[2].name + ".sha256").write_text("invalid")
+    output = tmp_path / "verified"
+    if fault:
+        with pytest.raises(RuntimeError):
+            publish_release.assemble("3.0.0a3", tmp_path, output)
+        assert not output.exists()
+    else:
+        publish_release.assemble("3.0.0a3", tmp_path, output)
+        assert {p.name for p in output.iterdir()} == {p.name for p in files}
+        assert (output / "SHA256SUMS").read_bytes() == combined
+
+
+def test_published_set_rejects_unexpected_remote_files(monkeypatch, files):
+    release = _release(files, draft=False)
+    release["assets"].append({"name": "other-binary"})
+    monkeypatch.setattr(publish_release, "_find_release", lambda *_: release)
+    monkeypatch.setattr(publish_release, "_verify_tag", lambda *_: "notes")
+    monkeypatch.setattr(publish_release, "_gh", lambda *_: pytest.fail("unexpected write"))
+    with pytest.raises(RuntimeError, match="意外"):
+        publish_release.publish(REPO, TAG, COMMIT, True, files[0].parent)
