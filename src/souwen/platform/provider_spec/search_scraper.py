@@ -68,26 +68,46 @@ async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
 
 
 def _spec(provider_id: str, domain: str) -> ClientSearchSpec:
-    return ClientSearchSpec(provider_id, domain, _invoke, _project(provider_id))
+    return ClientSearchSpec(
+        provider_id,
+        domain,
+        _invoke,
+        web_search_projection(provider_id, strict_page=False, allow_unknown_total=False),
+    )
 
 
-def _project(provider_id: str):
+def web_search_projection(
+    provider_id: str,
+    *,
+    strict_page: bool = True,
+    skip_invalid: bool = False,
+    snippet_limit: int | None = None,
+    allow_unknown_total: bool = True,
+):
     def project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         results = getattr(response, "results", None)
         total = getattr(response, "total_results", None)
         if (
             getattr(response, "source", None) != provider_id
-            or getattr(response, "page", None) not in (None, 1)
+            or getattr(response, "page", None) not in ((1,) if strict_page else (None, 1))
             or not isinstance(results, Sequence)
             or isinstance(results, (str, bytes))
-            or not isinstance(total, int)
-            or isinstance(total, bool)
-            or total < len(results)
+            or (total is None and not allow_unknown_total)
+            or (total is not None and (type(total) is not int or total < len(results)))
             or len(results) > limit
         ):
             raise ValueError("invalid existing scraper search response")
+        items = []
+        for result in results:
+            try:
+                items.append(_item(provider_id, result, len(items) + 1, snippet_limit))
+            except (ValueError, TypeError):
+                if not skip_invalid:
+                    raise
+        if results and not items:
+            raise ValueError("no valid search records")
         return SearchPage(
-            items=tuple(_item(provider_id, value, rank) for rank, value in enumerate(results, 1)),
+            items=tuple(items),
             page=PageInfo(limit=limit, total=total),
             meta=SearchMeta(requested=(provider_id,), succeeded=(provider_id,)),
             context=context,
@@ -96,7 +116,7 @@ def _project(provider_id: str):
     return project
 
 
-def _item(provider_id: str, value: Any, rank: int) -> SearchItem:
+def _item(provider_id: str, value: Any, rank: int, snippet_limit: int | None) -> SearchItem:
     if (
         getattr(value, "source", None) != provider_id
         or not isinstance(getattr(value, "title", None), str)
@@ -112,14 +132,14 @@ def _item(provider_id: str, value: Any, rank: int) -> SearchItem:
         id=f"{provider_id}:{key}",
         title=value.title.strip(),
         url=url,
-        snippet=snippet.strip() or None if isinstance(snippet, str) else None,
+        snippet=snippet.strip()[:snippet_limit] or None if isinstance(snippet, str) else None,
         rank=rank,
         provenance=(Provenance(provider=provider_id, attempt=1, outcome="success"),),
         attributes=SearchAttributes(identifiers=(SearchIdentifier(scheme=provider_id, value=key),)),
     )
 
 
-__all__ = ["ScraperSearchProvider", "canonical_public_url"]
+__all__ = ["ScraperSearchProvider", "canonical_public_url", "web_search_projection"]
 
 
 def client_scraper_spec(
@@ -153,7 +173,31 @@ def scraper_search_manifest(
     optional_secrets: list[str] | None = None,
     max_egress: str = "proxy",
 ) -> ProviderManifest:
-    schema = f"{provider_id.replace('_', '-')}-scraper-provider-config-v1"
+    return search_manifest(
+        provider_id,
+        export,
+        hosts,
+        suffix="-scraper",
+        proxy_supported=proxy_supported,
+        optional_secrets=optional_secrets,
+        max_egress=max_egress,
+    )
+
+
+def search_manifest(
+    provider_id: str,
+    export: str,
+    hosts: list[str],
+    *,
+    max_egress: str = "impersonate",
+    optional_secrets: list[str] | None = None,
+    config_keys: tuple[str, ...] = (),
+    suffix: str = "",
+    availability: str = "configured",
+    proxy_supported: bool = False,
+) -> ProviderManifest:
+    """无需必填凭据的搜索源共用协议版本和配置约定，出口范围仍由各源声明。"""
+    schema = f"{provider_id.replace('_', '-')}{suffix}-provider-config-v1"
     return ProviderManifest.model_validate(
         {
             "schema_version": 2,
@@ -166,13 +210,13 @@ def scraper_search_manifest(
                     "id": f"{provider_id}-search",
                     "capability": "search",
                     "export": export,
-                    "availability": "configured",
+                    "availability": availability,
                 }
             ],
             "configuration": {
                 "schema_reference": schema,
                 "unknown_key_policy": "reject",
-                "non_secret_keys": ["enabled"],
+                "non_secret_keys": ["enabled", *config_keys],
             },
             "secrets": {"references": [], "optional_references": optional_secrets or []},
             "network": {
@@ -192,4 +236,4 @@ def scraper_search_manifest(
     )
 
 
-__all__ += ["client_scraper_spec", "scraper_search_manifest"]
+__all__ += ["client_scraper_spec", "scraper_search_manifest", "search_manifest"]

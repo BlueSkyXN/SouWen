@@ -13,6 +13,8 @@ from .search_scraper import (
     canonical_public_url,
     client_scraper_spec,
     scraper_search_manifest,
+    search_manifest,
+    web_search_projection,
 )
 from .models import (
     AuthDeclaration,
@@ -54,6 +56,8 @@ __all__ = [
     "canonical_public_url",
     "client_scraper_spec",
     "scraper_search_manifest",
+    "search_manifest",
+    "web_search_projection",
     "resolve_provider_inputs",
     "validate_spec_manifest",
     "validate_self_hosted_base_url",

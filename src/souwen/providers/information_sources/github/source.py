@@ -12,8 +12,7 @@ import re
 import time
 
 from souwen.common_runtime.transport.errors import RateLimitError
-from collections.abc import Sequence, Mapping
-from hashlib import sha256
+from collections.abc import Mapping
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.config import get_config, SouWenConfig
@@ -25,58 +24,24 @@ from souwen.platform.provider_spec import (
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
-    PageInfo,
-    Provenance,
-    RequestContext,
-    SearchAttributes,
-    SearchIdentifier,
-    SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
 from souwen.providers.runtime_clients.models import WebSearchResponse, WebSearchResult
 from typing import Any, Protocol
-from urllib.parse import urlsplit, urlunsplit
 
 
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import (
+    search_manifest,
+    web_search_projection,
+    canonical_public_url,
+)
 
-GITHUB_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "github",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "github-search",
-                "capability": "search",
-                "export": "GitHubSearchProvider",
-                "availability": "always",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "github-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": [], "optional_references": ["GITHUB_TOKEN"]},
-        "network": {
-            "egress_hosts": ["api.github.com"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["github-provider-config-v1"],
-        },
-    }
+GITHUB_PROVIDER_MANIFEST = search_manifest(
+    "github",
+    "GitHubSearchProvider",
+    ["api.github.com"],
+    optional_secrets=["GITHUB_TOKEN"],
+    availability="always",
 )
 
 
@@ -208,7 +173,7 @@ class GitHubClient(SouWenHttpClient):
                 continue
             full_name = name.strip()
             try:
-                html_url = _canonical_url(item.get("html_url"))
+                html_url = canonical_public_url(item.get("html_url"))
             except ValueError:
                 continue
             description = item.get("description")
@@ -269,81 +234,7 @@ async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
     return await client.search(request.query, max_results=limit)
 
 
-def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    results, total = getattr(response, "results", None), getattr(response, "total_results", None)
-    if (
-        getattr(response, "source", None) != _PROVIDER_ID
-        or getattr(response, "page", None) != 1
-        or not isinstance(results, Sequence)
-        or isinstance(results, (str, bytes))
-        or len(results) > limit
-        or not isinstance(total, int)
-        or isinstance(total, bool)
-        or total < len(results)
-    ):
-        raise ValueError("invalid existing web search response")
-    items = []
-    for result in results:
-        try:
-            items.append(_item(result, len(items) + 1))
-        except (ValueError, TypeError):
-            continue
-    if results and not items:
-        raise ValueError("no valid repository records")
-    return SearchPage(
-        items=tuple(items),
-        page=PageInfo(limit=limit, total=total),
-        meta=SearchMeta(requested=(_PROVIDER_ID,), succeeded=(_PROVIDER_ID,)),
-        context=context,
-    )
-
-
-def _item(result: Any, rank: int) -> SearchItem:
-    if (
-        getattr(result, "source", None) != _PROVIDER_ID
-        or not isinstance(getattr(result, "title", None), str)
-        or not result.title.strip()
-    ):
-        raise ValueError("invalid existing web result")
-    url = _canonical_url(getattr(result, "url", None))
-    identifier = sha256(url.encode("utf-8")).hexdigest()
-    return SearchItem(
-        id=f"{_PROVIDER_ID}:{identifier}",
-        title=result.title.strip(),
-        url=url,
-        snippet=_optional_text(getattr(result, "snippet", None)),
-        rank=rank,
-        provenance=(Provenance(provider=_PROVIDER_ID, attempt=1, outcome="success"),),
-        attributes=SearchAttributes(
-            identifiers=(SearchIdentifier(scheme=_PROVIDER_ID, value=identifier),)
-        ),
-    )
-
-
-def _canonical_url(value: Any) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError("missing record URL")
-    parsed = urlsplit(value.strip())
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-    ):
-        raise ValueError("invalid record URL")
-    host = parsed.hostname.lower()
-    netloc = host if parsed.port is None else f"{host}:{parsed.port}"
-    return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", parsed.query, ""))
-
-
-def _optional_text(value: Any) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError("invalid snippet")
-    return value.strip()[:500] or None
-
-
+_project = web_search_projection(_PROVIDER_ID, skip_invalid=True, snippet_limit=500)
 _SPEC = ClientSearchSpec(_PROVIDER_ID, "code", _invoke, _project)
 
 __all__ = ["GitHubClientProtocol", "GitHubSearchProvider"]
