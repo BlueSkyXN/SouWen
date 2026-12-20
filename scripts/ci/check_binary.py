@@ -16,6 +16,24 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def isolated_environment(home: Path, bindir: Path) -> dict[str, str]:
+    env = {
+        key: os.environ[key]
+        for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+        if key in os.environ
+    }
+    for key in ("HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "XDG_CACHE_HOME"):
+        env[key] = str(home)
+    # Windows 的单文件启动器通过系统已知文件夹查找缓存。临时用户也需要
+    # USERPROFILE 下真实存在的 AppData 目录，单独设置环境变量不够。
+    for key, folder in (("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")):
+        path = home / "AppData" / folder
+        path.mkdir(parents=True, exist_ok=True)
+        env[key] = str(path)
+    env.update(PATH=str(bindir), LANG="en_US.UTF-8", PYTHONNOUSERSITE="1")
+    return env
+
+
 def check(binary: Path, version: str, *, live: bool) -> None:
     from souwen.providers.catalog import source_modules
 
@@ -26,27 +44,7 @@ def check(binary: Path, version: str, *, live: bool) -> None:
         bindir.mkdir()
         entry = bindir / binary.name
         shutil.copy2(binary, entry)
-        env = {
-            key: os.environ[key]
-            for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
-            if key in os.environ
-        }
-        env.update(
-            {
-                k: str(home)
-                for k in (
-                    "HOME",
-                    "USERPROFILE",
-                    "APPDATA",
-                    "LOCALAPPDATA",
-                    "TMPDIR",
-                    "TEMP",
-                    "TMP",
-                    "XDG_CACHE_HOME",
-                )
-            }
-        )
-        env.update(PATH=str(bindir), LANG="en_US.UTF-8", PYTHONNOUSERSITE="1")
+        env = isolated_environment(home, bindir)
 
         def run(*args: str, code: int = 0) -> str:
             proc = subprocess.run(

@@ -6,7 +6,7 @@ import sys
 import pytest
 import yaml
 
-from scripts.ci import build_cli, publish_release
+from scripts.ci import build_cli, check_binary, publish_release
 from souwen import cli
 
 
@@ -31,6 +31,17 @@ def test_wrong_arch_stops_before_compilation(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="runner"):
         build_cli.build(tmp_path / "build", "souwen-linux-amd64", 2)
     assert not (tmp_path / "build").exists()
+
+
+def test_binary_smoke_builds_an_isolated_windows_profile(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "host-packages")
+    monkeypatch.setenv("LOCALAPPDATA", "host-cache")
+    env = check_binary.isolated_environment(tmp_path, tmp_path / "bin")
+    assert env["USERPROFILE"] == env["HOME"] == str(tmp_path)
+    assert env["PATH"] == str(tmp_path / "bin") and "PYTHONPATH" not in env
+    for key, folder in (("LOCALAPPDATA", "Local"), ("APPDATA", "Roaming")):
+        path = Path(env[key])
+        assert path == tmp_path / "AppData" / folder and path.is_dir()
 
 
 def test_binary_workflow_checks_every_public_target_and_limits_write_permissions():
