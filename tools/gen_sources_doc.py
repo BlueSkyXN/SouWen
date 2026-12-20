@@ -2,7 +2,7 @@
 """Render docs/sources.md from a census sources.json report (P4, SPEC 8).
 
 Usage: python3 tools/gen_sources_doc.py --census reports/warp-on/sources.json \
-           [--census-fallback reports-fallback/.../sources.json] --write docs/sources.md
+           [--census reports/warp-off/sources.json] --write docs/sources.md
 
 The raw probes are kept intact. Disabled or unconfigured sources are marked SKIP.
 Sources that need a free API key stay unavailable with zero keys configured,

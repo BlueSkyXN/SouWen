@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import httpx
@@ -183,6 +184,7 @@ class WaybackClient(BaseScraper):
             )
             if resp.status_code == 429:
                 HttpTransport._check_response(resp)
+            resp.raise_for_status()
             return resp.json() or {}
 
     async def check_availability(
@@ -374,24 +376,24 @@ class WaybackClient(BaseScraper):
             )
 
         try:
-            # Step 1: 查询最新可用快照（archive.org 域名下的 JSON API）
-            avail_data = await self._check_availability(url, timeout=timeout)
-            closest = (avail_data.get("archived_snapshots") or {}).get("closest") or {}
+            # Availability 有时返回空记录或网关错误，CDX 仍能查到同一 URL 的成功 HTML。
+            try:
+                data = await self._check_availability(url, timeout=min(timeout, 6.0))
+            except httpx.HTTPStatusError as exc:
+                if (
+                    exc.response.status_code not in {500, 502, 503, 504}
+                    or "retry-after" in exc.response.headers
+                ):
+                    raise
+                data = {}
+            except (httpx.TimeoutException, httpx.NetworkError, json.JSONDecodeError):
+                data = {}
+            closest = (data.get("archived_snapshots") or {}).get("closest") or {}
             snapshot_url = closest.get("url") or ""
             timestamp = closest.get("timestamp") or ""
-
-            # 无可用快照（无 closest 或 available=False）
-            if not snapshot_url or not closest.get("available", False):
-                return FetchResult(
-                    url=url,
-                    final_url=url,
-                    source=self.PROVIDER_NAME,
-                    error="该 URL 无存档快照",
-                    raw={"provider": "wayback"},
-                )
-
-            # Availability 会把 204/205 也标为 available，这些记录没有可读正文。
-            if str(closest.get("status")) in {"204", "205"}:
+            if closest and not closest.get("available"):
+                raise ValueError("该 URL 无可用存档快照")
+            if not snapshot_url or str(closest.get("status")) in {"204", "205"}:
                 timestamp = await self._last_html_capture(url, timeout)
                 if not timestamp:
                     raise ValueError("该 URL 没有可用的 HTML 存档")

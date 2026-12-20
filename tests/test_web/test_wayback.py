@@ -626,3 +626,72 @@ async def test_save_page_http_error_no_snapshot(httpx_mock: HTTPXMock):
     assert resp.snapshot_url is None
     assert resp.error is not None
     assert "429" in resp.error
+
+
+@pytest.mark.parametrize("failure", ["no_closest", "bad_json", "gateway", "timeout"])
+async def test_fetch_consults_exact_html_index_when_availability_is_inconclusive(
+    httpx_mock, mock_public_dns, monkeypatch, failure
+):
+    from unittest.mock import AsyncMock
+
+    url = "https://example.org/news?a=2"
+    if failure == "timeout":
+        httpx_mock.add_exception(httpx.ReadTimeout("slow"), url=AVAILABILITY_URL_PATTERN)
+    elif failure == "bad_json":
+        httpx_mock.add_response(url=AVAILABILITY_URL_PATTERN, content=b'{"url":')
+    elif failure == "gateway":
+        httpx_mock.add_response(url=AVAILABILITY_URL_PATTERN, status_code=502)
+    else:
+        httpx_mock.add_response(
+            url=AVAILABILITY_URL_PATTERN, json={"url": url, "archived_snapshots": {}}
+        )
+    stamp = "20250505000000"
+    httpx_mock.add_response(
+        url=CDX_URL_PATTERN, json=[CDX_FIELDS[1:5], [stamp, url, "text/html", "200"]]
+    )
+    html = "<html><article><p>" + "Archived news. " * 70 + "</p></article></html>"
+    download = AsyncMock(return_value=httpx.Response(200, text=html))
+    async with WaybackClient() as client:
+        monkeypatch.setattr(client, "_fetch", download)
+        result = await client.fetch(url)
+    assert not result.error and result.source == "wayback" and "Archived news" in result.content
+    assert result.raw["timestamp"] == stamp
+    assert len(httpx_mock.get_requests()) == 2
+    download.assert_awaited_once_with(f"https://web.archive.org/web/{stamp}id_/{url}")
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 451, 503])
+async def test_archive_denial_and_retry_after_do_not_trigger_index_lookup(
+    httpx_mock, mock_public_dns, monkeypatch, status
+):
+    from unittest.mock import AsyncMock
+
+    headers = {"Retry-After": "41"} if status in (429, 503) else {}
+    httpx_mock.add_response(url=AVAILABILITY_URL_PATTERN, status_code=status, headers=headers)
+    async with WaybackClient() as client:
+        lookup, download = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(client, "_last_html_capture", lookup)
+        monkeypatch.setattr(client, "_fetch", download)
+        result = await client.fetch("https://example.org/story")
+    assert result.error
+    lookup.assert_not_awaited()
+    download.assert_not_awaited()
+    if status == 429:
+        assert result.raw["status_code"] == 429 and result.raw["retry_after"] == 41
+
+
+async def test_explicitly_unavailable_snapshot_is_respected(
+    httpx_mock, mock_public_dns, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    httpx_mock.add_response(
+        url=AVAILABILITY_URL_PATTERN,
+        json={"archived_snapshots": {"closest": {"available": False, "status": "403"}}},
+    )
+    async with WaybackClient() as client:
+        lookup = AsyncMock()
+        monkeypatch.setattr(client, "_last_html_capture", lookup)
+        result = await client.fetch("https://example.org/private")
+    assert result.error and not result.content
+    lookup.assert_not_awaited()

@@ -529,3 +529,38 @@ async def test_failed_fallback_reports_final_provider():
             ExecutionContext.with_timeout(5),
         )
     assert caught.value.provider_id == "archive"
+
+
+@pytest.mark.parametrize("mode", ["default", "explicit", "disabled", "configured", "none"])
+async def test_default_fetch_reserves_time_only_for_an_eligible_fallback(mode):
+    seen = []
+
+    class Manager(_Manager):
+        async def execute(self, adapter_id, request, request_context, execution):
+            seen.append((adapter_id, execution.deadline_monotonic))
+            if adapter_id == "builtin-fetch" and mode == "default":
+                raise ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED)
+            return await super().execute(adapter_id, request, request_context, execution)
+
+    service = FetchModuleService(
+        Manager(),
+        provider_timeouts={"builtin-fetch": 29} if mode == "configured" else {},
+        last_resort_providers=() if mode == "none" else (("archive", "archive-fetch"),),
+        unavailable_adapters=frozenset({"archive-fetch"}) if mode == "disabled" else frozenset(),
+    )
+    explicit = (ProviderRef(kind="fetch", id="builtin-fetch"),) if mode == "explicit" else None
+    parent = ExecutionContext.with_timeout(30)
+    result = await service.fetch(
+        FetchRequest(targets=("https://example.org/story",), providers=explicit),
+        RequestContext(request_id="fallback-time"),
+        parent,
+    )
+    if mode == "default":
+        assert [item[0] for item in seen] == ["builtin-fetch", "archive-fetch"]
+        assert seen[1][1] == parent.deadline_monotonic
+        assert 7.9 < seen[1][1] - seen[0][1] <= 8.1
+        assert result.items[0].provenance[-1].provider == "archive"
+    elif mode == "configured":
+        assert 0 < parent.deadline_monotonic - seen[0][1] <= 1.1
+    else:
+        assert seen == [("builtin-fetch", parent.deadline_monotonic)]

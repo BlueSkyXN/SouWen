@@ -168,10 +168,12 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 - `sources.<id>.proxy` 控制支持代理的源在升级出口时使用的代理。`inherit` 继承全局配置，
   `none` 禁用代理，也可指定代理地址。浏览器上游支持 SOCKS5。
 - `sources.<id>.timeout` 限制单源尝试的秒数。`builtin-fetch` 的静态请求与浏览器渲染
-  共用这段时间。禁用该源后，浏览器也不会代它抓取。
+  共用这段时间。启用后备源且未单独指定超时时，默认抓取为后备源预留最多 8 秒。
+  禁用 `builtin-fetch` 后，浏览器也停止参与抓取。
 
 - `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave。Yahoo 国际站仍可用 `--provider yahoo` 点名。已有自定义顺序继续生效。
 - `news` 默认使用 Google 新闻、Bing 新闻和 DuckDuckGo News。Bing 新闻会提取 RSS 中的报道链接，Google 新闻链接可能经聚合页跳转。
+  从 3.0 升级时，如果保留了自己的 `search_defaults.news` 列表，可以在其中加入 `bing_news`。
 - `patent` 和 `videos` 默认候选为空。配置对应的免费凭据、启用源，并将源名填进模板的
   `search_defaults.patent` 或 `search_defaults.videos`，才可按领域搜索。
 - `souwen doctor` 检查本地配置和可用源。用 `souwen doctor --live --only google_news` 联网检查指定源。

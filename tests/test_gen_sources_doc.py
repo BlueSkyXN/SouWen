@@ -1,8 +1,8 @@
 """`tools/gen_sources_doc.py` 的确定性回归。
 
 PRD 成功标准第 4 条要求仓库里每个保留源在最近一次体检里都有结果，
-`docs/sources.md` 由体检生成。零 Key 镜像里需免费 Key 的源没有探测
-结果，必须显式列为 NOT PROBED，而不是从分母里消失。
+`docs/sources.md` 由体检生成。缺配置和已禁用的来源列为 SKIP，
+缺少目录信息的旧报告中，未覆盖的来源列为 NOT PROBED。
 """
 
 from __future__ import annotations

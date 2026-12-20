@@ -158,11 +158,13 @@ The retired `semantic_scholar` entry in a paper list is skipped with a warning.
   Use `inherit` for the global setting, `none` to disable proxies, or an explicit URL.
   Browser requests support a SOCKS5 upstream.
 - `sources.<id>.timeout` limits one source attempt in seconds. Static retrieval and
-  browser rendering share the same `builtin-fetch` budget. Disabling this source also
+  browser rendering share the same `builtin-fetch` budget. With a fallback available and
+  no per-source timeout, the default fetch reserves up to eight seconds for fallback. Disabling this source also
   disables its browser fallback.
 
 - `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave supplements sparse results. Use `--provider yahoo` to request Yahoo explicitly. Custom lists keep their order.
 - `news` uses Google News, Bing News and DuckDuckGo News. Bing News extracts article links from RSS. Google News links may redirect.
+  If you keep a custom `search_defaults.news` list when upgrading from 3.0, add `bing_news` to include the new source.
 - `patent` and `videos` have empty default lists. Configure the free credentials, enable
   the provider and add its ID to `search_defaults.patent` or `search_defaults.videos`.
 - Run `souwen doctor` to check local settings or `souwen doctor --live --only google_news`
