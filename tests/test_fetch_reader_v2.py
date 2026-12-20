@@ -296,9 +296,17 @@ async def test_same_url_concurrent_read_uses_one_snapshot_and_reports_upstream_l
     assert "250001-250000" not in format_fetch_page(await read(250000))
 
 
-async def test_login_interstitial_is_not_cached_or_returned():
+@pytest.mark.parametrize(
+    ("title", "notice"),
+    [
+        ("Sign in to continue", "x" * 600),
+        (None, "## 环境异常\n\n当前环境异常，完成验证后即可继续访问。\n\n去验证"),
+        ("微信公众平台", "当前环境异常，完成验证后即可继续访问。 去验证"),
+    ],
+)
+async def test_interstitial_is_not_cached_or_returned(title, notice):
     url = "https://example.com/article"
-    module = _FakeModule(_result(url, "x" * 600, title="Sign in to continue"))
+    module = _FakeModule(_result(url, notice, title=title))
     reader = _reader(module)
     with pytest.raises(ProviderError):
         await reader.read(url, context=_context(), execution=_execution())
@@ -315,12 +323,21 @@ async def test_login_interstitial_is_not_cached_or_returned():
         "404 Not Found: meaning and examples",
         "CAPTCHA - Wikipedia",
         "Access denied when connecting to a database",
+        "环境异常时，如何定位网络问题",
     ],
 )
 async def test_technical_headings_are_not_block_pages(title):
     url = "https://example.org/docs"
     body = f"# {title}\n\n" + "The following examples explain the response. " * 20
     module = _FakeModule(_result(url, body, title=title))
+    page = await _reader(module).read(url, context=_context(), execution=_execution())
+    assert page.content == body
+
+
+async def test_article_quoting_a_verification_prompt_remains_readable():
+    url = "https://example.org/help"
+    body = "环境异常\n\n遇到「当前环境异常，完成验证后即可继续访问」的提示时，请先检查网络。"
+    module = _FakeModule(_result(url, body, title="环境异常"))
     page = await _reader(module).read(url, context=_context(), execution=_execution())
     assert page.content == body
 

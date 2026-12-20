@@ -14,6 +14,8 @@ _NOTICE = re.compile(
     r"|click the button below to continue shopping"
     r"|sorry, you have been blocked|there was a problem providing the content you requested"
     r"|page not found(?:$|[.!|])|error page$|sorry\s+something went wrong on our end"
+    r"|(?:微信公众平台[\s#*]+)?(?:环境异常[\s#*]+)?当前环境异常[，,\s]+"
+    r"完成验证后(?:即可|可)?继续访问(?:[。！!\s]|$)"
     r"|请完成安全验证|请验证您是真人|请先登录后继续|访问受限(?:[，。 ]|$))",
     re.IGNORECASE,
 )
