@@ -79,6 +79,12 @@ def check(binary: Path, version: str, *, live: bool) -> None:
             or "mcp" in help_text
         ):
             raise ValueError("单文件命令清单异常")
+        notices = run("--licenses").lower()
+        if not all(
+            name in notices
+            for name in ("cpython ", f"souwen {version}", "curl_cffi ", "lxml ", "nuitka ")
+        ):
+            raise ValueError("单文件缺少运行时或依赖包的许可声明")
         sources = data("sources")["sources"]
         catalog = source_modules()
         if sorted(s["id"] for s in sources) != sorted(catalog):

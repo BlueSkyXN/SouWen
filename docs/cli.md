@@ -18,7 +18,7 @@
 
 在 macOS 或 Linux 上，把下载的文件改名为 `souwen`，运行 `chmod +x souwen` 和 `./souwen --version`。Windows 上把文件改名为 `souwen.exe`，运行 `.\souwen.exe --version`。将文件放到 PATH 中的固定目录，再安装 Skill。
 
-Linux 构建使用 Ubuntu 22.04 和 glibc。macOS 和 Windows 构建未使用开发者证书签名，系统可能提示来源未经验证。发布页提供 `SHA256SUMS`。如组织只允许安装签名应用，可选下方的 Python 方式。单文件不带 MCP、HTTP 服务、浏览器或 WARP。
+Linux 构建使用 Ubuntu 22.04 和 glibc。macOS 和 Windows 构建未使用开发者证书签名，系统可能提示来源未经验证。发布页提供 `SHA256SUMS`。使用 `souwen --licenses` 可离线查看解释器和 Python 包附带的许可声明。如组织只允许安装签名应用，可选下方的 Python 方式。单文件不带 MCP、HTTP 服务、浏览器或 WARP。
 
 ### Python 包与可选服务
 

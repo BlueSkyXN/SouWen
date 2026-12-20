@@ -39,6 +39,12 @@ def _options(parser: argparse.ArgumentParser, *, output: bool = True, config: bo
         )
 
 
+class _Licenses(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(Path(__file__).with_name("NOTICES.txt").read_text(encoding="utf-8"))
+        parser.exit()
+
+
 def build_parser(*, standalone: bool = False) -> argparse.ArgumentParser:
     parser = _Parser(
         prog="souwen",
@@ -46,6 +52,10 @@ def build_parser(*, standalone: bool = False) -> argparse.ArgumentParser:
         epilog='示例  souwen search "ethernet" --provider arxiv --stats --json',
     )
     parser.add_argument("--version", action="version", version=f"souwen {__version__}")
+    if standalone:
+        parser.add_argument(
+            "--licenses", action=_Licenses, nargs=0, help="显示随单文件分发的许可证和声明"
+        )
     _options(parser)
     sub = parser.add_subparsers(dest="command", required=True)
     search = sub.add_parser("search", help="搜索并对多源结果去重排序")

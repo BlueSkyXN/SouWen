@@ -142,11 +142,17 @@ jobs:
           path: packages/
       - name: Install the tested wheel and compiler
         run: |
-          python -m pip install "packages/souwen-${VERSION}-py3-none-any.whl[tls,web]" "Nuitka==4.4.4" ordered-set zstandard "urllib3[socks]"
+          python -m venv cli-env
+          py=cli-env/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then py=cli-env/Scripts/python.exe; fi
+          echo "CLI_PYTHON=$py" >> "$GITHUB_ENV"
+          "$py" -m pip install "packages/souwen-${VERSION}-py3-none-any.whl[tls,web]" "Nuitka==4.4.4" ordered-set zstandard "urllib3[socks]"
       - name: Compile standalone CLI
-        run: python -I scripts/ci/build_cli.py "$TARGET" --out binary
+        run: |
+          "$CLI_PYTHON" -I scripts/ci/build_cli.py "$TARGET" --out binary
       - name: Test the executable in isolation and query public sources
-        run: python -I scripts/ci/check_binary.py "binary/$TARGET" "$VERSION" --live --record
+        run: |
+          "$CLI_PYTHON" -I scripts/ci/check_binary.py "binary/$TARGET" "$VERSION" --live --record
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: cli-${{ matrix.target }}
