@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-__version__ = "3.2.0"
+__version__ = "3.3.0"
 __all__ = ["__version__", "fetch", "get_agent_runtime", "search"]
 
 if TYPE_CHECKING:

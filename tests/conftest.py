@@ -85,6 +85,10 @@ def _isolate_real_config_environment(monkeypatch, tmp_path):
         "SOUWEN_GUEST_ENABLED",
         "SOUWEN_PROXY",
         "SOUWEN_PROXY_POOL",
+        "SOUWEN_INTERFACE",
+        "SOUWEN_EGRESS_IP",
+        "SOUWEN_DNS_SERVERS",
+        "SOUWEN_HOSTS",
         "SOUWEN_WARP_PROXY_USERNAME",
         "SOUWEN_WARP_PROXY_PASSWORD",
     ):

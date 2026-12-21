@@ -7,7 +7,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.2.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0)
+[![Version](https://img.shields.io/badge/version-3.3.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0)
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
@@ -19,7 +19,7 @@
 
 ## CLI and Agent Skill
 
-Download the standalone CLI for your platform from [v3.2.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0).
+Download the standalone CLI for your platform from [v3.3.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0).
 On macOS and Linux, rename it to `souwen`, run `chmod +x souwen` and put it on your PATH.
 On Windows, use `souwen.exe`. The binary includes a Python runtime, TLS support and text extraction.
 It unpacks to a per-user cache on first use. The wheel provides the Python API and optional services.
@@ -77,7 +77,7 @@ stdio (Claude Code, Codex, and other hosts):
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -132,12 +132,12 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Install & deploy
 
-Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0).
+Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0).
 
 To install the base package from source, run `python -m pip install .` at the repository root.
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl"
 python -m pip install "souwen[tls] @ ${wheel_url}"              # CLI with TLS support
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
@@ -157,6 +157,7 @@ candidate table matches a previous template with an empty `images` entry, SouWen
 uses the current defaults without rewriting the file. Custom lists retain their order.
 The retired `semantic_scholar` entry in a paper list is skipped with a warning.
 
+- Use `--interface`, `--egress-ip`, `--dns-server` and `--hosts` to select a local interface, source address, DNS servers and hostname mappings. Run `souwen config check` to verify local binding. See the [network options](docs/cli.md#指定出站网卡源-ipdns-和-hosts) and [source guide](docs/source-guide.md) in Chinese.
 - For proxy-capable sources, `sources.<id>.proxy` selects the proxy for fallback.
   Use `inherit` for the global setting, `none` to disable proxies, or an explicit URL.
   Browser requests support a SOCKS5 upstream.
@@ -168,7 +169,7 @@ The retired `semantic_scholar` entry in a paper list is skipped with a warning.
 - `web` starts with Yahoo! JAPAN, 360 Search and Baidu. Brave supplements sparse results. Use `--provider yahoo` to request Yahoo explicitly. Custom lists keep their order.
 - `news` uses Google News, Bing News and DuckDuckGo News. Bing News extracts article links from RSS. Google News links may redirect.
   If you keep a custom `search_defaults.news` list when upgrading from 3.0, add `bing_news` to include the new source.
-- `patent` and `videos` have empty default lists. Configure the free credentials, enable
+- `patent` and `videos` have empty default lists. Configure the required credentials, enable
   the provider and add its ID to `search_defaults.patent` or `search_defaults.videos`.
 - Run `souwen doctor` to check local settings or `souwen doctor --live --only google_news`
   to check a source over the network.

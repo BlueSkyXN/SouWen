@@ -10,6 +10,16 @@ from scripts.ci import build_cli, check_binary, publish_release
 from souwen import cli
 
 
+def test_binary_help_distinguishes_dns_server_from_service_commands():
+    standalone = cli.build_parser(standalone=True).format_help()
+    assert "--dns-server" in standalone
+    check_binary.check_help(standalone)
+    with pytest.raises(ValueError, match="命令清单"):
+        check_binary.check_help(cli.build_parser().format_help())
+    with pytest.raises(ValueError, match="网络选项"):
+        check_binary.check_help(standalone.replace("--hosts", "--other"))
+
+
 @pytest.mark.parametrize(
     ("system", "cpu", "name"),
     [

@@ -17,6 +17,8 @@ from urllib.parse import urljoin, urlparse, urlsplit
 import httpx
 
 from souwen import __version__
+from souwen.common_runtime.egress.httpx_network import network_options
+from souwen.common_runtime.egress.network import current_network, network_scope
 from souwen.common_runtime.security import (
     ResolvedFetchTarget,
     resolve_fetch_target as resolve_fetch_target,
@@ -225,34 +227,10 @@ except ImportError:
 
 
 class BaseScraper:
-    """所有爬虫的基类 — 强制礼貌爬取 + TLS 指纹模拟 + 自适应限速
+    """爬虫请求共用的限速、退避、指纹和网络出口。
 
-    功能特性：
-    - 优先使用 curl_cffi（Chrome TLS 指纹），回退到 httpx
-    - 所有请求自带完整浏览器指纹头（Sec-CH-UA 系列）
-    - 礼貌延迟：请求间随机间隔 + 被限流时指数退避
-    - 自动重试：指数退避，重试间隔从 2s 增长到 120s
-    - 支持代理和频道自定义请求头
-
-    Args:
-        min_delay: 请求最小间隔（秒），默认 2.0
-        max_delay: 请求最大间隔（秒），默认 5.0
-        max_retries: 最大重试次数，默认 3
-        use_curl_cffi: 是否使用 curl_cffi（None 自动检测）
-
-    Attributes:
-        _backoff_multiplier: 自适应退避系数，被 429 时翻倍（上限 16x），成功时逐步回落 * 0.8
-        _fingerprint: 浏览器指纹（User-Agent、Sec-CH-UA 系列头）
-        _use_curl_cffi: 是否使用 curl_cffi
-        _curl_session: curl_cffi AsyncSession（若启用）
-        _httpx_client: httpx AsyncClient（若使用 httpx）
-
-    HTTP 后端选择优先级：
-        1. 显式参数 use_curl_cffi
-        2. 频道配置 sources.<name>.http_backend
-        3. 旧版全局配置 http_backend.<name>
-        4. 全局默认 default_http_backend
-        5. 自动检测（curl_cffi 可用则用，否则 httpx）
+    后端按显式参数、频道配置、按源配置、全局默认值、自动检测的顺序选取。
+    处理外部传入的 URL 时始终逐跳校验并固定 IP。
     """
 
     def __init__(
@@ -269,6 +247,7 @@ class BaseScraper:
         self._last_response_at: float | None = None
         self._fingerprint = get_random_fingerprint()
         config = get_config()
+        self._network = current_network(config)
         source_name = getattr(self, "ENGINE_NAME", None)
         channel_overrides = source_channel_overrides_enabled()
         reviewed_timeout = reviewed_source_timeout_seconds()
@@ -318,7 +297,8 @@ class BaseScraper:
             config.resolve_headers(source_name) if source_name and channel_overrides else {}
         )
 
-        self._use_curl_cffi = use_curl_cffi
+        # 指定出站线路时，显式上游代理统一由带绑定的 HTTPX 连接池接管。
+        self._use_curl_cffi = use_curl_cffi and not (proxy and self._network.enabled)
         self._follow_redirects = follow_redirects
         self._proxy = proxy
         self._request_timeout = request_timeout
@@ -345,16 +325,11 @@ class BaseScraper:
 
         if self._use_curl_cffi and _HAS_CURL_CFFI:
             logger.info("使用 curl_cffi (impersonate=%s)", self._fingerprint.impersonate)
-            self._curl_session = CurlAsyncSession(
-                impersonate=self._fingerprint.impersonate,
-                proxy=proxy,
-                trust_env=False,
-                timeout=request_timeout,
-            )
+            self._curl_session = self._new_curl_session(proxy)
         else:
             self._httpx_client = httpx.AsyncClient(
                 timeout=httpx.Timeout(request_timeout),
-                proxy=proxy,
+                **network_options(self._network, proxy),
                 trust_env=False,
                 follow_redirects=follow_redirects,
             )
@@ -771,33 +746,36 @@ class BaseScraper:
         if self._level_httpx_direct is None:
             self._level_httpx_direct = httpx.AsyncClient(
                 timeout=httpx.Timeout(self._request_timeout),
-                proxy=None,
+                **network_options(self._network),
                 trust_env=False,
                 follow_redirects=self._follow_redirects,
             )
         return self._level_httpx_direct
 
-    def _lazy_curl(self, *, proxy: str | None):
-        """按需构建 curl_cffi 会话；未安装时返回 None 交由调用方回退 httpx。"""
+    def _new_curl_session(self, proxy):
+        options = {}
+        if self._network.enabled:
+            from curl_cffi import CurlOpt
 
-        if not _HAS_CURL_CFFI:
+            # 防止旧版 libcurl 沿用 NO_PROXY 绕过本机绑定出口。
+            options["curl_options"] = {CurlOpt.NOPROXY: b""}
+        return CurlAsyncSession(
+            impersonate=self._fingerprint.impersonate,
+            proxy=proxy,
+            trust_env=False,
+            timeout=self._request_timeout,
+            **options,
+        )
+
+    def _lazy_curl(self, *, proxy: str | None):
+        if not _HAS_CURL_CFFI or (proxy and self._network.enabled):
             return None
         if proxy is None:
             if self._level_curl_no_proxy is None:
-                self._level_curl_no_proxy = CurlAsyncSession(
-                    impersonate=self._fingerprint.impersonate,
-                    proxy=None,
-                    trust_env=False,
-                    timeout=self._request_timeout,
-                )
+                self._level_curl_no_proxy = self._new_curl_session(None)
             return self._level_curl_no_proxy
         if self._level_curl_proxy is None:
-            self._level_curl_proxy = CurlAsyncSession(
-                impersonate=self._fingerprint.impersonate,
-                proxy=proxy,
-                trust_env=False,
-                timeout=self._request_timeout,
-            )
+            self._level_curl_proxy = self._new_curl_session(proxy)
         return self._level_curl_proxy
 
     async def _fetch_with_safe_redirects(
@@ -934,6 +912,21 @@ class BaseScraper:
 
         raise SourceUnavailableError(f"重定向次数超过上限 ({max_redirects})")
 
+    async def _curl_request(self, session, method, url, **kwargs):
+        if not self._network.enabled:
+            return await session.request(method, url, **kwargs)
+        # libcurl 在各平台绑定接口和 DNS 的能力不同。复用浏览器的单源回环代理，
+        # 由同一拨号器固定地址并绑定网卡，TLS 握手、指纹和 Cookie 仍交给 curl。
+        from souwen.common_runtime.provider_support.browser_pinning_proxy import PinnedLoopbackProxy
+
+        with network_scope(self._network):
+            relay = PinnedLoopbackProxy(target_url=url)
+            try:
+                await relay.start()
+                return await session.request(method, url, proxy=relay.url, **kwargs)
+            finally:
+                await relay.close()
+
     async def _do_request(
         self,
         method: str,
@@ -944,84 +937,36 @@ class BaseScraper:
         *,
         egress_level=None,
     ) -> Any:
-        """执行实际的 HTTP 请求 — 按 egress 级别或旧构造双引擎
+        """按出口阶梯选客户端，未指定级别时使用构造期的后端。"""
+        from souwen.common_runtime.egress import EgressLevel
 
-        指定 ``egress_level`` 时按级别选客户端：DIRECT 用无代理 httpx，
-        IMPERSONATE 用无代理 curl_cffi，PROXY 用带代理的 curl_cffi（缺
-        curl_cffi 时退 httpx+代理）。未指定时维持构造期决定的行为。
-
-        Args:
-            method: HTTP 方法（GET、POST 等）
-            url: 目标 URL
-            params: 查询参数字典
-            headers: 请求头字典（已包含浏览器指纹和频道自定义头）
-            data: POST 表单数据
-            egress_level: egress 级别（可选）
-
-        Returns:
-            响应对象（curl_cffi.Response 或 httpx.Response）
-
-        Raises:
-            RuntimeError：无可用 HTTP 客户端（极少见）
-        """
-        if egress_level is not None:
-            from souwen.common_runtime.egress import EgressLevel
-
-            if egress_level is EgressLevel.BROWSER:
-                return await self._browser_request(method, url, params, headers)
-            if egress_level is EgressLevel.DIRECT:
-                client = self._lazy_direct_httpx()
-                return await client.request(method, url, params=params, headers=headers, data=data)
-            if egress_level is EgressLevel.IMPERSONATE:
-                session = self._lazy_curl(proxy=None)
-                if session is not None:
-                    return await session.request(
-                        method,
-                        url,
-                        params=params,
-                        headers=headers,
-                        data=data,
-                        allow_redirects=self._follow_redirects,
-                    )
-                client = self._lazy_direct_httpx()
-                return await client.request(method, url, params=params, headers=headers, data=data)
-            # 未配置代理时不能把实际直连标记为代理。
-            if not self._proxy:
-                raise SourceUnavailableError("代理出口未配置")
-            session = self._lazy_curl(proxy=self._proxy)
-            if session is not None:
-                return await session.request(
-                    method,
-                    url,
-                    params=params,
-                    headers=headers,
-                    data=data,
-                    allow_redirects=self._follow_redirects,
-                )
-            async with httpx.AsyncClient(
-                proxy=self._proxy,
-                trust_env=False,
-                timeout=self._request_timeout,
-                follow_redirects=self._follow_redirects,
-            ) as client:
-                return await client.request(method, url, params=params, headers=headers, data=data)
-        if self._use_curl_cffi and self._curl_session is not None:
-            # curl_cffi 路径 — TLS 指纹模拟
-            return await self._curl_session.request(
-                method,
-                url,
-                params=params,
-                headers=headers,
-                data=data,
-                allow_redirects=self._follow_redirects,
-            )
-        elif self._httpx_client is not None:
-            # httpx 回退路径
-            return await self._httpx_client.request(
-                method, url, params=params, headers=headers, data=data
-            )
+        if egress_level is EgressLevel.BROWSER:
+            return await self._browser_request(method, url, params, headers)
+        kwargs = dict(params=params, headers=headers, data=data)
+        if egress_level is None:
+            session = self._curl_session if self._use_curl_cffi else None
+            client = self._httpx_client
         else:
+            proxy = self._proxy if egress_level is EgressLevel.PROXY else None
+            if egress_level is EgressLevel.PROXY and not proxy:
+                raise SourceUnavailableError("代理出口未配置")
+            session = None if egress_level is EgressLevel.DIRECT else self._lazy_curl(proxy=proxy)
+            if session is None and proxy:
+                async with httpx.AsyncClient(
+                    **network_options(self._network, proxy),
+                    trust_env=False,
+                    timeout=self._request_timeout,
+                    follow_redirects=self._follow_redirects,
+                ) as client:
+                    return await client.request(method, url, **kwargs)
+            client = self._lazy_direct_httpx() if session is None else None
+        if session is not None:
+            return await self._curl_request(
+                session, method, url, allow_redirects=self._follow_redirects, **kwargs
+            )
+        if client is None:
             raise RuntimeError("无可用 HTTP 客户端")
+        return await client.request(method, url, **kwargs)
 
     @staticmethod
     def _origin(url: str) -> tuple[str, str, int | None]:
@@ -1073,7 +1018,7 @@ class BaseScraper:
         if safe_httpx_client is None:
             safe_httpx_client = httpx.AsyncClient(
                 timeout=httpx.Timeout(self._request_timeout),
-                proxy=effective_proxy,
+                **network_options(self._network, effective_proxy),
                 trust_env=False,
                 follow_redirects=False,
             )

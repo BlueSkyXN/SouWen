@@ -11,6 +11,7 @@ from importlib.util import find_spec
 
 from souwen import __version__, config, runtime
 from souwen.agent import AgentRuntime
+from souwen.common_runtime.egress.network import NetworkOptions
 from souwen.cli_output import emit, error, search_output, stat_line
 from souwen.config.loader import ConfigurationError, config_path, load_config
 from souwen.modules.fetch.application.reader import format_fetch_error, format_fetch_page
@@ -23,6 +24,15 @@ def _auth_status(cfg: config.SouWenConfig) -> str:
     if cfg.effective_user_password:
         return "set"
     return "open" if cfg.user_password == "" else "unset (access denied)"
+
+
+def _check_binding(cfg: config.SouWenConfig) -> None:
+    try:
+        NetworkOptions.from_config(cfg).check_binding()
+    except (OSError, OverflowError):
+        raise ConfigurationError(
+            "无法绑定指定出口，请检查网卡名称或索引、权限、本机源 IP 和 DNS 地址族"
+        ) from None
 
 
 def _configuration(args: argparse.Namespace) -> int:
@@ -53,12 +63,17 @@ def _configuration(args: argparse.Namespace) -> int:
         cfg.resolve_proxy(key)
     runtime._build_search_selector(cfg)
     if args.action == "check":
+        _check_binding(cfg)
         emit({"ok": True, "file_loaded": path.is_file()}, "配置检查通过", args.json)
         return 0
     # 只显示允许公开的字段和状态，任意自定义请求头、地址、路径与键值均不回显。
     safe = {
         "file_loaded": path.is_file(),
         "user_auth": _auth_status(cfg),
+        "interface_configured": bool(cfg.interface),
+        "egress_ip_configured": bool(cfg.egress_ip),
+        "dns_server_count": len(cfg.dns_servers),
+        "hosts_count": len(cfg.hosts),
         "proxy_configured": bool(cfg.proxy or cfg.proxy_pool),
         "warp_enabled": cfg.warp_enabled,
         "default_http_backend": cfg.default_http_backend,
@@ -82,7 +97,7 @@ def _doctor_live(args: argparse.Namespace) -> int:
         else [args.level]
     )
     only = {key.strip() for key in args.only.split(",")} if args.only is not None else None
-    config.get_config()
+    _check_binding(config.get_config())
     try:
         reports = run_live_census(levels, only=only)
     except FileNotFoundError:
@@ -284,6 +299,8 @@ def run(args: argparse.Namespace) -> int:
             if any(value is not None for value in (args.only, args.level, args.json_file)):
                 raise ConfigurationError("--only、--level 和 --json-file 需要同时指定 --live")
         cfg = config.get_config()
+        if args.command != "sources" or args.stats:
+            _check_binding(cfg)
         if args.command == "serve":
             import uvicorn
 

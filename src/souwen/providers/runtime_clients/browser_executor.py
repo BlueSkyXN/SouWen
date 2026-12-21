@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from souwen.common_runtime.egress.network import NetworkOptions, current_network, network_scope
 from souwen.common_runtime.provider_support.browser_fetch import (
     BrowserAcquisitionError,
     fetch_page_content,
@@ -14,8 +15,9 @@ from souwen.providers.runtime_clients.web._extractor_chain import content_qualit
 class InProcessBrowserFetchExecutor:
     """``BrowserFetchExecutor`` port backed by the in-process pool."""
 
-    def __init__(self, *, proxy_provider=None) -> None:
+    def __init__(self, *, proxy_provider=None, network: NetworkOptions | None = None) -> None:
         self._proxy_provider = proxy_provider
+        self._network = network or current_network()
 
     def _proxy(self) -> str | None:
         if self._proxy_provider is not None:
@@ -46,12 +48,13 @@ class InProcessBrowserFetchExecutor:
             else 200_000
         )
         try:
-            outcome = await fetch_page_content(
-                str(request.target),
-                max_code_points=max_code_points,
-                timeout_seconds=min(30.0, execution.remaining_seconds),
-                proxy=self._proxy(),
-            )
+            with network_scope(self._network):
+                outcome = await fetch_page_content(
+                    str(request.target),
+                    max_code_points=max_code_points,
+                    timeout_seconds=min(30.0, execution.remaining_seconds),
+                    proxy=self._proxy(),
+                )
         except BrowserAcquisitionError as exc:
             code = {
                 "policy_blocked": ProviderErrorCode.POLICY_BLOCKED,

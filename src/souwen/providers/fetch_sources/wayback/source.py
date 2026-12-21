@@ -15,6 +15,7 @@ import time
 from hashlib import sha256
 
 import httpx
+from souwen.common_runtime.egress.httpx_network import network_options
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
@@ -174,8 +175,10 @@ class WaybackClient(BaseScraper):
     async def _metadata_json(self, endpoint: str, params: dict[str, Any], timeout: float) -> Any:
         # 两个固定索引按站点复用连接，避免每个查询都重新建连。
         if self._metadata_client is None:
+            limits = httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60)
             self._metadata_client = httpx.AsyncClient(
-                limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60),
+                **network_options(self._network, limits=limits),
+                limits=limits,
                 trust_env=False,
                 follow_redirects=False,
             )
@@ -298,7 +301,12 @@ class WaybackClient(BaseScraper):
 
         try:
             save_endpoint = f"https://web.archive.org/save/{url}"
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                follow_redirects=False,
+                trust_env=False,
+                **network_options(self._network),
+            ) as client:
                 # SPN 基础版：POST 即可触发存档；失败的状态码会在下方判定为 success=False
                 resp = await client.post(save_endpoint)
 

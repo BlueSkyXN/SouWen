@@ -15,6 +15,7 @@ from souwen.common_runtime.provider_support.parsing import safe_parse_date
 from souwen.common_runtime.resilience import TokenBucketLimiter
 from souwen.config import get_config, SouWenConfig
 from souwen.platform.provider_spec import (
+    AuthDeclaration,
     RestJsonProviderSpec,
     ClientSearchProvider,
     ClientSearchSpec,
@@ -52,7 +53,11 @@ SOURCE_METRICS = SourceMetrics(
 )
 
 OPENALEX_PROVIDER_MANIFEST = search_manifest(
-    "openalex", "OpenAlexSearchProvider", ["api.openalex.org"], max_egress="proxy"
+    "openalex",
+    "OpenAlexSearchProvider",
+    ["api.openalex.org"],
+    max_egress="proxy",
+    optional_secrets=["OPENALEX_API_KEY"],
 )
 
 
@@ -67,6 +72,9 @@ OPENALEX_REST_SPEC = RestJsonProviderSpec(
     adapter_reason="existing filter and DOI fallback projection require a reviewed mapping migration",
     host="api.openalex.org",
     base_path="/works",
+    auth=AuthDeclaration(
+        placement="query", reference="OPENALEX_API_KEY", field_name="api_key", required=False
+    ),
     configuration_keys=("enabled",),
 )
 

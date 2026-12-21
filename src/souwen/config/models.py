@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import random
 import re
@@ -37,22 +38,15 @@ DEFAULT_SEARCH_PROVIDERS: Mapping[str, tuple[str, ...]] = MappingProxyType(
 _PROVIDER_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,127}$")
 
 
+def _network_ip(value: str) -> str:
+    address = ipaddress.ip_address(value.strip())
+    if address.is_unspecified or address.is_multicast or "%" in value:
+        raise ValueError("请填写具体的 IPv4 或 IPv6 单播地址")
+    return str(address)
+
+
 class SourceChannelConfig(BaseModel):
-    """单源频道配置
-
-    控制单个数据源的行为.所有字段都有合理默认值,
-    只需覆盖想要自定义的部分.
-
-    Attributes:
-        enabled: 是否启用此数据源
-        proxy: 代理策略 — inherit(继承全局) | none(不用代理) | warp(走WARP) | 显式URL
-        http_backend: HTTP 后端 — auto | curl_cffi | httpx
-        base_url: 覆盖数据源的基础 URL
-        timeout: 覆盖该 source 的 provider-attempt timeout（秒）
-        api_key: 覆盖 API Key(优先于全局 flat key)
-        headers: 附加请求头(合并到默认头之上)
-        params: 附加参数(传递给源的搜索方法)
-    """
+    """单源配置，仅覆盖该来源声明支持的代理、凭据、后端或请求选项。"""
 
     enabled: bool = True
     proxy: str = "inherit"
@@ -65,43 +59,7 @@ class SourceChannelConfig(BaseModel):
 
 
 class SouWenConfig(BaseModel):
-    """SouWen 全局配置
-
-    包含所有数据源 API Key、代理设置、HTTP 后端选择、频道级覆盖配置.
-
-    主要字段组:
-        论文源凭据/联系字段: openalex_api_key, openalex_email,
-                           pubmed_api_key
-
-        专利源 API Key: uspto_api_key, epo_consumer_key/secret
-
-
-        通用设置: proxy, proxy_pool (代理池), timeout (超时秒数), max_retries (重试次数),
-                 data_dir (数据存储目录)
-
-        HTTP 后端: default_http_backend (全局默认), http_backend (按源覆盖字典)
-
-        服务配置: user_password (用户密码), cors_origins, trusted_proxies,
-                 expose_docs (是否暴露 Swagger 文档)
-
-        WARP 代理: warp_enabled,
-                  warp_mode (auto|wireproxy|usque|external),
-                  warp_socks_port, warp_endpoint, warp_bind_address,
-                  warp_startup_timeout, warp_device_name,
-                  warp_proxy_username, warp_proxy_password,
-                  warp_usque_path, warp_usque_config, warp_usque_transport,
-                  warp_usque_system_dns, warp_usque_on_connect,
-                  warp_usque_on_disconnect,
-                  warp_http_port, warp_license_key, warp_team_token, warp_gost_args,
-                  warp_external_proxy
-
-        频道配置: sources (dict[源名, SourceChannelConfig])
-
-    方法:
-        get_proxy() → str|None — 从 proxy_pool 随机取(优先),否则用单一 proxy
-        get_http_backend(source_name) → str — 获取指定源的 HTTP 后端
-        resolve_proxy/api_key/base_url/headers/params(source_name) — 解析源级覆盖配置
-    """
+    """全局配置及按源覆盖。网络出口由当前运行时统一应用，代理按源解析。"""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
@@ -146,8 +104,6 @@ class SouWenConfig(BaseModel):
     doaj_api_key: str | None = None
     zenodo_access_token: str | None = None
     pubmed_api_key: str | None = None
-    # Zotero 个人文献库
-
     # ===== 专利数据源 =====
     patentsview_api_key: str | None = Field(default=None, repr=False)
     uspto_api_key: str | None = None
@@ -158,18 +114,16 @@ class SouWenConfig(BaseModel):
     # 爬虫引擎 (DuckDuckGo/Yahoo/Brave/Google/Bing) 无需 Key
     # API 引擎需要对应的 Key
     searxng_url: str | None = None  # SearXNG 自建实例 URL
-    # 新增搜索引擎 API Key
-    # 社区 / 视频平台
     github_token: str | None = None  # GitHub PAT（可选，提升速率限制）
     stackoverflow_api_key: str | None = None  # StackOverflow API Key（可选，提升配额）
     youtube_api_key: str | None = None  # YouTube Data API v3 Key
-    # 国际社交媒体（官方 API）
-    # 企业/办公平台
-    # 内容抓取
-
     # ===== 通用 =====
     proxy: str | None = None
     proxy_pool: list[str] = []
+    interface: str | None = Field(default=None, repr=False)
+    egress_ip: str | None = Field(default=None, repr=False)
+    dns_servers: list[str] = Field(default_factory=list, repr=False)
+    hosts: dict[str, str] = Field(default_factory=dict, repr=False)
     timeout: int = 30
     max_retries: int = 3
     search_provider_timeout: float = Field(default=10.0, ge=1.0, le=60.0)
@@ -292,6 +246,44 @@ class SouWenConfig(BaseModel):
             normalized[domain] = provider_ids
         return normalized
 
+    @field_validator("interface")
+    @classmethod
+    def _check_interface(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        if not value.isprintable():
+            raise ValueError("interface 应为本机网卡名或接口索引")
+        return value.strip()
+
+    @field_validator("egress_ip")
+    @classmethod
+    def _check_egress_ip(cls, value: str | None) -> str | None:
+        return _network_ip(value) if value and value.strip() else None
+
+    @field_validator("dns_servers")
+    @classmethod
+    def _check_dns_servers(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(_network_ip(value) for value in values))
+
+    @field_validator("hosts")
+    @classmethod
+    def _check_hosts(cls, values: dict[str, str]) -> dict[str, str]:
+        normalized = {}
+        for raw, value in values.items():
+            host = raw.strip().removesuffix(".").encode("idna").decode("ascii").lower()
+            if (
+                len(host) > 253
+                or re.fullmatch(r"[0-9.]+", host)
+                or any(
+                    not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                    for part in host.split(".")
+                )
+                or host in normalized
+            ):
+                raise ValueError("hosts 应使用互不重复的完整域名，不含协议、端口或通配符")
+            normalized[host] = _network_ip(value)
+        return normalized
+
     @field_validator("proxy")
     @classmethod
     def _check_proxy(cls, v: str | None) -> str | None:
@@ -316,27 +308,13 @@ class SouWenConfig(BaseModel):
         return self.data_path / "local_catalog.sqlite3"
 
     def get_proxy(self) -> str | None:
-        """返回代理地址:优先从 proxy_pool 随机选取,否则回退到 proxy
-
-        Returns:
-            合法代理 URL 或 None
-        """
+        """优先从代理池随机选择，否则使用单一代理。"""
         if self.proxy_pool:
             return random.choice(self.proxy_pool)
         return self.proxy
 
     def get_http_backend(self, source: str) -> Literal["auto", "curl_cffi", "httpx"]:
-        """获取指定源的 HTTP 后端选择
-
-        按优先级查询:http_backend[源] > default_http_backend.
-        无效值记录警告后回退到 auto.
-
-        Args:
-            source: 数据源名称
-
-        Returns:
-            HTTP 后端选择:auto (自动选择) | curl_cffi | httpx
-        """
+        """依次读取按源设置和全局默认值，无效时回退到自动检测。"""
         _VALID: set[str] = {"auto", "curl_cffi", "httpx"}
         val = self.http_backend.get(source, self.default_http_backend)
         if val not in _VALID:
@@ -358,17 +336,7 @@ class SouWenConfig(BaseModel):
         return source_config.enabled
 
     def resolve_proxy(self, source: str) -> str | None:
-        """解析数据源的代理地址
-
-        按优先级:频道代理设置 > 全局代理.
-        支持 inherit (继承全局) | none (无代理) | warp (WARP) | 显式 URL.
-
-        Args:
-            source: 数据源名称
-
-        Returns:
-            代理 URL 或 None
-        """
+        """按源选择继承全局、禁用代理、WARP 或显式代理地址。"""
         sc = self.get_source_config(source)
         mode = sc.proxy.strip().lower()
         if mode == "inherit":
@@ -381,16 +349,7 @@ class SouWenConfig(BaseModel):
         return _validate_proxy_url(sc.proxy)
 
     def resolve_backend(self, source: str) -> Literal["auto", "curl_cffi", "httpx"]:
-        """解析数据源的 HTTP 后端
-
-        按优先级:频道后端 > 全局后端.
-
-        Args:
-            source: 数据源名称
-
-        Returns:
-            HTTP 后端:auto | curl_cffi | httpx
-        """
+        """频道设置优先于旧版按源配置和全局默认值。"""
         _VALID: set[str] = {"auto", "curl_cffi", "httpx"}
         sc = self.get_source_config(source)
         if sc.http_backend != "auto":

@@ -18,6 +18,7 @@ description: 使用 SouWen CLI 检索公开网页、新闻、论文、图书、�
 - 已有链接时直接用 `souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 6000 --json`。需要下文时，按 `next_start` 继续读取。`truncated` 为真时，已抓到的内容可能不完整。
 - 问收录量时用 `souwen stats arxiv --json`。问关键词有多少命中时加 `--query "ethernet"`。还要结果列表时一次执行 `search ... --stats --json`。
 - 不确定有哪些源时，用 `souwen sources --domain paper --json` 查看本机配置。`stats_modes` 中 `corpus` 支持收录量，`query` 支持命中量。`available` 表示本地可调用。只有需要排查实际连通性时才用 `souwen doctor --live --only arxiv --level direct --json`。
+- 用户指定网络线路时，3.3 起可用 `--interface`、`--egress-ip`、`--dns-server` 和 `--hosts HOST=IP`。先用相同选项运行 `souwen config check` 检查绑定。若绑定失败，报告错误，保留用户指定的线路。
 
 ## 交付前检查
 

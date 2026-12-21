@@ -6,7 +6,7 @@
 
 ### 单文件 CLI
 
-从 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0) 选择一个文件。单文件包含 Python 运行时、TLS 客户端和正文提取器。首次运行会解包到当前用户的缓存目录，后续启动复用同一构建的文件。使用可写、允许执行程序的本地缓存目录。
+从 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) 选择一个文件。单文件包含 Python 运行时、TLS 客户端和正文提取器。首次运行会解包到当前用户的缓存目录，后续启动复用同一构建的文件。使用可写、允许执行程序的本地缓存目录。
 
 | 平台 | 文件 |
 |---|---|
@@ -32,11 +32,11 @@ Linux 构建使用 Ubuntu 22.04 和 glibc。macOS 和 Windows 构建未使用开
 | 另需 stdio MCP | `python -m pip install ".[mcp,tls,web]"` |
 | 另需 HTTP 服务和 `/mcp` | `python -m pip install ".[server,tls,web,robots,scraper]"` |
 
-已取得 wheel 时，也可以用 `python -m pip install /path/to/souwen-3.2.0-py3-none-any.whl`
+已取得 wheel 时，也可以用 `python -m pip install /path/to/souwen-3.3.0-py3-none-any.whl`
 安装基础包。运行 `souwen --version` 核对版本。虚拟环境没有加入 PATH 时，可用该环境的
 `python -m souwen` 代替 `souwen`。
 
-已使用 uv 的用户也可以在 wheel 所在目录运行 `uv tool install "./souwen-3.2.0-py3-none-any.whl[tls,web]"`。
+已使用 uv 的用户也可以在 wheel 所在目录运行 `uv tool install "./souwen-3.3.0-py3-none-any.whl[tls,web]"`。
 uv 会为该命令单独管理 Python 环境。将 uv 的可执行文件目录加入 PATH 后即可直接运行 `souwen`。
 
 ### 让 Agent 使用 CLI
@@ -78,6 +78,8 @@ souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 200 --jso
   本身可能不完整。`sources` 出现 `wayback` 时，当前正文来自存档。
 - `fetch URL --output FILE` 仅向新文件写入本页 UTF-8 正文。配合 `--json` 时，标准输出只含
   元数据、保存路径和写入字符数。需要指定抓取源时使用 `--provider ID`。
+
+各来源的用途、默认候选、免 Key 情况、凭据申请和网络实测见[内置来源说明](source-guide.md)。
 
 ## 查收录量和命中量
 
@@ -146,12 +148,48 @@ souwen doctor --live --only arxiv --level direct --json
 `config check` 检查 YAML、环境变量、候选源和频道字段。`--config FILE` 可放在子命令前后，
 也可设置 `SOUWEN_CONFIG_FILE`。优先使用命令行指定的路径。显式指定的 YAML 缺失或无法解析时会报错。
 
-配置值的优先级从高到低为环境变量、选中的 YAML、当前目录 `.env` 和默认值。
+配置值的优先级从高到低为命令行选项、环境变量、选中的 YAML、当前目录 `.env` 和默认值。
 未指定路径时优先读取 `./souwen.yaml`，其次是 `~/.config/souwen/config.yaml`。
 `doctor` 默认仅检查本地运行时。`optional_packages` 表示本机能找到哪些可选 Python 包。
 例如，`curl_cffi` 对应 `[tls]`，`trafilatura` 对应 `[web]`。能找到 Playwright 包时，
 浏览器出口仍需要可用的 Chromium。`--live` 才执行联网探测，`--only`、`--level` 和
 `--json-file` 仅用于联网模式。探测完成后检查报告内各源的 `outcome`。
+
+## 指定出站网卡、源 IP、DNS 和 Hosts
+
+在同时使用有线网、无线网或隧道的设备上，可以单独为 SouWen 选择出站线路。先运行 `souwen search --help` 确认当前版本列出了 `--interface`。四项设置都可留空，按需组合。它们只影响当前 SouWen 进程，不修改操作系统的路由、DNS 或 Hosts 文件。
+
+| 用途 | 命令行 | YAML 的 `general` 字段 | 环境变量 |
+|---|---|---|---|
+| 选择出站网卡 | `--interface NAME` | `interface` | `SOUWEN_INTERFACE` |
+| 绑定本机已有的源 IP | `--egress-ip IP` | `egress_ip` | `SOUWEN_EGRESS_IP` |
+| 指定 DNS 服务器，可重复 | `--dns-server IP` | `dns_servers` | `SOUWEN_DNS_SERVERS`，逗号分隔或 JSON 数组 |
+| 固定一个域名的解析结果，可重复 | `--hosts HOST=IP` | `hosts` | `SOUWEN_HOSTS`，JSON 对象 |
+
+例如，在 macOS 上用 `networksetup -listallhardwareports` 核对雷电网桥的设备名，用 `ifconfig bridge0` 和 `scutil --dns` 核对其地址和 DNS。Linux 可用 `ip address` 查网卡，Windows 可用 PowerShell 的 `Get-NetIPConfiguration` 查接口别名和索引。将下面的示例地址替换成本机实际值。
+
+```bash
+souwen config check --interface bridge0 --egress-ip 192.0.2.10 --dns-server 192.0.2.1
+souwen search "ethernet" --provider crossref --interface bridge0 --egress-ip 192.0.2.10 --dns-server 192.0.2.1
+souwen doctor --live --only arxiv,crossref --level direct --interface bridge0 --dns-server 192.0.2.1
+```
+
+也可以把设置写入单独的 YAML，用 `souwen --config ./network.yaml search "ethernet" --provider crossref` 复用。接口索引用字符串，例如 `"12"`。
+
+```yaml
+general:
+  interface: bridge0
+  egress_ip: 192.0.2.10
+  dns_servers: [192.0.2.1, 192.0.2.2]
+  hosts:
+    api.example.org: 203.0.113.5
+```
+
+**网卡和源地址。** `egress_ip` 必须是本机可绑定的地址。经路由器或代理后，对方看到的公网 IP 可能不同。两项同时设置时都要生效。Linux 可能需要绑定设备的权限。用 `config check` 检查本机能否绑定，用 `config show --json` 查看是否设置及条目数。绑定失败时请核对网卡、地址族和权限。
+
+**解析顺序。** 精确匹配 Hosts 后直接使用指定 IP，其余域名按指定的 DNS 服务器顺序解析。没有指定 DNS 时沿用系统解析器。指定服务器全部失败时，查询失败。若系统隧道返回仅隧道可用的虚拟 IP，切换网卡时也要指定该线路使用的 DNS。指定源 IP 时，至少一个 DNS 服务器须与它同为 IPv4 或同为 IPv6。抓取仍检查解析出的全部地址，按校验后的 IP 建连，保留原域名的 Host、TLS SNI 和证书校验。
+
+**代理和浏览器。** 网卡绑定作用于本机发起的连接。显式使用上游代理时，绑定的是到代理的连接，代理再往外使用的线路由代理决定。普通 API 经代理时，目标域名可由代理解析。抓取和浏览器仍在本机校验并固定目标 IP。设置网络选项后，指纹请求经限制目标来源的本机回环代理发出，跨站重定向可能受限，显式代理级别改用 HTTPX。浏览器上游仍限 SOCKS5。要比较两条本机线路，关闭 WARP 和用户代理，并在两组测试中使用相同查询和抓取地址。
 
 ## 脚本调用
 

@@ -36,6 +36,10 @@ web:
 
 # ===== 通用设置 =====
 general:
+  interface: ~       # 出站网卡名或接口索引
+  egress_ip: ~       # 本机源 IP
+  dns_servers: []    # 按顺序尝试的 DNS 服务器地址
+  hosts: {}          # 域名到 IP 的精确映射，优先于 DNS
   proxy: ~
   proxy_pool: []
   timeout: 30
