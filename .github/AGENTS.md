@@ -2,17 +2,14 @@
 
 Type: Domain card. Read when changing workflows.
 
-- `ci.yml` — ruff + pytest (3.10/3.11) + root image smoke, on `main` and
-  `agent-first` pushes; plus `hfs-image`, the deploy-time check of the image the
-  Space actually builds (see `cloud/AGENTS.md`). `hfs-image` runs on branch pushes,
-  because its Dockerfile fetches the source by SHA from the public repo.
+- `ci.yml` runs Ruff, pytest (3.10/3.11/3.13), Node 22/24/26 package checks and a root image smoke test on PRs and pushes to `main` and `agent-first`. The Linux consumer compares archive contents and tests default and optional installs separately. Public SDK probes require manual dispatch with `sdk_live`. The `hfs-image` check runs on branch pushes because the Space Dockerfile fetches the source by SHA from the public repo (see `cloud/AGENTS.md`).
 - `census.yml` — authoritative census on `main` and `agent-first` pushes and weekly on the default branch (build image, WARP on/off
   legs, sources/domains/fetch + `/mcp` probe + `doctor --live`; report artifacts).
   A push, schedule or release requires both exits to pass. Only manual diagnostic
   runs can opt out of the availability threshold. Verification errors always fail.
 - `release.yml` — push `v<version>` on the reviewed commit, matching `pyproject.toml`.
   It runs CI and the dual-egress census, checks the base CLI, Skill and optional MCP in the built wheel, then builds and tests five standalone CLIs from that wheel.
-  The release includes the wheel, sdist, standalone executables and `SHA256SUMS`. The annotated tag supplies the release notes.
+  The release includes the wheel, sdist, standalone executables, the tested Node 22 `.tgz` from the same run and `SHA256SUMS`. The annotated tag supplies the release notes. The npm registry stays untouched.
   PRs that change the release flow run the build checks. Alpha, beta and release
   candidate tags publish as prereleases.
 - `image.yml` — manual Space deployment (`workflow_dispatch`; requires the

@@ -132,7 +132,7 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Node.js and TypeScript
 
-The [Node.js SDK](typescript/README.md) runs inside a Node.js 22+ server process and searches Crossref, OpenAlex, IETF and GitHub. It needs no Python runtime or separate service. Build and install the local archive while the package is unpublished. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
+The [Node.js SDK](typescript/README.md) runs inside a Node.js 22+ server process and searches Crossref, OpenAlex, IETF and GitHub. It needs no Python runtime or separate service. Once a version is released, npm can install the `.tgz` directly from GitHub Releases. For development, build the archive locally. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
 
 ## Install & deploy
 

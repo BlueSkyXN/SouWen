@@ -33,7 +33,7 @@ permissions:
 
 concurrency:
   group: souwen-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
@@ -166,9 +166,73 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  verify-typescript:
+    # PR 的 CI 是另一条运行，不能直接信任或下载其他运行的归档。
+    # 标签复用本次 CI 的 Node 22 原件，绝不在发布阶段重新构建。
+    needs: [ci, package]
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      ((github.event_name == 'pull_request' && needs.ci.result == 'skipped') ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && needs.ci.result == 'success'))
+    name: Verify npm release candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELEASE_SHA: ${{ needs.package.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        if: github.event_name == 'pull_request'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+      - name: Rehearse packaging in the PR without publishing
+        if: github.event_name == 'pull_request'
+        working-directory: typescript
+        env:
+          SOUWEN_PACK_OUTPUT: ${{ runner.temp }}/npm-package
+          NODE_OPTIONS: --unhandled-rejections=strict
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run test:pack
+          python ../scripts/ci/check_typescript.py --archive "$SOUWEN_PACK_OUTPUT"/*.tgz --sha "$RELEASE_SHA" > "$SOUWEN_PACK_OUTPUT/receipt.json"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: verified-typescript-22
+          path: ${{ runner.temp }}/npm-package
+      - name: Bind the tested archive to the release commit
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          flags=()
+          if [ "$GITHUB_REF_TYPE" = tag ]; then flags+=(--tag "$GITHUB_REF_NAME"); fi
+          python scripts/ci/check_typescript.py --verify-receipt "$RUNNER_TEMP/npm-package" --sha "$RELEASE_SHA" "${flags[@]}"
+          cd "$RUNNER_TEMP/npm-package"
+          archive=(*.tgz)
+          sha256sum "${archive[0]}" > "${archive[0]}.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: npm-release-package
+          path: |
+            ${{ runner.temp }}/npm-package/*.tgz
+            ${{ runner.temp }}/npm-package/*.tgz.sha256
+          retention-days: 7
+          if-no-files-found: error
+
   verify:
     name: Verify all release files
-    needs: [package, binary]
+    needs: [package, binary, verify-typescript]
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      needs.binary.result == 'success' && needs.verify-typescript.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -184,12 +248,23 @@ jobs:
           pattern: cli-souwen-*
           path: incoming/
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: npm-release-package
+          path: incoming/
       - name: Check build receipts and assemble release
         env:
           VERSION: ${{ needs.package.outputs.version }}
         run: |
-          python3 scripts/ci/publish_release.py --assemble "$VERSION"
+          set -euo pipefail
+          python3 -m scripts.ci.publish_release --assemble "$VERSION"
           (cd verified && sha256sum --check SHA256SUMS)
+          {
+            echo '### Verified release assets'
+            echo '```'
+            cat verified/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: github.ref_type == 'tag'
         with:
@@ -198,32 +273,6 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
-
-  verify-typescript:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted != true
-    needs: [ci, package]
-    name: Verify the tested npm archive against the tag
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.11"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: verified-typescript
-          path: npm-package/
-      - name: Compare the archive receipt without rebuilding or publishing
-        env:
-          RELEASE_SHA: ${{ needs.package.outputs.sha }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          python scripts/ci/check_typescript.py --tag "$GITHUB_REF_NAME" --archive npm-package/*.tgz --sha "$RELEASE_SHA" > "$RUNNER_TEMP/rechecked.json"
-          cmp npm-package/receipt.json "$RUNNER_TEMP/rechecked.json"
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted != true
@@ -250,4 +299,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ needs.package.outputs.sha }}
           RELEASE_PRERELEASE: ${{ needs.package.outputs.prerelease }}
-        run: python3 scripts/ci/publish_release.py
+        run: python3 -m scripts.ci.publish_release

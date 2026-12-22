@@ -1,4 +1,4 @@
-"""合并已验收的 CLI 和 Python 包，核对每一份附件后发布 GitHub Release。"""
+"""合并已验收的 CLI、Python 和 npm 包，核对每一份附件后发布 GitHub Release。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
+if __package__:
+    from .check_typescript import npm_version
+else:  # 保留直接运行 python scripts/ci/publish_release.py 的入口。
+    from check_typescript import npm_version
+
 
 BINARIES = (
     "souwen-darwin-arm64",
@@ -23,7 +28,12 @@ BINARIES = (
 
 
 def _names(version: str) -> tuple[str, ...]:
-    return (f"souwen-{version}-py3-none-any.whl", f"souwen-{version}.tar.gz", *BINARIES)
+    return (
+        f"souwen-{version}-py3-none-any.whl",
+        f"souwen-{version}.tar.gz",
+        *BINARIES,
+        f"souwen-{npm_version(version)}.tgz",
+    )
 
 
 def _checksum(path: Path) -> str:

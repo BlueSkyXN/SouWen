@@ -142,7 +142,7 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Node.js 与 TypeScript
 
-[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，可查询 Crossref、OpenAlex、IETF 和 GitHub，无需 Python 或独立服务。当前从源码打包安装，尚未发布到 npm 注册表。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
+[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，可查询 Crossref、OpenAlex、IETF 和 GitHub，无需 Python 或独立服务。版本发布后可用 npm 直接安装 GitHub Release 的 `.tgz` 附件，开发时也可从源码打包。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
 
 ## 安装与部署
 

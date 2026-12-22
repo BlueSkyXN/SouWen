@@ -62,7 +62,7 @@ def test_binary_workflow_checks_every_public_target_and_limits_write_permissions
     assert jobs["binary"]["needs"] == "package"
     steps = [s.get("run", "") for s in jobs["binary"]["steps"]]
     assert any("check_binary.py" in s and "--live --record" in s for s in steps)
-    assert set(jobs["verify"]["needs"]) == {"package", "binary"}
+    assert set(jobs["verify"]["needs"]) == {"package", "binary", "verify-typescript"}
     assert {"verify", "ci", "census", "package"} <= set(jobs["publish"]["needs"])
     assert workflow["permissions"] == {"contents": "read"}
     assert [

@@ -4,7 +4,13 @@
 
 ## 安装
 
-当前 `souwen@3.3.0` 尚未发布到 npm 注册表。从本仓库的 `typescript/` 目录构建并保留经过安装测试的归档。
+版本发布时，GitHub Actions 自动把验收过的 `.tgz` 和包含其摘要的 `SHA256SUMS` 附到同一个 [GitHub Release](https://github.com/BlueSkyXN/SouWen/releases)。包保留 `private: true`，不上传到 npm 注册表。以 v3.3.0 为例，等该版本发布后，在应用根目录直接运行以下命令。
+
+```bash
+npm install --ignore-scripts https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0.tgz
+```
+
+试用尚未发布的代码时，可从本仓库的 `typescript/` 目录构建并保留经过安装测试的归档。
 
 ```bash
 npm ci --ignore-scripts
@@ -129,3 +135,7 @@ npm run test:pack
 ```
 
 要保留通过验收的归档，将 `SOUWEN_PACK_OUTPUT` 设为一个新的输出目录。许可证为 GPL-3.0-or-later，与 Python 主实现一致。
+
+CI 在 Node 22、24、26 上分别验包，比较包内文件名和内容，再用 Node 22 的归档验证默认安装与 Linux 可选插件。插件只装在独立测试项目中。PR 会演练组装发行附件，版本标签触发的流程直接复用同一次 CI 中的 Node 22 归档。
+
+需要检查公开来源时，在 GitHub Actions 的 CI 工作流中选择 Run workflow，勾选 `sdk_live`。它用仓库的固定样本测试四个搜索源和静态网页读取，按来源记录结果、错误分类和耗时。普通 PR 和标签构建默认跳过这组 SDK 外网请求。

@@ -37,20 +37,43 @@ def test_compatibility_table_classifies_each_python_source_once():
 
 def test_tag_publication_requires_the_verified_private_archive():
     workflows = gate.ROOT / ".github/workflows"
-    ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))["jobs"]["typescript"]
-    assert set(ci["strategy"]["matrix"]["node"]) >= {22, 24}
+    ci_text = (workflows / "ci.yml").read_text(encoding="utf-8")
+    release_text = (workflows / "release.yml").read_text(encoding="utf-8")
+    jobs = yaml.safe_load(ci_text)["jobs"]
+    ci = jobs["typescript"]
+    assert tuple(ci["strategy"]["matrix"]["node"]) == gate.NODE_VERSIONS
     commands = "\n".join(step.get("run", "") for step in ci["steps"])
     assert "npm run test:pack" in commands and "check_typescript.py --archive" in commands
     uploads = [s for s in ci["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
-    assert len(uploads) == 1 and uploads[0]["with"]["name"] == "verified-typescript"
-    release = yaml.safe_load((workflows / "release.yml").read_text(encoding="utf-8"))["jobs"]
+    assert (
+        len(uploads) == 1 and uploads[0]["with"]["name"] == "verified-typescript-${{ matrix.node }}"
+    )
+    consumer = jobs["sdk-consumer"]
+    assert consumer["needs"] == "typescript"
+    assert any("--matrix" in s.get("run", "") for s in consumer["steps"])
+    live = [s for s in consumer["steps"] if "check-live.mjs --live" in s.get("run", "")]
+    assert (
+        len(live) == 1
+        and live[0]["if"] == "github.event_name == 'workflow_dispatch' && inputs.sdk_live"
+    )
+    release = yaml.safe_load(release_text)["jobs"]
     assert "verify-typescript" in release["publish"]["needs"]
+    assert "github.ref_type == 'tag'" in release["publish"]["if"]
     verify = release["verify-typescript"]
     assert {"ci", "package"} <= set(verify["needs"])
-    assert any(s.get("with", {}).get("name") == "verified-typescript" for s in verify["steps"])
+    assert any(
+        s.get("with", {}).get("name") == "verified-typescript-22"
+        and s["if"] == "github.ref_type == 'tag'"
+        for s in verify["steps"]
+    )
+    repack = [s for s in verify["steps"] if "npm run test:pack" in s.get("run", "")]
+    assert len(repack) == 1 and repack[0]["if"] == "github.event_name == 'pull_request'"
     check = "\n".join(s.get("run", "") for s in verify["steps"])
-    assert "--tag" in check and "--sha" in check and "cmp npm-package/receipt.json" in check
-    assert "npm publish" not in commands + check
+    assert "--tag" in check and "--sha" in check and "--verify-receipt" in check
+    assert any(
+        s.get("with", {}).get("name") == "npm-release-package" for s in release["verify"]["steps"]
+    )
+    assert "npm publish" not in ci_text + release_text
 
 
 def _project(root, python="3.4.0", npm="3.4.0"):
@@ -128,8 +151,8 @@ def test_reject_manifest_drift(tmp_path, filename, nested, change):
         gate.check(tmp_path)
 
 
-def _pack(root, defect=None):
-    package = _project(root)
+def _pack(root, defect=None, *, output=None, reverse=False, payload=b"test"):
+    package = _project(root) if output is None else root / "typescript"
     entries = [
         "package.json",
         "README.md",
@@ -147,10 +170,12 @@ def _pack(root, defect=None):
         entries.append("dist/index.js")
     if defect == "extra":
         entries.append("dist/../local/config.js")
-    path = root / "souwen-3.4.0.tgz"
+    if reverse:
+        entries.reverse()
+    path = (output or root) / "souwen-3.4.0.tgz"
     with tarfile.open(path, "w:gz") as tar:
         for name in entries:
-            data = b"test"
+            data = payload
             if name == "package.json":
                 data = b"{}" if defect == "manifest" else (package / name).read_bytes()
             info = tarfile.TarInfo(f"package/{name}")
@@ -191,6 +216,50 @@ def test_reject_partial_receipt(tmp_path):
     for args in ({"archive": path}, {"sha": SHA}, {"archive": path, "sha": "short"}):
         with pytest.raises(ValueError, match="--sha"):
             gate.check(tmp_path, **args)
+
+
+def _record(root, directory, **options):
+    directory.mkdir(exist_ok=True)
+    path = _pack(root, output=directory, **options)
+    receipt = gate.check(root, archive=path, sha=SHA)
+    (directory / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    return receipt
+
+
+def test_matrix_compares_file_contents_and_preserves_the_node_22_archive(tmp_path):
+    _project(tmp_path)
+    receipts = [
+        _record(tmp_path, tmp_path / f"verified-typescript-{node}", reverse=node == 26)
+        for node in gate.NODE_VERSIONS
+    ]
+    assert receipts[0]["integrity"] != receipts[-1]["integrity"]
+    assert gate.verify_matrix(tmp_path, tmp_path, SHA) == receipts[0]
+    # 即使不同内容有自己正确的回执，也不能通过跨版本比较。
+    _record(tmp_path, tmp_path / "verified-typescript-24", payload=b"changed")
+    with pytest.raises(ValueError, match="文件内容不同"):
+        gate.verify_matrix(tmp_path, tmp_path, SHA)
+
+
+@pytest.mark.parametrize(
+    "defect", ["stale-sha", "wrong-tag", "missing", "extra", "changed", "renamed"]
+)
+def test_reject_invalid_release_handoff(tmp_path, defect):
+    _project(tmp_path)
+    directory = tmp_path / "package"
+    receipt = _record(tmp_path, directory)
+    archive = directory / receipt["archive"]
+    if defect == "extra":
+        (directory / "other.tgz").write_bytes(b"extra")
+    elif defect == "missing":
+        (directory / "receipt.json").unlink()
+    elif defect == "changed":
+        _pack(tmp_path, output=directory, payload=b"replaced")
+    elif defect == "renamed":
+        archive.rename(directory / "souwen-3.4.1.tgz")
+    sha = "b" * 40 if defect == "stale-sha" else SHA
+    tag = "v3.4.1" if defect == "wrong-tag" else "v3.4.0"
+    with pytest.raises(ValueError):
+        gate.verify_receipt(tmp_path, directory, sha, tag)
 
 
 @pytest.mark.parametrize(

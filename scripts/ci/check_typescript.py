@@ -22,6 +22,7 @@ NUMBER = r"(?:0|[1-9][0-9]*)"
 CORE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
 STAGES = {"a": "alpha", "b": "beta", "rc": "rc"}
 HOOKS = {"preinstall", "install", "postinstall", "prepack", "prepare", "postpack"}
+NODE_VERSIONS = (22, 24, 26)
 
 
 def npm_version(version: str) -> str:
@@ -83,7 +84,7 @@ def registry_decision(
     return "verified" if status == "present" else "missing"
 
 
-def _archive_integrity(path: Path, package: Path, manifest: dict) -> str:
+def _archive_integrity(path: Path, package: Path, manifest: dict) -> tuple[str, str]:
     """用当前源码清单核对两个入口及所有内部模块，归档全程不解压到磁盘。"""
     if path.is_symlink() or not path.is_file() or path.suffix != ".tgz":
         raise ValueError("请提供 npm pack 生成的 .tgz 文件")
@@ -98,18 +99,25 @@ def _archive_integrity(path: Path, package: Path, manifest: dict) -> str:
     if not {"package/dist/index.js", "package/dist/esm.mjs"} <= expected:
         raise ValueError("缺少 TypeScript 包入口源码")
 
+    if path.name != f"{manifest['name']}-{manifest['version']}.tgz":
+        raise ValueError("归档文件名与包名或版本不符")
     data = path.read_bytes()
+    members = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for member in archive:
             if member.name not in expected or not member.isfile() or member.size <= 0:
                 raise ValueError(f"归档含意外、重复或空的文件：{member.name}")
             expected.remove(member.name)
-            if member.name == "package/package.json":
-                if json.load(archive.extractfile(member)) != manifest:
-                    raise ValueError("归档的 package.json 与源码不符")
+            content = archive.extractfile(member).read()
+            members[member.name] = hashlib.sha256(content).hexdigest()
+            if member.name == "package/package.json" and json.loads(content) != manifest:
+                raise ValueError("归档的 package.json 与源码不符")
         if expected:
             raise ValueError(f"归档缺少 {sorted(expected)[0]}")
-    return "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
+    # npm 版本会影响 tar 顺序、gzip 头和压缩结果，跨环境只比较文件名和文件内容。
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
+    contents = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
+    return integrity, contents
 
 
 def check(
@@ -148,19 +156,57 @@ def check(
     if archive is not None or sha is not None:
         if archive is None or not sha or not re.fullmatch("[0-9a-f]{40}", sha):
             raise ValueError("--archive 和 --sha 需同时提供，提交 SHA 应为 40 位小写十六进制")
-        integrity = _archive_integrity(archive, package, manifest)
-        receipt.update(archive=archive.name, sha=sha, integrity=integrity)
+        integrity, contents = _archive_integrity(archive, package, manifest)
+        receipt.update(archive=archive.name, sha=sha, integrity=integrity, contents_sha256=contents)
     return receipt
+
+
+def verify_receipt(root: Path, directory: Path, sha: str, tag: str | None = None) -> dict:
+    """核对本次运行的归档和回执。文件名从源码推导，不采信回执给出的路径。"""
+    version = check(root, tag=tag)["version"]
+    archive = directory / f"souwen-{version}.tgz"
+    record = directory / "receipt.json"
+    if (
+        directory.is_symlink()
+        or record.is_symlink()
+        or set(directory.iterdir()) != {archive, record}
+    ):
+        raise ValueError(f"{directory.name} 应当只包含目标归档和回执")
+    actual = check(root, archive=archive, sha=sha, tag=tag)
+    if json.loads(record.read_text(encoding="utf-8")) != actual:
+        raise ValueError(f"{directory.name} 归档、提交或回执不一致")
+    return actual
+
+
+def verify_matrix(root: Path, directory: Path, sha: str) -> dict:
+    """逐份验证同一提交的三份 npm 归档，由 Node 22 提供后续消费的原件。"""
+    receipts = [
+        verify_receipt(root, directory / f"verified-typescript-{node}", sha)
+        for node in NODE_VERSIONS
+    ]
+    if len({receipt["contents_sha256"] for receipt in receipts}) != 1:
+        raise ValueError("不同 Node 版本打出的 npm 包文件内容不同")
+    return receipts[0]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="待核对的 Git 标签")
-    parser.add_argument("--archive", type=Path, help="已验收的 npm 归档")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--archive", type=Path, help="已验收的 npm 归档")
+    mode.add_argument("--matrix", type=Path, help="同一次运行的三档 Node 归档目录")
+    mode.add_argument("--verify-receipt", type=Path, help="单份 npm 归档及回执目录")
     parser.add_argument("--sha", help="构建时已核实的源码提交 SHA")
     args = parser.parse_args()
     try:
-        receipt = check(ROOT, tag=args.tag, archive=args.archive, sha=args.sha)
+        if args.matrix:
+            if args.tag:
+                check(ROOT, tag=args.tag)
+            receipt = verify_matrix(ROOT, args.matrix, args.sha)
+        elif args.verify_receipt:
+            receipt = verify_receipt(ROOT, args.verify_receipt, args.sha, args.tag)
+        else:
+            receipt = check(ROOT, tag=args.tag, archive=args.archive, sha=args.sha)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, EOFError) as exc:
         parser.error(str(exc))
     print(json.dumps(receipt, sort_keys=True))
