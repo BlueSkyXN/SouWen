@@ -1,4 +1,4 @@
-# 基础 CI：ruff、pytest、根镜像可构建、HFS 镜像部署前验证。
+# 基础 CI：Ruff、pytest、TypeScript 归档消费、根镜像与 HFS 构建。
 # release.yml 复用 CI 验证待发布的提交。
 
 name: CI
@@ -61,6 +61,53 @@ jobs:
         run: |
           python scripts/ci/check_architecture_dependencies.py
           python scripts/ci/check_no_legacy_terms.py
+
+  typescript:
+    name: TypeScript package (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+      - name: Check the Python and npm versions
+        run: python scripts/ci/check_typescript.py
+      - name: Build and test both entry points from the archive
+        working-directory: typescript
+        env:
+          NODE_OPTIONS: --unhandled-rejections=strict
+          SOUWEN_PACK_OUTPUT: ${{ runner.temp }}/npm-package
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run test:pack
+      - name: Record the tested archive and source commit
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+          python scripts/ci/check_typescript.py --archive "$RUNNER_TEMP"/npm-package/*.tgz --sha "$sha" > "$RUNNER_TEMP/npm-package/receipt.json"
+          cat "$RUNNER_TEMP/npm-package/receipt.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: matrix.node == 22 && github.ref_type == 'tag'
+        with:
+          name: verified-typescript
+          path: ${{ runner.temp }}/npm-package/
+          retention-days: 7
+          if-no-files-found: error
 
   image:
     name: Root image builds

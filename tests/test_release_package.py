@@ -69,7 +69,19 @@ def test_missing_or_stale_packaged_files_are_rejected(tmp_path, path, operation,
         check_files(tmp_path, VERSION)
 
 
-@pytest.mark.parametrize("extra", ["local/snapshot/.env.example", ".env"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "local/snapshot/.env.example",
+        ".env",
+        "typescript/.npmrc",
+        "typescript/node_modules/parse5/package.json",
+        "typescript/dist/esm.mjs",
+        "typescript/build/parity.test.js",
+        "typescript/.tmp/test.json",
+        "typescript/souwen-3.3.0.tgz",
+    ],
+)
 def test_release_never_includes_local_snapshots_or_dotenv(tmp_path, extra):
     _archives(tmp_path, extra=extra)
     with pytest.raises(ValueError, match="开发目录或本地配置"):
