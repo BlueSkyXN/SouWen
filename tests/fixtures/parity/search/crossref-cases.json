@@ -1,0 +1,142 @@
+[
+  {
+    "case": "P02-empty-reported-zero",
+    "message": { "items": [], "total-results": 0 },
+    "expected": {
+      "items": [],
+      "meta": { "requested": ["crossref"], "succeeded": ["crossref"], "failed": [], "partial": false },
+      "counts": [{ "provider": "crossref", "returned": 0, "matched": 0, "status": "reported", "relation": "eq" }]
+    }
+  },
+  {
+    "case": "P02-empty-unknown-total",
+    "message": { "items": [] },
+    "expected": {
+      "items": [],
+      "meta": { "requested": ["crossref"], "succeeded": ["crossref"], "failed": [], "partial": false },
+      "counts": [{ "provider": "crossref", "returned": 0, "matched": null, "status": "unknown", "relation": null }]
+    }
+  },
+  {
+    "case": "null-citation-keeps-item-without-abstract",
+    "message": {
+      "items": [{ "DOI": "10.1234/Example", "title": ["  光网络 😀  "], "is-referenced-by-count": null }],
+      "total-results": 9
+    },
+    "expected": {
+      "items": [{
+        "id": "doi:10.1234/example", "title": "光网络 😀", "url": "https://doi.org/10.1234/Example",
+        "snippet": null, "rank": 1, "sources": ["crossref"],
+        "identifiers": [{ "scheme": "doi", "value": "10.1234/Example" }], "authors": [], "year": null
+      }],
+      "meta": { "requested": ["crossref"], "succeeded": ["crossref"], "failed": [], "partial": false },
+      "counts": [{ "provider": "crossref", "returned": 1, "matched": 9, "status": "reported", "relation": "eq" }]
+    }
+  },
+  {
+    "case": "null-author-drops-only-that-item",
+    "message": {
+      "items": [
+        { "DOI": "10.1234/a", "title": ["Dropped"], "author": null },
+        { "DOI": "10.1234/b", "title": ["Kept"], "author": [{ "family": "Lee" }] }
+      ],
+      "total-results": 2
+    },
+    "expected": {
+      "items": [{
+        "id": "doi:10.1234/b", "title": "Kept", "url": "https://doi.org/10.1234/b",
+        "snippet": null, "rank": 1, "sources": ["crossref"],
+        "identifiers": [{ "scheme": "doi", "value": "10.1234/b" }], "authors": ["Lee"], "year": null
+      }],
+      "meta": { "requested": ["crossref"], "succeeded": ["crossref"], "failed": [], "partial": false },
+      "counts": [{ "provider": "crossref", "returned": 1, "matched": 2, "status": "reported", "relation": "eq" }]
+    }
+  },
+  {
+    "case": "duplicate-doi-retains-first-record-and-counts-both",
+    "message": {
+      "items": [
+        { "DOI": "10.1234/a", "title": ["First"], "abstract": "Original" },
+        { "DOI": "10.1234/a", "title": ["Second"], "abstract": "Revised" }
+      ],
+      "total-results": 2
+    },
+    "expected": {
+      "items": [{
+        "id": "doi:10.1234/a", "title": "First", "url": "https://doi.org/10.1234/a",
+        "snippet": "Original", "rank": 1, "sources": ["crossref"],
+        "identifiers": [{ "scheme": "doi", "value": "10.1234/a" }], "authors": [], "year": null
+      }],
+      "meta": { "requested": ["crossref"], "succeeded": ["crossref"], "failed": [], "partial": false },
+      "counts": [{ "provider": "crossref", "returned": 2, "matched": 2, "status": "reported", "relation": "eq" }]
+    }
+  },
+  {
+    "case": "P03-missing-doi",
+    "message": { "items": [{ "title": ["Missing DOI"] }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-invalid-doi",
+    "message": { "items": [{ "DOI": "10.123/a", "title": ["Short prefix"] }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-null-doi",
+    "message": { "items": [{ "DOI": null, "title": ["Null DOI"] }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-null-doi-invalidates-whole-page",
+    "message": {
+      "items": [{ "DOI": "10.1234/a", "title": ["Valid"] }, { "DOI": null, "title": ["Null DOI"] }],
+      "total-results": 2
+    },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-string-items",
+    "message": { "items": "nope", "total-results": 1 },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-numeric-items",
+    "message": { "items": 42, "total-results": 0 },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-null-item",
+    "message": { "items": [null], "total-results": 1 },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-duplicate-authors",
+    "message": { "items": [{ "DOI": "10.1234/a", "title": ["A"], "author": [{ "family": "Lee" }, { "family": "Lee" }] }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-year-above-9999",
+    "message": { "items": [{ "DOI": "10.1234/a", "title": ["A"], "published-print": { "date-parts": [[10000]] } }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-negative-citation-count",
+    "message": { "items": [{ "DOI": "10.1234/a", "title": ["A"], "is-referenced-by-count": -1 }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-title-2049-code-points",
+    "message": { "items": [{ "DOI": "10.1234/a", "title": ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef😀"] }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-non-string-resource-type",
+    "message": { "items": [{ "DOI": "10.1234/a", "title": ["A"], "type": [] }] },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-total-below-parsed-page-size",
+    "message": { "items": [{ "DOI": "10.1234/a", "title": ["A"] }], "total-results": 0 },
+    "expectedError": "invalid_upstream_response"
+  }
+]

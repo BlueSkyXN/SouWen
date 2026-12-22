@@ -1,0 +1,486 @@
+import assert from 'node:assert/strict'
+import dns from 'node:dns/promises'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import tls from 'node:tls'
+import { Duplex } from 'node:stream'
+import { setImmediate } from 'node:timers/promises'
+import { test, type TestContext } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
+import { SouWen, SouWenError, type FetchInput, type HtmlExtractor, type SouWenOptions } from 'souwen'
+import { assertRejectsCode, jsonReply } from './helpers.js'
+
+const url = 'https://example.org/article'
+const address = '1.1.1.1'
+const ipv6 = '2606:4700:4700::1111'
+const answers = (...addresses: string[]) => addresses.map((address) => ({ address, family: net.isIP(address) }))
+
+function reply(body: string | Buffer, type = 'text/plain', headers: string[] = [], status = 200): Buffer {
+  const bytes = Buffer.from(body)
+  const head = [
+    'HTTP/1.1 ' + status + ' Response', 'Connection: close', 'Content-Length: ' + bytes.length,
+    'Content-Type: ' + type, ...headers, '', '',
+  ]
+  return Buffer.concat([Buffer.from(head.join('\r\n')), bytes])
+}
+
+const redirect = (target: string) => reply('', 'text/plain', ['Location: ' + target, 'Set-Cookie: sample=discard'], 302)
+
+// 使用 Node 真实 HTTP 请求与响应解析器，在底层连接处替换网络。任何非预期的套接字连接都拒绝。
+function offline(
+  t: TestContext,
+  replies: (Buffer | null)[] = [],
+  options: Pick<SouWenOptions, 'htmlExtractor' | 'timeoutMs'> = {},
+) {
+  const fallback = t.mock.method(net.Socket.prototype, 'connect', () => {
+    throw new Error('unexpected socket attempt')
+  })
+  t.after(() => { assert.equal(fallback.mock.callCount(), 0) })
+  const lookup = t.mock.method(dns, 'lookup', async () => answers(address))
+  const calls: { tls: boolean, options: tls.ConnectionOptions, request: string, socket: Duplex }[] = []
+  function open(secure: boolean, options: tls.ConnectionOptions) {
+    const data = replies.shift()
+    const socket = new Duplex({
+      read() {},
+      write(chunk: Buffer, _encoding, next) {
+        call.request += chunk.toString('latin1')
+        next()
+        if (data) queueMicrotask(() => socket.push(data))
+      },
+    })
+    const call = { tls: secure, options, request: '', socket }
+    calls.push(call)
+    if (data === undefined) throw new Error('unexpected request')
+    return socket
+  }
+  t.mock.method(net, 'connect', (options: tls.ConnectionOptions) => open(false, options))
+  t.mock.method(tls, 'connect', (options: tls.ConnectionOptions) => open(true, options))
+  const api = t.mock.fn(async () => { throw new Error('unexpected search API request') })
+  const client = new SouWen({ allowPublicFetch: true, apiTransport: api, ...options })
+  t.after(() => { assert.equal(api.mock.callCount(), 0) })
+  return { client, calls, lookup }
+}
+
+test('P13 pins the real socket to a checked IP and preserves Host, TLS and redirect isolation', async (t) => {
+  const { client, calls, lookup } = offline(t, [
+    redirect('https://b.example/path?q=2#fragment'), redirect('/relative'), reply('ok'),
+  ])
+  lookup.mock.mockImplementationOnce(async () => answers(ipv6, address))
+  lookup.mock.mockImplementationOnce(async () => answers(ipv6), 1)
+  lookup.mock.mockImplementationOnce(async () => answers('8.8.8.8'), 2)
+  const page = await client.fetch({ url: 'http://bücher.example:80/start?q=1#part' })
+  assert.equal(page.url, 'https://b.example/relative')
+  assert.deepEqual(lookup.mock.calls.map((call) => call.arguments[0]), ['xn--bcher-kva.example', 'b.example', 'b.example'])
+  assert.deepEqual(calls.map(({ tls, options }) => [tls, options.host, options.port, options.servername]), [
+    [false, address, 80, undefined],
+    [true, ipv6, 443, 'b.example'],
+    [true, '8.8.8.8', 443, 'b.example'],
+  ])
+  assert.match(calls[0]!.request, /^GET \/start\?q=1 HTTP\/1.1\r\nHost: xn--bcher-kva\.example\r\n/)
+  assert.match(calls[1]!.request, /^GET \/path\?q=2 HTTP\/1.1\r\nHost: b\.example\r\n/)
+  for (const call of calls) {
+    assert.doesNotMatch(call.request, /cookie|authorization|referer|#fragment|#part/i)
+    assert.match(call.request, /connection: close/i)
+    if (call.tls) {
+      assert.equal(call.options.rejectUnauthorized, true)
+      const cert = { subjectaltname: 'DNS:b.example' } as tls.DetailedPeerCertificate
+      assert.equal(call.options.checkServerIdentity?.('other.example', cert), undefined)
+      assert.ok(call.options.checkServerIdentity?.('other.example', { subjectaltname: 'DNS:other.example' } as tls.DetailedPeerCertificate))
+    }
+  }
+})
+
+test('P13 rejects ambiguous URLs, user information, non-default ports and special addresses before DNS', async (t) => {
+  const { client, calls, lookup } = offline(t)
+  const blocked = [
+    'file:///etc/passwd', 'http:///example.org/path', 'https:example.org', 'http://a\\@example.org/',
+    'https://user@example.org/', 'https://:sample@example.org/', 'http://@example.org/',
+    'https://example.org:80/', 'http://example.org:443/', 'https://example.org:8080/', 'https://example.org:0443/',
+    'http://%31.1.1.1/', 'http://2130706433/', 'http://0177.0.0.1/', 'http://0x01010101/',
+    'http://1.1/', 'http://1.1.1.1./', 'http://localhost./', 'http://localhost6/', 'http://x.localhost/',
+    'http://[fe80::1%25lo0]/', 'http://example.org/\nother', 'http://example.org:invalid/',
+    ...['0.0.0.0', '10.0.0.1', '100.64.0.1', '127.0.0.1', '169.254.169.254',
+      '172.31.255.255', '192.0.0.1', '192.0.2.1', '192.168.1.1', '198.18.1.1', '198.51.100.1',
+      '203.0.113.1', '224.1.1.1', '255.255.255.255', '[::]', '[::1]', '[fd00::1]', '[fe80::1]',
+      '[ff02::1]', '[2001:db8::1]', '[::ffff:127.0.0.1]', '[::a00:1]', '[64:ff9b::a00:1]',
+      '[2001:0::1]', '[2002:7f00:1::]'].map((host) => 'http://' + host + '/'),
+  ]
+  for (const target of blocked) {
+    await assertRejectsCode(client.fetch({ url: target }), 'policy_blocked', target)
+  }
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.equal(calls.length, 0)
+})
+
+test('P13 validates every DNS answer and suppresses resolver internals', async (t) => {
+  const { client, calls, lookup } = offline(t)
+  for (const values of [
+    answers(address, '169.254.169.254'), answers('198.18.1.47'), answers(address, '::ffff:10.0.0.1'),
+    answers(ipv6, '2001:db8::1'), answers('invalid'), [{ address, family: 6 }],
+  ]) {
+    lookup.mock.mockImplementationOnce(async () => values)
+    await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  }
+  lookup.mock.mockImplementationOnce(async () => [])
+  await assertRejectsCode(client.fetch({ url }), 'provider_unavailable')
+  lookup.mock.mockImplementationOnce(async () => { throw new Error('private resolver detail') })
+  const error = await assertRejectsCode(client.fetch({ url }), 'provider_unavailable')
+  assert.doesNotMatch(error.message, /private resolver|example\.org/)
+  assert.equal(calls.length, 0)
+})
+
+test('P13 validates public IP literals directly and omits IP-based SNI', async (t) => {
+  const { client, calls, lookup } = offline(t, [reply('v4'), reply('v6')])
+  await client.fetch({ url: 'https://1.1.1.1' })
+  await client.fetch({ url: 'https://[' + ipv6 + ']' })
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.deepEqual(calls.map(({ options }) => [options.host, options.servername]), [[address, undefined], [ipv6, undefined]])
+  assert.match(calls[1]!.request, /Host: \[2606:4700:4700::1111\]/)
+})
+
+test('P13 a private redirect or a changed answer never reaches a second socket', async (t) => {
+  const { client, calls, lookup } = offline(t, [
+    redirect('//127.0.0.1/admin'), redirect('/same-host'), redirect('http://0x01010101/'),
+  ])
+  await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  lookup.mock.mockImplementationOnce(async () => answers('10.0.0.1'), 2)
+  await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  assert.equal(lookup.mock.callCount(), 4)
+  assert.equal(calls.length, 3)
+  assert.ok(calls.every((call) => call.options.host === address))
+})
+
+test('P13 allows three redirects and denies a fourth before connecting', async (t) => {
+  const jumps = [redirect('/1'), redirect('/2'), redirect('/3')]
+  const { client, calls } = offline(t, [...jumps, reply('ok'), ...jumps, redirect('/4')])
+  assert.equal((await client.fetch({ url })).url, 'https://example.org/3')
+  await assertRejectsCode(client.fetch({ url }), 'invalid_upstream_response')
+  assert.equal(calls.length, 8)
+})
+
+test('invalid fetch arguments and a pre-aborted caller never initiate DNS', async (t) => {
+  const { client, calls, lookup } = offline(t)
+  for (const input of [
+    null, {}, { url: 1 }, { url: ' ' }, { url, start: -1 }, { url, start: 0.5 }, { url, maxChars: 0 },
+    { url, maxChars: null }, { url, maxChars: Infinity }, { url, signal: {} },
+  ]) await assertRejectsCode(client.fetch(input as FetchInput), 'invalid_request')
+  await assertRejectsCode(client.fetch({ url, signal: AbortSignal.abort() }), 'cancelled')
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.equal(calls.length, 0)
+})
+
+test('P12 Unicode offsets are independent of UTF-16 and no body is shared across calls', async (t) => {
+  const { client, calls } = offline(t, [
+    reply('甲😀乙'), reply('甲😀乙'), reply('甲😀乙'), reply(''), reply('a'.repeat(20001)), reply('new'),
+  ])
+  const first = await client.fetch({ url, maxChars: 2 })
+  assert.deepEqual(first, {
+    url, title: null, content: '甲😀', start: 0, totalChars: 3, nextStart: 2, truncated: false,
+    egress: 'direct', sources: ['builtin-fetch'],
+  })
+  const last = await client.fetch({ url, start: first.nextStart!, maxChars: 2 })
+  assert.equal(first.content + last.content, '甲😀乙')
+  assert.equal(last.nextStart, null)
+  const beyond = await client.fetch({ url, start: 999 })
+  assert.deepEqual([beyond.start, beyond.content, beyond.nextStart], [3, '', null])
+  await assertRejectsCode(client.fetch({ url }), 'invalid_upstream_response')
+  const defaults = await client.fetch({ url })
+  assert.deepEqual([defaults.content.length, defaults.nextStart, defaults.truncated], [20_000, 20_000, false])
+  assert.equal((await new SouWen({ allowPublicFetch: true }).fetch({ url })).content, 'new')
+  assert.equal(calls.length, 6)
+})
+
+test('extracts static article text, paragraphs, lists and safe links without executing page code', async (t) => {
+  const html = `<title>Example &amp; test</title><nav>navigation</nav>
+    <main>other content<article><h1>正文</h1><p>甲 &amp; 乙</p>
+    <p>Read <a href="/guide">the guide</a>.</p>
+    <ul><li>first</li><li>second</li></ul>
+    <script>throw new Error('script')</script><style>style</style><nav>menu</nav>
+    <a href="javascript:alert(1)">label</a> <a href="https://user@example.org">account</a>
+    <a href="http://127.0.0.1">local</a><aside>sidebar</aside><span hidden>private</span>
+    </article></main><footer>footer</footer>`
+  const { client, calls } = offline(t, [
+    reply(html, 'text/html; charset=UTF-8'),
+    reply('<nav>skip</nav><main><h1>Heading</h1><p>Short article</p></main>', 'text/html'),
+    reply('<title>CAPTCHA - Wikipedia</title><article>' + 'This is an article. '.repeat(15) + '</article>', 'text/html'),
+  ])
+  const page = await client.fetch({ url })
+  assert.equal(page.title, 'Example & test')
+  assert.equal(page.content, '正文\n甲 & 乙\nRead [the guide](https://example.org/guide).\n- first\n- second\nlabel account local')
+  assert.equal((await client.fetch({ url })).content, 'Heading\nShort article')
+  assert.match((await client.fetch({ url })).content, /This is an article/)
+  assert.equal(calls.length, 3)
+})
+
+test('P14 rejects logins, challenge pages, JS shells, non-text and incomplete responses', async (t) => {
+  const html = [
+    '<title>Sign in to continue</title><p>Account</p>',
+    '<form><input type="password"></form><p>Continue</p>',
+    '<title>Just a moment...</title><p>Wait</p>', '<div id="root"></div><script>init()</script>',
+    '<nav>Menu</nav><main>Loading...</main>', '<p>Verify you are human</p>', '<h1>请完成安全验证</h1>',
+    '<p>环境异常</p><p>当前环境异常，完成验证后即可继续访问。</p>',
+    '<div>'.repeat(300) + 'deeply nested',
+  ]
+  const cases: [Buffer, string][] = [
+    ...html.map((value): [Buffer, string] => [reply(value, 'text/html'), 'invalid_upstream_response']),
+    [reply('Please complete the CAPTCHA to continue.'), 'invalid_upstream_response'],
+    [reply('Just a moment...\nChecking your browser'), 'invalid_upstream_response'],
+    [reply('  \n\t'), 'invalid_upstream_response'],
+    [reply('<title>Access Denied</title><p>Access to this resource is restricted.</p>' + 'Footer links '.repeat(100), 'text/html'), 'invalid_upstream_response'],
+    [reply('pdf', 'application/pdf'), 'unsupported_media_type'],
+    [reply(Buffer.from([0, 1])), 'unsupported_media_type'],
+    [reply('text', 'text/plain; charset=unknown-charset'), 'unsupported_media_type'],
+    [reply('text', 'text/plain', ['Content-Encoding: unknown']), 'unsupported_media_type'],
+    [reply('text', 'text/plain', ['Content-Type: text/html']), 'invalid_upstream_response'],
+    [reply('partial', 'text/plain', [], 206), 'invalid_upstream_response'],
+    [reply('restricted', 'text/html', [], 403), 'policy_blocked'],
+    [reply('wait', 'text/plain', [], 429), 'rate_limited'],
+  ]
+  const { client } = offline(t, cases.map(([data]) => data))
+  for (const [index, [, code]] of cases.entries()) await assertRejectsCode(client.fetch({ url }), code, String(index))
+})
+
+test('P14 limits actual wire and decoded bytes, including concatenated gzip members', async (t) => {
+  const cap = 4 * 1024 * 1024
+  const gzip = (bytes: Buffer) => reply(bytes, 'text/plain', ['Content-Encoding: gzip'])
+  const { client } = offline(t, [
+    reply('x'.repeat(cap)), reply('x'.repeat(cap + 1)),
+    gzip(Buffer.concat([gzipSync('x'.repeat(cap)), gzipSync('x')])),
+    gzip(gzipSync('broken').subarray(0, -3)),
+    gzip(gzipSync('gzip')), reply(deflateSync('deflate'), 'text/plain', ['Content-Encoding: deflate']),
+    reply(brotliCompressSync('brotli'), 'text/plain', ['Content-Encoding: br']),
+  ])
+  assert.equal((await client.fetch({ url })).totalChars, cap)
+  await assertRejectsCode(client.fetch({ url }), 'payload_too_large')
+  await assertRejectsCode(client.fetch({ url }), 'payload_too_large')
+  await assertRejectsCode(client.fetch({ url }), 'invalid_upstream_response')
+  for (const body of ['gzip', 'deflate', 'brotli']) assert.equal((await client.fetch({ url })).content, body)
+})
+
+test('aborting or expiring during DNS prevents all late connections', async (t) => {
+  const { calls, lookup } = offline(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const code of ['cancelled', 'deadline_exceeded']) {
+    let release!: (result: ReturnType<typeof answers>) => void
+    lookup.mock.mockImplementationOnce(() => new Promise<ReturnType<typeof answers>>((resolve) => { release = resolve }))
+    const controller = new AbortController()
+    const client = new SouWen({ allowPublicFetch: true, timeoutMs: 400 })
+    const pending = client.fetch({ url, signal: controller.signal })
+    if (code === 'cancelled') controller.abort()
+    else t.mock.timers.tick(400)
+    await assertRejectsCode(pending, code)
+    release(answers(address))
+    await setImmediate()
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('caller cancellation closes the pending connection without waiting for headers', async (t) => {
+  const { client, calls } = offline(t, [null])
+  const controller = new AbortController()
+  const pending = client.fetch({ url, signal: controller.signal })
+  await setImmediate()
+  assert.equal(calls.length, 1)
+  controller.abort()
+  await assertRejectsCode(pending, 'cancelled')
+  assert.equal(calls[0]!.socket.destroyed, true)
+})
+
+test('P13 fails closed when direct TLS socket control is unavailable', async (t) => {
+  const { client, calls, lookup } = offline(t)
+  const connect = tls.connect
+  try {
+    Reflect.set(tls, 'connect', undefined)
+    await assertRejectsCode(client.fetch({ url }), 'unsupported_capability')
+  } finally {
+    Reflect.set(tls, 'connect', connect)
+  }
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.equal(calls.length, 0)
+})
+
+test('P13 all redirect lookups use one monotonic deadline', async (t) => {
+  const { calls, lookup } = offline(t, [redirect('/second'), redirect('/third')])
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  lookup.mock.mockImplementation(async () => {
+    now += 40
+    return answers(address)
+  })
+  const client = new SouWen({ allowPublicFetch: true, timeoutMs: 100 })
+  await assertRejectsCode(client.fetch({ url }), 'deadline_exceeded')
+  assert.equal(lookup.mock.callCount(), 3)
+  assert.equal(calls.length, 2)
+})
+
+test('P14 aborting during body streaming tears down the socket', async (t) => {
+  const { client, calls } = offline(t, [reply('partial page').subarray(0, -4)])
+  const controller = new AbortController()
+  const pending = client.fetch({ url, signal: controller.signal })
+  await setImmediate()
+  assert.equal(calls[0]!.socket.destroyed, false)
+  controller.abort()
+  await assertRejectsCode(pending, 'cancelled')
+  assert.equal(calls[0]!.socket.destroyed, true)
+})
+
+test('P14 technical headings and quoted prompts remain readable', async (t) => {
+  const article = 'The following examples explain the response. '.repeat(20)
+  const { client } = offline(t, [
+    reply('<title>Show more posts from example</title><article>' + article + '</article>', 'text/html'),
+    reply('<title>环境异常</title><p>遇到「当前环境异常，完成验证后即可继续访问」的提示时，请先检查网络。</p>', 'text/html'),
+    reply('<title>403 Forbidden</title><article><p>403 is an HTTP response. ' + article + '</p><p>' + article + '</p></article>', 'text/html'),
+    reply('  \nPlain text  \n'),
+  ])
+  assert.match((await client.fetch({ url })).content, /examples explain/)
+  assert.match((await client.fetch({ url })).content, /请先检查网络/)
+  assert.match((await client.fetch({ url })).content, /HTTP response/)
+  assert.equal((await client.fetch({ url })).content, '  \nPlain text  \n')
+})
+
+const article = '<title>Default</title><article><p>Built-in text</p></article>'
+
+test('both entries, search and plain text work before the first HTML parser import', async (t) => {
+  // 隔离模块缓存，给编译后的 SDK 放一个一加载就会失败的解析器。
+  const dir = mkdtempSync(join(tmpdir(), 'souwen-lazy-html-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  cpSync(dirname(require.resolve('souwen')), join(dir, 'dist'), { recursive: true })
+  const parser = join(dir, 'node_modules', 'parse5')
+  mkdirSync(parser, { recursive: true })
+  writeFileSync(join(parser, 'index.js'), 'throw new Error("parser unavailable")')
+  const cjs = require(join(dir, 'dist', 'index.js')) as typeof import('souwen')
+  const esm = await import(pathToFileURL(join(dir, 'dist', 'esm.mjs')).href) as typeof import('souwen')
+  assert.equal(cjs.SouWen, esm.SouWen)
+  offline(t, [reply('Plain'), reply(article, 'text/html')])
+  const client = new esm.SouWen({
+    allowPublicFetch: true,
+    apiTransport: async () => jsonReply({ message: { items: [] } }),
+  })
+  await client.search({ domain: 'paper', providers: ['crossref'], query: 'example' })
+  assert.equal((await client.fetch({ url })).content, 'Plain')
+  await assertRejectsCode(client.fetch({ url }), 'provider_unavailable')
+})
+
+test('an HTML extractor sees the final page only and its text uses Unicode pagination', async (t) => {
+  const seen: Parameters<HtmlExtractor>[0][] = []
+  const html = reply(article, 'text/html')
+  const { client, calls } = offline(t, [redirect('/final'), html, html, html, html], {
+    async htmlExtractor(input) {
+      seen.push(input)
+      if (seen.length === 3) return null
+      if (seen.length === 4) return { title: null, content: 'Untitled' }
+      return { content: '甲😀乙', url: 'https://other.example/', sources: ['ignored'] }
+    },
+  })
+  const first = await client.fetch({ url, maxChars: 2 })
+  assert.deepEqual(first, {
+    title: 'Default', content: '甲😀', totalChars: 3, start: 0, nextStart: 2, truncated: false,
+    egress: 'direct', url: 'https://example.org/final', sources: ['builtin-fetch'],
+  })
+  assert.deepEqual(Object.keys(seen[0]!).sort(), ['html', 'signal', 'url'])
+  assert.equal(seen[0]!.html, article)
+  assert.equal(seen[0]!.url, first.url)
+  assert.ok(seen[0]!.signal instanceof AbortSignal)
+  const last = await client.fetch({ url: first.url, start: first.nextStart! })
+  assert.equal(last.content, '乙')
+  assert.equal(last.nextStart, null)
+  const fallback = await client.fetch({ url })
+  assert.deepEqual([fallback.title, fallback.content], ['Default', 'Built-in text'])
+  assert.equal((await client.fetch({ url })).title, null)
+  assert.equal(seen.length, 4)
+  assert.equal(calls.length, 5)
+})
+
+test('plain text, disallowed targets and rejected HTML never reach an extractor', async (t) => {
+  const extractor = t.mock.fn(() => ({ content: 'unexpected' }))
+  const { client } = offline(t, [
+    reply(article),
+    redirect('https://127.0.0.1/'),
+    reply('<form><input type=password></form><p>Login</p>', 'text/html'),
+    reply('<title>Just a moment...</title><article>Wait</article>', 'text/html'),
+    reply('<script>load()</script>', 'text/html'),
+    reply('<div>'.repeat(300) + 'nested', 'text/html'),
+    reply('x'.repeat(4 * 1024 * 1024 + 1), 'text/html'),
+  ], { htmlExtractor: extractor })
+  assert.equal((await client.fetch({ url })).content, article)
+  await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  for (let index = 0; index < 4; index++) await assertRejectsCode(client.fetch({ url }), 'invalid_upstream_response')
+  await assertRejectsCode(client.fetch({ url }), 'payload_too_large')
+  assert.equal(extractor.mock.callCount(), 0)
+})
+
+test('extractor failures are neutral and invalid output cannot override the page checks', async (t) => {
+  const secret = 'private extractor detail'
+  const attempts: (() => unknown)[] = [
+    () => { throw new SouWenError('policy_blocked', secret) },
+    async () => { throw new Error(secret) },
+    () => ({ get content() { throw new Error(secret) } }),
+    () => undefined, () => [], () => ({}), () => ({ content: 5 }),
+    () => ({ title: {}, content: secret }), () => ({ content: '   ' }),
+    () => ({ title: 'Sign in to continue', content: secret }),
+    () => ({ content: 'Loading...' }), () => ({ content: 'binary\x00text' }),
+  ]
+  const replies = attempts.map(() => reply(article, 'text/html'))
+  const { client } = offline(t, replies, {
+    htmlExtractor: () => attempts.shift()!() as ReturnType<HtmlExtractor>,
+  })
+  const count = attempts.length
+  for (let i = 0; i < count; i++) {
+    const error = await assertRejectsCode(client.fetch({ url }), 'invalid_upstream_response')
+    assert.ok(error instanceof SouWenError)
+    assert.equal(error.cause, undefined)
+    assert.doesNotMatch(error.message, /private extractor detail|example\.org/)
+  }
+  assert.equal(attempts.length, 0)
+})
+
+test('the combined extracted title and text are limited by UTF-8 bytes before slicing', async (t) => {
+  const content = '😀'.repeat(1024 * 1024)
+  const { client } = offline(t, [reply(article, 'text/html'), reply(article, 'text/html')], {
+    htmlExtractor: ({ url: target }) => ({ title: target === url ? 'x' : null, content }),
+  })
+  await assertRejectsCode(client.fetch({ url, maxChars: 1 }), 'payload_too_large')
+  assert.equal((await client.fetch({ url: url + '/boundary', maxChars: 1 })).content, '😀')
+})
+
+for (const code of ['cancelled', 'deadline_exceeded']) {
+  test('an uncooperative HTML extractor cannot delay ' + code, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const caller = new AbortController()
+    let entered!: (signal: AbortSignal) => void
+    const started = new Promise<AbortSignal>((resolve) => { entered = resolve })
+    let finish!: () => void
+    const { client } = offline(t, [reply(article, 'text/html')], {
+      timeoutMs: 1000,
+      htmlExtractor: ({ signal }) => new Promise((resolve, reject) => {
+        entered(signal)
+        finish = () => code === 'cancelled' ? reject(new Error('late failure')) : resolve({ content: 'late' })
+      }),
+    })
+    const pending = client.fetch({ url, signal: caller.signal })
+    const signal = await started
+    if (code === 'cancelled') caller.abort()
+    else t.mock.timers.tick(1000)
+    await assertRejectsCode(pending, code)
+    assert.equal(signal.aborted, true)
+    finish()
+    await setImmediate()
+  })
+}
+
+test('a synchronous extractor cannot return a result past the shared deadline', async (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const { client } = offline(t, [reply(article, 'text/html')], {
+    timeoutMs: 1000,
+    htmlExtractor() {
+      now = 1001
+      return { content: 'late' }
+    },
+  })
+  await assertRejectsCode(client.fetch({ url }), 'deadline_exceeded')
+})

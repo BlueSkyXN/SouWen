@@ -1,0 +1,75 @@
+{
+  "case": "crossref-paper-synthetic-01",
+  "synthetic": true,
+  "input": {
+    "domain": "paper",
+    "query": "  optical network reliability  ",
+    "providers": ["crossref"],
+    "limit": 2
+  },
+  "exchanges": [
+    {
+      "provider": "crossref",
+      "request": {
+        "method": "GET",
+        "origin": "https://api.crossref.org",
+        "path": "/works",
+        "query": {
+          "query": "optical network reliability",
+          "rows": "2",
+          "offset": "0"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": {
+          "status": "ok",
+          "message": {
+            "total-results": 1,
+            "items": [
+              {
+                "DOI": "10.1234/souwen-demo",
+                "title": ["Synthetic study of optical network reliability"],
+                "abstract": "<jats:p>Illustrative abstract.</jats:p>",
+                "author": [{ "given": "Ada", "family": "Example" }],
+                "published-online": { "date-parts": [[2025, 4, 2]] },
+                "type": "journal-article"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "expected": {
+    "items": [
+      {
+        "id": "doi:10.1234/souwen-demo",
+        "title": "Synthetic study of optical network reliability",
+        "url": "https://doi.org/10.1234/souwen-demo",
+        "snippet": "Illustrative abstract.",
+        "rank": 1,
+        "sources": ["crossref"],
+        "identifiers": [{ "scheme": "doi", "value": "10.1234/souwen-demo" }],
+        "authors": ["Ada Example"],
+        "year": 2025
+      }
+    ],
+    "meta": {
+      "requested": ["crossref"],
+      "succeeded": ["crossref"],
+      "failed": [],
+      "partial": false
+    },
+    "counts": [
+      {
+        "provider": "crossref",
+        "returned": 1,
+        "matched": 1,
+        "status": "reported",
+        "relation": "eq"
+      }
+    ]
+  }
+}

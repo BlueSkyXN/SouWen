@@ -1,0 +1,53 @@
+# TypeScript 与 Python 的行为对照
+
+TypeScript 在 Node.js 进程中独立运行。搜索来源以[静态注册表](src/providers/index.ts)为准。实例的 `capabilities` 只报告已实现且已启用的能力。离线测试不判断网络可达性。
+
+## 来源范围
+
+| 动作 | 状态 | Python 来源 ID |
+|---|---|---|
+| search | 已实现 | `crossref`、`openalex`、`ietf`、`github` |
+| fetch | 已实现 | `builtin-fetch` |
+| search | 未移植 | `arxiv`、`baidu`、`bing_news`、`brave`、`coolapk`、`datacite`、`doaj`、`duckduckgo_news`、`epo_ops`、`eric`、`europepmc`、`figshare`、`google_news`、`hal`、`huggingface`、`iacr`、`internet_archive`、`juejin`、`library_of_congress`、`open_library`、`openaire`、`osti`、`patentsview`、`pubmed`、`searxng`、`so360`、`stackoverflow`、`uspto_odp`、`wikipedia`、`yahoo`、`yahoo_japan`、`youtube`、`zenodo` |
+| fetch | 未移植 | `arxiv_fulltext`、`jina_reader`、`wayback` |
+
+Python 测试对照全部内置来源，TS 测试对照两种动作的已实现项。`builtin-fetch` 默认关闭，开启后仅支持受限的公开静态文本与 HTML。使用[可选适配器](README.md#按需增强)不会增加来源。搜索可以使用已有代理或原生网络库，网页读取只走独立直连，允许在本地更换正文提取器。SDK 不启动 WARP 或浏览器，不自动切换网络出口。
+
+## 怎样复核
+
+1. 从仓库根在 Python 开发环境运行 `python3 -m pytest tests/test_typescript_parity.py -q`。[参考测试](../tests/test_typescript_parity.py)从 `AgentRuntime.search_detailed` 进入，在 HTTPX 层返回合成响应，保留客户端请求构造、模型校验、投影、归并和计数。
+2. 在 `typescript/` 运行 `npm ci --ignore-scripts`、`npm run typecheck`、`npm test` 和 `npm run test:pack`。最后一步将真实归档独立安装，分别用 `require` 和静态 `import` 回放同一批样本。运行及声明文件均从安装包解析。
+3. [基准样本](../tests/fixtures/parity/search/crossref-paper.json)提供请求、响应和完整预期。[边界样本](../tests/fixtures/parity/search/crossref-cases.json)沿用基准请求和 HTTP 外层，逐项替换 `message` 和预期。其他来源和[多源样本](../tests/fixtures/parity/search/multi-cases.json)逐一列出所有 HTTP 交换。按来源和各自的请求顺序核对次数、方法、路径、参数、结果及错误。两端分别验证，不用一端的输出生成另一端的预期。
+
+## Crossref 的判断顺序
+
+| 阶段 | 可观察结果 | 例子和验证位置 |
+|---|---|---|
+| HTTP 响应与集合 | 不能解析的 JSON、非空字符串 `items`、非对象条目会使整页报 `invalid_upstream_response` | `P03-string-items`、`P03-null-item`、[客户端测试](test/client.test.ts) |
+| 单条解析 | Python `PaperResult` 接受空引用次数。单条的作者列表为 `null` 等错误会丢弃该条，其余记录重新连排 | `null-citation-keeps-item-without-abstract`、`null-author-drops-only-that-item` |
+| 结果字段校验 | 对已解析的记录，缺失、为 `null` 或格式错误的 DOI、重复作者、年份越界、负引用次数、过长题名等会使整页失败。先检查 Python 的模型约束，再转换展示文本 | [Python 投影](../src/souwen/providers/information_sources/crossref/source.py)、[模型约束](../src/souwen/platform/provider_spi/dto.py)、[TS 适配器](src/providers/crossref/source.ts) |
+| 合并与计数 | `returned` 统计通过解析的本页条数，先于合并。零命中与未知分开，`matched` 不跨源求和。限定在已验证的 JSON 数值样本 | `P02-empty-reported-zero`、`P02-empty-unknown-total`、`duplicate-doi-retains-first-record-and-counts-both` |
+
+## 其他来源及多源行为
+
+| 场景 | 支持范围与取舍 | 复查入口 |
+|---|---|---|
+| OpenAlex | 默认论文第二源，支持无 DOI 的 OpenAlex 标识、倒排摘要、作者与年份。单页超过 200 条或异常展开的摘要会被拒绝，避免不受限的归并和内存开销 | [共享样本](../tests/fixtures/parity/search/openalex-cases.json) |
+| IETF | 只在点名时执行。按 RFC 编号、草案名或标题构造请求。未知修订号回退文档页，忽略不可信的上游直链 | [共享样本](../tests/fixtures/parity/search/ietf-cases.json) |
+| GitHub | 搜仓库，保留中文多词扩展和普通多词初查无结果时的一次补查。仅在 `incomplete_results` 明确为假时采用总数。凭据型链接被过滤 | [共享样本](../tests/fixtures/parity/search/github-cases.json) |
+| 归并与回退 | 复用 Python 的 DOI 冲突优先规则、标识符补齐和 RRF 排序。仅默认选源允许提前收齐，点名多源等待全部或到期。限流从收到响应开始，普通失败连续三次后延后 600 秒 | [调度测试](test/multi.test.ts)、[归并代码](src/search/merge.ts) |
+| 静态正文 | 需要显式开启，公开目标逐跳复核并绑定 IP。按 Unicode 码点续读，每次重新请求，不复用 Python 的多出口和缓存。HTML 解析器不同，段落空白可能不同 | [连接、正文与分页测试](test/fetch.test.ts)。站点或宿主环境变化时应另做实测 |
+
+## 有意保留的差异和复查条件
+
+| 行为 | TS 选择及原因 | 验证与重新评估条件 |
+|---|---|---|
+| 空摘要 | Python 的空字符串在公开返回中用 `null` 表示。Python 对照层只对该字段作这一转换 | 缺摘要样本。变更空值契约时同时复核两端、声明和调用者 |
+| 展示文本 | Python 只移除几种摘要 JATS 标签。TS 另将题名、作者和摘要的常见标记转为文本，忽略注释、脚本和样式内容，拒绝可识别的标记型 DOI。调用方仍须按文本渲染 | [文本用例](test/crossref.test.ts)。增加标记格式、出现科学表达式误判时补样本 |
+| 重定向和重试 | Python 传输可跟随跳转、按配置重试。TS 只访问预定接口，3xx 返回 `invalid_upstream_response`，不自动重试传输错误。GitHub 的二次检索只由空结果触发。404 沿用 Python 的继续解析策略 | [默认传输测试](test/transport.test.ts)及客户端状态码测试。改变网络策略前评估宿主预算和来源响应 |
+| 响应格式与大小 | TS 接受 JSON 媒体类型，解压后上限为 4 MiB，分别以 `unsupported_media_type` 和 `payload_too_large` 区分。默认传输在读取时限制，注入传输也须限制字节数和释放连接 | 默认传输覆盖恰好 4 MiB 及超出 1 字节，客户端覆盖注入传输。按实际来源和平台上限复查 |
+| 身份与错误 | 无 `mailto` 参数时两端使用 `SouWen/1.0`。TS 不读取 Python 配置。401/403 对外归为 `provider_unavailable`，Python 单源可报 `invalid_config`。宿主可用 `SouWenError` 报告策略拒绝等分类 | 共享请求、传输测试与客户端测试。增加认证来源、配置或错误分类时复核 |
+| 截止、取消与健康状态 | TS 默认总预算 25 秒、单源 10 秒。用户取消返回 `cancelled`，不更新健康状态。单源到期返回 `deadline_exceeded`，传输晚到的成功和失败均忽略。宿主负责执行实际 HTTP 中止 | [调度测试](test/scheduling.test.ts)和传输测试。新增并发来源时复测提前收齐、部分成功和取消 |
+| 字符与数字 | JS 的小写转换、空白定义与 Python `casefold`、`strip` 有差别。JS 的 JSON 数字不能保留所有 Python 整数精度及整数和浮点的原始词法差异 | [归并逻辑](src/search/merge.ts)。扩展来源时使用非 ASCII、混合空白和大数样本复核 |
+
+修改来源时同时复核样本、注册顺序、能力表与实际归档。宿主实测应分别记录类型检查、生产裁剪和网络结果。

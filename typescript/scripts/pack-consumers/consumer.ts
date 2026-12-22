@@ -1,0 +1,60 @@
+// 类型消费者（require 条件）：验证 CJS 声明分支可解析、类型可用。
+import { SouWen, SouWenError, createFetchTransport } from 'souwen'
+import type { ApiFetch, ApiTransport, HtmlExtractor, SearchResult, SouWenOptions, SourceId } from 'souwen'
+import * as optional from 'souwen/optional'
+
+optional satisfies {
+  createProxyTransport(url: string): Promise<{ apiTransport: ApiTransport, close(): Promise<void> }>
+  createImpitTransport(): Promise<ApiTransport>
+  createImpersTransport(): Promise<ApiTransport>
+  createHtmlExtractor(name: 'defuddle' | 'readability' | 'trafilatura'): Promise<HtmlExtractor>
+}
+
+const fetcher: ApiFetch = fetch
+const htmlExtractor: HtmlExtractor = ({ html, url, signal }) =>
+  signal.aborted || !html ? null : { title: url, content: 'Synthetic text' }
+const options: SouWenOptions = {
+  timeoutMs: 8000,
+  providerTimeoutMs: 4000,
+  apiTransport: createFetchTransport(fetcher),
+  htmlExtractor,
+}
+const client: SouWen = new SouWen(options)
+
+const sourceIds: readonly SourceId[] = client.capabilities.search
+const pending: Promise<SearchResult> = client.search({
+  domain: 'paper',
+  query: 'retrieval augmented generation',
+  providers: ['crossref'],
+  limit: 5,
+})
+
+async function checkTypes(): Promise<void> {
+  const result = await pending
+  const first = result.items[0]
+  if (first !== undefined) {
+    const rank: number = first.rank
+    const year: number | null = first.year
+    const sources: SourceId[] = first.sources
+    console.log(rank, year, sources.length)
+  }
+  if (result.meta.partial) {
+    const failures = result.meta.failed
+    for (const failure of failures) {
+      console.log(failure.provider, failure.code)
+    }
+  }
+}
+
+function checkErrorNarrowing(error: unknown): string {
+  if (error instanceof SouWenError) {
+    const code = error.code
+    const retryAfter = error.retryAfterSeconds
+    return `${code}:${retryAfter === undefined ? 'none' : Math.ceil(retryAfter)}`
+  }
+  return 'unknown'
+}
+
+void checkTypes()
+void checkErrorNarrowing(new SouWenError('cancelled', 'unused'))
+console.log('consumer.ts type-checked')

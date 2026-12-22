@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // 纯类型检查：不产出文件。'souwen' 经 paths 回退到 src，因此本配置不
+    // 依赖 dist 是否已构建，可以在 npm run build 之前执行。
+    "noEmit": true,
+    "rootDir": ".",
+    "baseUrl": ".",
+    "paths": {
+      "souwen": ["./src/index.ts"]
+    }
+  },
+  "include": ["test/**/*.ts"]
+}

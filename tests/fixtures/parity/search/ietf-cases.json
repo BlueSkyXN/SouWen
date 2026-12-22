@@ -1,0 +1,166 @@
+[
+  {
+    "case": "P10-rfc-number-normalization",
+    "synthetic": true,
+    "input": {"query": " RFC-08200 ", "domain": "paper", "providers": ["ietf"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "ietf",
+        "request": {
+          "method": "GET",
+          "origin": "https://datatracker.ietf.org",
+          "path": "/api/v1/doc/document/",
+          "query": {"format": "json", "limit": "2", "type__slug__in": "draft,rfc", "name": "rfc8200"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "objects": [
+              {
+                "name": "rfc8200",
+                "type": "/api/v1/name/doctypename/rfc/",
+                "title": "  Example IP  ",
+                "abstract": "Synthetic summary",
+                "external_url": "https://example.org/ignore"
+              }
+            ],
+            "meta": {"total_count": 1}
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "ietf:rfc8200",
+          "title": "rfc8200 · Example IP",
+          "url": "https://www.rfc-editor.org/rfc/rfc8200.txt",
+          "snippet": "Synthetic summary",
+          "rank": 1,
+          "sources": ["ietf"],
+          "identifiers": [{"scheme": "ietf", "value": "rfc8200"}],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {"requested": ["ietf"], "succeeded": ["ietf"], "failed": [], "partial": false},
+      "counts": [{"provider": "ietf", "returned": 1, "matched": 1, "status": "reported", "relation": "eq"}]
+    }
+  },
+  {
+    "case": "P10-draft-name-and-revision",
+    "synthetic": true,
+    "input": {"query": "Draft-IETF-Example", "domain": "paper", "providers": ["ietf"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "ietf",
+        "request": {
+          "method": "GET",
+          "origin": "https://datatracker.ietf.org",
+          "path": "/api/v1/doc/document/",
+          "query": {"format": "json", "limit": "2", "type__slug__in": "draft,rfc", "name": "draft-ietf-example"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "objects": [{"name": "draft-ietf-example", "type": "/api/v1/name/doctypename/draft/", "title": "Example draft", "rev": "03"}],
+            "meta": {"total_count": 1}
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "ietf:draft-ietf-example",
+          "title": "draft-ietf-example · Example draft",
+          "url": "https://www.ietf.org/archive/id/draft-ietf-example-03.txt",
+          "snippet": null,
+          "rank": 1,
+          "sources": ["ietf"],
+          "identifiers": [{"scheme": "ietf", "value": "draft-ietf-example"}],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {"requested": ["ietf"], "succeeded": ["ietf"], "failed": [], "partial": false},
+      "counts": [{"provider": "ietf", "returned": 1, "matched": 1, "status": "reported", "relation": "eq"}]
+    }
+  },
+  {
+    "case": "P10-title-query-invalid-revision-falls-back-to-document",
+    "synthetic": true,
+    "input": {"query": "wireless & IP", "domain": "paper", "providers": ["ietf"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "ietf",
+        "request": {
+          "method": "GET",
+          "origin": "https://datatracker.ietf.org",
+          "path": "/api/v1/doc/document/",
+          "query": {"format": "json", "limit": "2", "type__slug__in": "draft,rfc", "title__icontains": "wireless & IP"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "objects": [
+              {
+                "name": "draft-example",
+                "type": "/api/v1/name/doctypename/draft/",
+                "title": "Wireless & IP",
+                "rev": "invalid/rev",
+                "external_url": "https://example.org/ignore"
+              }
+            ],
+            "meta": {}
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "ietf:draft-example",
+          "title": "draft-example · Wireless & IP",
+          "url": "https://datatracker.ietf.org/doc/draft-example/",
+          "snippet": null,
+          "rank": 1,
+          "sources": ["ietf"],
+          "identifiers": [{"scheme": "ietf", "value": "draft-example"}],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {"requested": ["ietf"], "succeeded": ["ietf"], "failed": [], "partial": false},
+      "counts": [{"provider": "ietf", "returned": 1, "matched": null, "status": "unknown", "relation": null}]
+    }
+  },
+  {
+    "case": "P10-invalid-document-name",
+    "synthetic": true,
+    "input": {"query": "example", "domain": "paper", "providers": ["ietf"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "ietf",
+        "request": {
+          "method": "GET",
+          "origin": "https://datatracker.ietf.org",
+          "path": "/api/v1/doc/document/",
+          "query": {"format": "json", "limit": "2", "type__slug__in": "draft,rfc", "title__icontains": "example"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "objects": [{"name": "draft-example?rev=03", "type": "/api/v1/name/doctypename/draft/", "title": "Example draft"}],
+            "meta": {"total_count": 1}
+          }
+        }
+      }
+    ],
+    "expectedError": "invalid_upstream_response"
+  }
+]

@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // 测试编译：产物位于 build/，与 test/ 相对 dist/ 与仓库样本的深度一致。
+    // 'souwen' 由 Node/TS 的包自引用解析到已构建的 dist（本配置在 build 之后运行）。
+    "declaration": false,
+    "rootDir": "test",
+    "outDir": "build"
+  },
+  "include": ["test/**/*.ts"]
+}

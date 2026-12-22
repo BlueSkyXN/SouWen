@@ -1,0 +1,131 @@
+# SouWen for Node.js
+
+在 Node.js 22 及以上版本的服务端项目中调用 `search` 和 `fetch`。TypeScript 实现直接运行在宿主进程，无需另装 Python、启动子进程或部署 SouWen 服务。提供 CommonJS 与 ESM 入口及各自的类型声明。
+
+## 安装
+
+当前 `souwen@3.3.0` 尚未发布到 npm 注册表。从本仓库的 `typescript/` 目录构建并保留经过安装测试的归档。
+
+```bash
+npm ci --ignore-scripts
+SOUWEN_PACK_OUTPUT="$(mktemp -d)" npm run test:pack
+```
+
+将输出中 `Verified archive` 指向的文件放到应用的 `vendor/` 目录，在应用根目录运行以下命令。
+
+```bash
+npm install --ignore-scripts --no-audit --no-fund ./vendor/souwen-3.3.0.tgz
+```
+
+默认只安装纯 JavaScript 的 `parse5` 和 `entities`，首次读取 HTML 时才加载它们。首次安装需要能取得这些依赖，已有完整 npm 缓存时可加 `--offline`。在应用中保留锁文件和归档，避免依赖开发机的绝对路径。
+
+## 搜索
+
+```ts
+import { SouWen, SouWenError } from 'souwen'
+
+const client = new SouWen({ timeoutMs: 8000, providerTimeoutMs: 4000 })
+try {
+  const result = await client.search({
+    domain: 'paper',
+    query: 'optical network reliability',
+    limit: 5,
+  })
+  for (const item of result.items) console.log(item.title, item.url, item.sources)
+  if (result.meta.partial) console.log(result.meta.failed)
+} catch (error) {
+  if (!(error instanceof SouWenError)) throw error
+  console.log(error.code, error.retryAfterSeconds)
+}
+```
+
+CommonJS 写法为 `const { SouWen, SouWenError } = require('souwen')`。两个入口共享同一组类。导入、构造及查看 `client.capabilities` 均不联网，执行查询时会把关键词发送给所选来源。
+
+| 用途 | 参数 | 实际选择 |
+|---|---|---|
+| 论文 | `domain: 'paper'` | 默认 Crossref、OpenAlex，按标识符去重，综合排名后截取 |
+| 指定论文源 | `domain: 'paper', providers: ['crossref']` | 仅请求点名来源 |
+| RFC 和互联网草案 | `domain: 'paper', providers: ['ietf']` | 仅在点名时查询 IETF Datatracker |
+| 代码仓库 | `domain: 'code'` | GitHub 仓库检索。中文普通多词会扩展搜索范围，英文普通多词首查为空时最多补查一次 |
+
+- `domain` 必填。`query` 在去除首尾空白前最多 4096 个 Unicode 码点。`limit` 默认为 8，取值 1–100。显式来源需非空、无重复、与领域一致。未知来源在请求前整体拒绝。
+- `items` 是合并后的结果。`counts` 按成功来源给出合并前的 `returned` 和上游命中量 `matched`。零表示来源报告零命中，`null` 表示缺少可信命中量。各源命中量不能相加作为去重总数。
+- 部分来源失败时读取 `meta.failed`。全败会抛出 `SouWenError`，按 `code` 分类，必要时检查 `failures`。遇到 `rate_limited` 可读取 `retryAfterSeconds`，复用实例以遵守冷却时间。
+- 标题、作者、摘要和网页正文都来自外部。显示时使用文本节点或框架的文本插值，不要直接写入 `innerHTML`。
+
+## 读取公开静态正文
+
+默认关闭。只有允许应用直接访问公开网站、且宿主支持 Node DNS 与套接字控制时，才设置 `allowPublicFetch: true`。由宿主负责授权和业务站点限制。
+
+```ts
+import { SouWen } from 'souwen'
+
+const reader = new SouWen({ allowPublicFetch: true, timeoutMs: 8000 })
+const page = await reader.fetch({ url: 'https://example.org/', maxChars: 1000 })
+console.log(page.title, page.content)
+if (page.nextStart !== null) {
+  const next = await reader.fetch({ url: page.url, start: page.nextStart, maxChars: 1000 })
+  console.log(next.content)
+}
+```
+
+仅支持默认端口的 HTTP(S) 公开纯文本和静态 HTML。每跳校验全部地址，连接固定到已检查的 IP，最多 3 次重定向。传输和解压后的字节数分别限制为 4 MiB。不执行页面脚本，不接管登录、验证码、浏览器渲染或 PDF。正文为空、页面不可读或命中验证页时返回错误。
+
+分页按 Unicode 码点。默认读取 20000 个码点，`nextStart: null` 表示末页。`truncated` 表示内容本身有截断，分页时是否还有下页以 `nextStart` 为准。每次调用重新读取，原网页变更可能使续页位置变化。
+
+## 按需增强
+
+只需要四源搜索和普通静态正文时可跳过本节。以下依赖由应用选择安装，SDK 不会在运行时安装它们。每个客户端只选一种搜索传输、一个正文提取器，两者可以独立使用。缺少所选库时，工厂会报告 `unsupported_capability`。代理请求失败时不会自动改成直连。
+
+| 用途 | 在应用内按需安装 | 从 `souwen/optional` 调用 |
+|---|---|---|
+| 连接已有 HTTP、HTTPS 或 SOCKS5 代理 | `npm install undici@7.30.2` | `await createProxyTransport(proxyUrl)` |
+| 通过 Rust 原生模块访问搜索 API | `npm install impit@0.14.10` | `await createImpitTransport()` |
+| 调用本地 libcurl | `npm install impers@0.1.6` | `await createImpersTransport()` |
+| 提取文章正文 | `npm install defuddle@0.19.13 linkedom@0.18.12` | `await createHtmlExtractor('defuddle')` |
+| 使用 Mozilla Readability | `npm install @mozilla/readability@0.6.0 linkedom@0.18.12` | `await createHtmlExtractor('readability')` |
+| 使用 Trafilatura Core | `npm install @markdownee/trafilaturacore@0.8.11 linkedom@0.18.12` | `await createHtmlExtractor('trafilatura')` |
+
+在服务启动时创建客户端并复用，结束时关闭代理。下面的例子使用 Undici、Defuddle 和 linkedom。代理地址来自服务端可信配置，请勿交给调用者指定或写入日志。
+
+```ts
+import { SouWen } from 'souwen'
+import { createProxyTransport, createHtmlExtractor } from 'souwen/optional'
+
+const htmlExtractor = await createHtmlExtractor('defuddle')
+const proxy = await createProxyTransport(process.env.SOUWEN_SEARCH_PROXY!)
+try {
+  const client = new SouWen({ apiTransport: proxy.apiTransport, allowPublicFetch: true, htmlExtractor })
+  const result = await client.search({ domain: 'paper', query: 'optical network', limit: 5 })
+  const page = await client.fetch({ url: 'https://example.org/' })
+  console.log(result.items.length, page.title)
+} finally {
+  await proxy.close()
+}
+```
+
+- 代理和原生网络客户端只接管固定来源的 `search`。任意网址的 `fetch` 始终经过独立直连、逐跳地址检查和 IP 绑定。宿主要求所有请求走代理时，请保持网页读取关闭。没有内置 WARP 或浏览器进程。
+- 使用原生传输时，将 `apiTransport` 设为 `await createImpitTransport()` 或 `await createImpersTransport()`。两者默认不指定浏览器配置，可传入 `'chrome'` 或 `'firefox'`。原生客户端的单次请求另有 10 秒上限。Impit 需保留匹配系统与架构的原生包。Impers 在进程启动前须设置 `IMPER_DOWNLOAD_LIBCURL=0`，并预装兼容的动态库。系统 libcurl 只能用于普通请求，指定浏览器配置需本地 curl-impersonate。
+- Undici 8.14.1 也可使用，要求 Node.js 22.19+。Trafilatura Core 在 22、24 系列要求的最低小版本分别为 22.22.2、24.15.0，也可使用 Node 26+。按宿主实际版本选择插件。
+- 自定义 `htmlExtractor` 接收 `{ html, url, signal }`，只在下载、登录页和验证页检查通过后处理 HTML。返回 `{ content, title? }` 或 `null`，后者保留内置结果。用纯文本返回内容，省略标题会沿用原标题。提取器须来自可信代码，不应自行联网。异步操作与下载共享时限，同步解析运行期间无法强制抢占线程。
+
+## 传输和取消
+
+- `timeoutMs` 默认 25000 毫秒，`providerTimeoutMs` 默认 10000 毫秒，只用于单个搜索源。GitHub 补查共用首次预算。将 `AbortSignal` 作为 `signal` 传入任一动作可取消调用。
+- 固定搜索接口使用 Node 内置 `fetch`，不跟随跳转，3xx 返回 `invalid_upstream_response`。读取超过 4 MiB 的响应会返回 `payload_too_large`。
+- 已有兼容 Fetch 的服务端客户端时，可从 `souwen` 导入 `createFetchTransport`，用 `apiTransport: createFetchTransport((url, init) => host.fetch(url, init))`。宿主须兑现 `signal` 和 `redirect: 'manual'`，并提供可取消的字节流。SDK 按流限制大小，无法撤回第三方库自行跟随的请求，也无法限制第三方库在返回流之前的内部缓冲。
+- 直接实现 `ApiTransport` 时，宿主负责按 `request.maxBytes` 限制读取、传递取消信号、禁用自动跳转和释放连接。可抛出 `SouWenError` 报告策略拒绝等分类。SDK 会停止等待并忽略迟到结果。
+- 网页正文始终经独立的直连路径读取，不复用搜索传输或传入的服务端凭据。
+
+## 在 SouWen 仓库开发
+
+在 `typescript/` 下执行。打包验证使用仓库共享样本，独立安装本地归档，分别通过 CJS 与 ESM 回放，并检查四种类型解析配置。
+
+```bash
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+npm run test:pack
+```
+
+要保留通过验收的归档，将 `SOUWEN_PACK_OUTPUT` 设为一个新的输出目录。许可证为 GPL-3.0-or-later，与 Python 主实现一致。
