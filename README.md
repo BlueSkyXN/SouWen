@@ -7,7 +7,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.2.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0)
+[![Version](https://img.shields.io/badge/version-3.3.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0)
 
 **作者**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **项目地址**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **协议**: [GPLv3](LICENSE)
 
@@ -33,7 +33,7 @@
 
 ## CLI 和 Skill 快速开始
 
-从 [v3.2.0 正式版](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0) 下载与你的系统和 CPU 匹配的单文件。无需预装 Python。macOS 和 Linux 用户将文件改名为 `souwen`，执行 `chmod +x souwen` 后放入 PATH。Windows 用户将它改名为 `souwen.exe`。详见[安装与平台选择](docs/cli.md#安装)。
+从 [v3.3.0 正式版](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) 下载与你的系统和 CPU 匹配的单文件。无需预装 Python。macOS 和 Linux 用户将文件改名为 `souwen`，执行 `chmod +x souwen` 后放入 PATH。Windows 用户将它改名为 `souwen.exe`。详见[安装与平台选择](docs/cli.md#安装)。
 
 ```bash
 souwen --version
@@ -53,7 +53,7 @@ souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
 
 `stats` 查询原站收录量，添加 `--query` 查询关键词命中量。`search --stats` 复用同一次检索，
 给出各源命中量和本页条数。IETF 的 RFC、草案和修订事件分开列示。各来源的[统计能力](docs/data-sources.md)和覆盖范围有差异，分源报告。
-[命令行指南](docs/cli.md)说明缓存、配置优先级、JSON 字段和失败处理。
+[内置来源说明](docs/source-guide.md)按领域列出免费免 Key 的来源、免费凭据申请方式和中国大陆雷电网桥的实测结果。[命令行指南](docs/cli.md)说明缓存、配置优先级、JSON 字段和失败处理。
 
 ## 简介
 
@@ -85,7 +85,7 @@ browser（Playwright Chromium）`。免费源最常见的死法是被数据中�
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -141,12 +141,12 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## 安装与部署
 
-在虚拟环境中按用途安装。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.2.0)。
+在虚拟环境中按用途安装。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0)。
 
 也可在源码根目录执行 `python -m pip install .` 安装基础包。
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.2.0/souwen-3.2.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl"
 python -m pip install "souwen[tls] @ ${wheel_url}"              # 轻量 CLI，支持 TLS 模拟
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python 库
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
@@ -165,6 +165,7 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 `images` 项且整张候选表与历史默认模板一致的 YAML 时，程序使用当前默认表，保留原文件。
 自定义列表保留原顺序，论文列表中的已退役项 `semantic_scholar` 会跳过并提示。
 
+- 多网卡设备可[指定出站网卡、源 IP、DNS 和 Hosts](docs/cli.md#指定出站网卡源-ipdns-和-hosts)。留空时沿用系统路由和解析器。
 - `sources.<id>.proxy` 控制支持代理的源在升级出口时使用的代理。`inherit` 继承全局配置，
   `none` 禁用代理，也可指定代理地址。浏览器上游支持 SOCKS5。
 - `sources.<id>.timeout` 限制单源尝试的秒数。`builtin-fetch` 的静态请求与浏览器渲染
@@ -174,7 +175,7 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 - `web` 默认先查 Yahoo! JAPAN、360 搜索和百度，结果不足时再查 Brave。Yahoo 国际站仍可用 `--provider yahoo` 点名。已有自定义顺序继续生效。
 - `news` 默认使用 Google 新闻、Bing 新闻和 DuckDuckGo News。Bing 新闻会提取 RSS 中的报道链接，Google 新闻链接可能经聚合页跳转。
   从 3.0 升级时，如果保留了自己的 `search_defaults.news` 列表，可以在其中加入 `bing_news`。
-- `patent` 和 `videos` 默认候选为空。配置对应的免费凭据、启用源，并将源名填进模板的
+- `patent` 和 `videos` 默认候选为空。配置对应来源的凭据、启用源，并将源名填进模板的
   `search_defaults.patent` 或 `search_defaults.videos`，才可按领域搜索。
 - `souwen doctor` 检查本地配置和可用源。用 `souwen doctor --live --only google_news` 联网检查指定源。
 

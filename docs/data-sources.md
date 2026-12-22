@@ -46,7 +46,7 @@
 | `library_of_congress` | `search` | corpus, query | `search:configured` | none | `www.loc.gov` | no | no |
 | `open_library` | `search` | query | `search:configured` | none | `openlibrary.org` | no | no |
 | `openaire` | `search` | corpus, query | `search:always` | optional: `OPENAIRE_API_KEY` | `api.openaire.eu` | no | no |
-| `openalex` | `search` | corpus, query | `search:configured` | none | `api.openalex.org` | no | no |
+| `openalex` | `search` | corpus, query | `search:configured` | optional: `OPENALEX_API_KEY` | `api.openalex.org` | no | no |
 | `osti` | `search` | query | `search:configured` | none | `www.osti.gov` | no | no |
 | `patentsview` | `search` | — | `search:configured` | required: `PATENTSVIEW_API_KEY` | `search.patentsview.org` | no | no |
 | `pubmed` | `search` | corpus, query | `search:configured` | optional: `PUBMED_API_KEY` | `eutils.ncbi.nlm.nih.gov` | no | no |

@@ -10,7 +10,7 @@ import asyncio
 import inspect
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from contextlib import suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -120,11 +120,13 @@ class ProviderManager:
         config_resolver: ConfigResolver | None = None,
         secret_resolver: SecretResolver | None = None,
         schema_validator: SchemaValidator | None = None,
+        execution_scope: Callable[[], AbstractContextManager] = nullcontext,
     ) -> None:
         self.registry = registry or ManifestRegistry()
         self._config_resolver = config_resolver or _default_config_resolver
         self._secret_resolver = secret_resolver or _default_secret_resolver
         self._schema_validator = schema_validator or _default_schema_validator
+        self._execution_scope = execution_scope
         self._factories: dict[tuple[str, str], FactoryRegistration] = {}
         self._runtimes: dict[str, _AdapterRuntime] = {}
         self._diagnostics: list[ProviderDiagnostic] = []
@@ -175,7 +177,8 @@ class ProviderManager:
         runtime = self._runtime_for(adapter_id)
         _validate_execution_inputs(runtime.adapter.capability, request, request_context, execution)
         self._raise_if_cancelled(execution)
-        provider = self._instance_for(runtime)
+        with self._execution_scope():
+            provider = self._instance_for(runtime)
         timeout = _execution_timeout(execution, timeout)
         try:
             async with runtime.semaphore_pool.get(10):
@@ -187,7 +190,8 @@ class ProviderManager:
                     request_context,
                     execution,
                 )
-                result = await _await_with_execution(call, execution, timeout)
+                with self._execution_scope():
+                    result = await _await_with_execution(call, execution, timeout)
                 if not _provider_result_matches(
                     runtime.adapter.capability, request, request_context, result
                 ):
@@ -212,11 +216,15 @@ class ProviderManager:
         if not isinstance(execution, ExecutionContext):
             raise ProviderManagerError("invalid_execution_context")
         self._raise_if_cancelled(execution)
-        provider = self._instance_for(runtime)
+        with self._execution_scope():
+            provider = self._instance_for(runtime)
         timeout = _execution_timeout(execution, timeout)
         try:
             async with runtime.semaphore_pool.get(10):
-                result = await _await_with_execution(provider.probe(execution), execution, timeout)
+                with self._execution_scope():
+                    result = await _await_with_execution(
+                        provider.probe(execution), execution, timeout
+                    )
                 if (
                     not isinstance(result, ProviderProbe)
                     or result.capability != runtime.adapter.capability

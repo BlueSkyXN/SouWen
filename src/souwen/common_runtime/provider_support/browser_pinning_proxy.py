@@ -16,6 +16,7 @@ from contextlib import suppress
 from typing import Awaitable, Callable
 from urllib.parse import urlparse
 
+from souwen.common_runtime.egress.network import current_network
 from souwen.common_runtime.security import ResolvedFetchTarget, resolve_fetch_target_async
 
 from souwen.common_runtime.provider_support.browser_fetch import BrowserAcquisitionError
@@ -127,6 +128,7 @@ class PinnedLoopbackProxy:
     ) -> None:
         self._allowed_origins = {_origin(target_url)}
         self._resolver = resolver
+        self._network = current_network()
         self._upstream_proxy = upstream_proxy
         self._server: asyncio.AbstractServer | None = None
         self._handlers: set[asyncio.Task[None]] = set()
@@ -160,18 +162,25 @@ class PinnedLoopbackProxy:
             raise BrowserAcquisitionError("worker_unavailable")
         self._port = int(sockets[0].getsockname()[1])
 
+    async def _open_connection(self, host: str, port: int):
+        if not self._network.enabled:
+            return await asyncio.open_connection(host, port)
+        sock = await self._network.connect(host, port)
+        try:
+            return await asyncio.open_connection(sock=sock)
+        except BaseException:
+            sock.close()
+            raise
+
     async def _open_upstream(self, pinned_address: str, port: int):
         """连接校验后的 IP；有上游代理时经上游建连，仍不交给上游解析域名。"""
 
         if self._upstream_proxy is None:
-            return await asyncio.open_connection(
-                pinned_address,
-                port,
-            )
+            return await self._open_connection(pinned_address, port)
         scheme, upstream_host, upstream_port = _upstream_parts(self._upstream_proxy)
         if not scheme.startswith("socks5"):
             raise BrowserAcquisitionError("policy_blocked")
-        reader, writer = await asyncio.open_connection(upstream_host, upstream_port)
+        reader, writer = await self._open_connection(upstream_host, upstream_port)
         try:
             await _connect_via_socks5(reader, writer, pinned_address, port)
         except BaseException:

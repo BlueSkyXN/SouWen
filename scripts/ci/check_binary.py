@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import statistics
 import subprocess
 from tempfile import TemporaryDirectory
@@ -32,6 +34,17 @@ def isolated_environment(home: Path, bindir: Path) -> dict[str, str]:
         env[key] = str(path)
     env.update(PATH=str(bindir), LANG="en_US.UTF-8", PYTHONNOUSERSITE="1")
     return env
+
+
+def check_help(help_text: str) -> None:
+    # 只检查 argparse 列出的子命令。--dns-server 中也有 serve 字样。
+    commands = re.search(r"\{(search,[a-z,]+)\}", help_text)
+    expected = {"search", "fetch", "sources", "stats", "doctor", "config", "skill"}
+    if not commands or set(commands.group(1).split(",")) != expected:
+        raise ValueError("单文件命令清单异常")
+    for option in ("--interface", "--egress-ip", "--dns-server", "--hosts"):
+        if option not in help_text:
+            raise ValueError(f"单文件缺少网络选项 {option}")
 
 
 def check(binary: Path, version: str, *, live: bool) -> None:
@@ -69,14 +82,29 @@ def check(binary: Path, version: str, *, live: bool) -> None:
             f"{entry.name}  {entry.stat().st_size:,} bytes  first {timings[0]:.1f} ms  repeat median {statistics.median(timings[1:]):.1f} ms",
             flush=True,
         )
-        help_text = run("--help")
-        if (
-            "search" not in help_text
-            or "fetch" not in help_text
-            or "serve" in help_text
-            or "mcp" in help_text
-        ):
-            raise ValueError("单文件命令清单异常")
+        check_help(run("--help"))
+        loopback = next(
+            (
+                name
+                for _, name in socket.if_nameindex()
+                if name in {"lo", "lo0"} or "loopback" in name.lower()
+            ),
+            None,
+        )
+        binding = ["--interface", loopback] if loopback else []
+        if not data(
+            "config",
+            "check",
+            *binding,
+            "--egress-ip",
+            "127.0.0.1",
+            "--dns-server",
+            "127.0.0.1",
+            "--hosts",
+            "sample.test=192.0.2.1",
+        )["ok"]:
+            raise ValueError("单文件未通过本机网络绑定检查")
+        print("PASS  local binding", "interface + IP" if loopback else "IP only", flush=True)
         notices = run("--licenses").lower()
         if not all(
             name in notices

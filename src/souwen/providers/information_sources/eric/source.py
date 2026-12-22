@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from souwen import __version__
+from souwen.common_runtime.egress.httpx_network import network_options
+from souwen.common_runtime.egress.network import current_network
 from souwen.common_runtime.provider_support.exceptions import ParseError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.transport import HttpTransport
@@ -249,11 +251,11 @@ def build_provider(
     )
     headers = {"User-Agent": f"SouWen/{__version__}"}
     transport = HttpTransport(
+        **network_options(current_network(config)),
         base_url=ERIC_REST_SPEC.base_url,
         headers=headers,
         timeout=resolved_configuration["timeout_seconds"],
         max_retries=resolved_configuration["max_retries"],
-        proxy=None,
         follow_redirects=False,
     )
     return EricSearchProvider(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from contextlib import contextmanager
@@ -26,6 +27,22 @@ class _Parser(argparse.ArgumentParser):
 def _options(parser: argparse.ArgumentParser, *, output: bool = True, config: bool = True) -> None:
     # 支持在子命令之前或之后传入通用选项。
     if config:
+        parser.add_argument("--interface", default=argparse.SUPPRESS, help="出站网卡名或接口索引")
+        parser.add_argument("--egress-ip", default=argparse.SUPPRESS, help="绑定本机源 IP")
+        parser.add_argument(
+            "--dns-server",
+            action="append",
+            default=argparse.SUPPRESS,
+            metavar="IP",
+            help="指定 DNS 服务器，可重复",
+        )
+        parser.add_argument(
+            "--hosts",
+            action="append",
+            default=argparse.SUPPRESS,
+            metavar="HOST=IP",
+            help="设置域名到 IP 的精确映射，可重复",
+        )
         parser.add_argument(
             "--config",
             type=Path,
@@ -137,22 +154,39 @@ def build_parser(*, standalone: bool = False) -> argparse.ArgumentParser:
 
 
 @contextmanager
-def _config_file(path: Path | None):
-    if path is None:
+def _config_overrides(args: argparse.Namespace):
+    updates = {}
+    if path := getattr(args, "config", None):
+        updates["SOUWEN_CONFIG_FILE"] = str(path.expanduser().absolute())
+    for field in ("interface", "egress_ip"):
+        if hasattr(args, field):
+            updates[f"SOUWEN_{field.upper()}"] = getattr(args, field)
+    if hasattr(args, "dns_server"):
+        updates["SOUWEN_DNS_SERVERS"] = json.dumps(args.dns_server)
+    if hasattr(args, "hosts"):
+        hosts = {}
+        for value in args.hosts:
+            name, sep, ip = value.partition("=")
+            if not sep or not name or not ip or name in hosts:
+                raise _UsageError("--hosts 需要互不重复的 HOST=IP")
+            hosts[name] = ip
+        updates["SOUWEN_HOSTS"] = json.dumps(hosts)
+    if not updates:
         yield
         return
     from souwen.config import get_config
 
-    previous = os.environ.get("SOUWEN_CONFIG_FILE")
-    os.environ["SOUWEN_CONFIG_FILE"] = str(path.expanduser().absolute())
+    previous = {key: os.environ.get(key) for key in updates}
+    os.environ.update(updates)
     get_config.cache_clear()
     try:
         yield
     finally:
-        if previous is None:
-            os.environ.pop("SOUWEN_CONFIG_FILE", None)
-        else:
-            os.environ["SOUWEN_CONFIG_FILE"] = previous
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         get_config.cache_clear()
 
 
@@ -167,8 +201,11 @@ def main(argv: list[str] | None = None, *, standalone: bool = False) -> int:
         config = getattr(args, "config", None)
         if args.command in {"mcp", "serve"} and args.json:
             parser.error("--json 只用于单次命令")
-        if args.command == "skill" and config:
-            parser.error("skill 不读取 --config")
+        if args.command == "skill" and (
+            config
+            or any(hasattr(args, key) for key in ("interface", "egress_ip", "dns_server", "hosts"))
+        ):
+            parser.error("skill 不读取 --config 或网络选项")
     except _UsageError as exc:
         return error(f"{exc}。请用 --help 查看用法", 2, "--json" in argv)
     try:
@@ -178,8 +215,10 @@ def main(argv: list[str] | None = None, *, standalone: bool = False) -> int:
             return run_skill(args, standalone=standalone)
         from souwen.cli_commands import run
 
-        with _config_file(config):
+        with _config_overrides(args):
             return run(args)
+    except _UsageError as exc:
+        return error(str(exc), 2, args.json)
     except ModuleNotFoundError as exc:
         extra = {"serve": "server", "mcp": "mcp"}.get(args.command)
         if extra and exc.name in {"fastapi", "uvicorn", "mcp", "starlette"}:

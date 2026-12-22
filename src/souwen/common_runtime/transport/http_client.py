@@ -36,6 +36,7 @@ class HttpTransport:
         max_retries: int,
         proxy: str | None,
         follow_redirects: bool,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = base_url
         self._proxy = proxy
@@ -45,7 +46,7 @@ class HttpTransport:
             base_url=base_url,
             headers=headers,
             timeout=httpx.Timeout(timeout),
-            proxy=proxy,
+            **({"transport": transport} if transport is not None else {"proxy": proxy}),
             trust_env=False,
             follow_redirects=follow_redirects,
             limits=httpx.Limits(

@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from souwen import __version__
+from souwen.common_runtime.egress.httpx_network import network_transport
+from souwen.common_runtime.egress.network import current_network
 from souwen.common_runtime.transport import (
     AuthError as AuthError,
     HttpTransport,
@@ -28,28 +30,10 @@ DEFAULT_USER_AGENT = (
 
 
 class SouWenHttpClient(HttpTransport):
-    """统一 HTTP 客户端（async context manager）
+    """按源解析配置，为普通请求和 OAuth 请求共用 HTTP 传输。
 
-    所有数据源共用的 HTTP 客户端，提供以下功能：
-    - 统一的重试策略（指数退避）
-    - 代理配置（全局/源级别支持）
-    - User-Agent 设定
-    - 超时和重试次数配置
-    - OAuth 令牌自动管理（集成 OAuthClient）
-    - 统一错误处理和日志
-
-    使用方式：
-        async with SouWenHttpClient(source_name="crossref") as client:
-            resp = await client.get("https://api.crossref.org/works")
-
-    Args:
-        base_url: 基础 URL（可选，用于 relative URL）
-        headers: 默认请求头（dict）
-        timeout: 请求超时秒数（默认从 config 读取）
-        max_retries: 最大重试次数（默认从 config 读取）
-        source_name: 数据源名（用于日志和配置查询）
-        follow_redirects: 是否允许 httpx 自动跟随重定向
-        resolve_source_base_url: source_name 存在时是否允许频道配置覆盖显式 base_url
+    Provider 构造期间仅采用清单允许的代理、超时和重试次数。
+    直接使用客户端时，resolve_source_base_url 控制频道能否覆盖传入的基础地址。
     """
 
     def __init__(
@@ -92,6 +76,7 @@ class SouWenHttpClient(HttpTransport):
             timeout=timeout or reviewed_timeout or config.timeout,
             max_retries=max_retries or reviewed_retries or config.max_retries,
             proxy=proxy,
+            transport=network_transport(current_network(config), proxy),
             follow_redirects=follow_redirects,
         )
 

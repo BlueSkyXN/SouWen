@@ -73,6 +73,8 @@ def build(output: Path, expected: str, jobs: int) -> None:
             f"--onefile-tempdir-spec={cache}",
             f"--output-filename={target}",
             "--include-package=souwen.providers",
+            # dnspython 按应答记录类型动态导入 A、AAAA、CNAME 等解析器。
+            "--include-package=dns.rdtypes",
             "--include-package-data=souwen",
             "--include-data-files=NOTICES.txt=souwen/NOTICES.txt",
             "--include-package-data=trafilatura",

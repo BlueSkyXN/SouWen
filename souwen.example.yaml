@@ -12,14 +12,16 @@ paper:
   openalex_api_key: ~
   # 已弃用兼容字段；当前不发送给 OpenAlex
   openalex_email: ~
-  # Semantic Scholar API Key（申请地址：https://www.semanticscholar.org/product/api）
   # PubMed / NCBI API Key
   pubmed_api_key: ~
+  openaire_api_key: ~     # OpenAIRE Graph 访问令牌
+  doaj_api_key: ~         # 公开检索可留空
+  zenodo_access_token: ~  # Zenodo 个人令牌
 
 # ===== 专利数据源配置 =====
 # 专利搜索相关的 API 密钥配置
 patent:
-  # PatentsView Search API Key（必需；https://search.patentsview.org/docs/docs/Search%20API/SearchAPIReference/）
+  # PatentsView 默认关闭，旧接口需要 Key，申请状态见 docs/source-guide.md
   patentsview_api_key: ~
   # USPTO（美国专利商标局）API Key
   uspto_api_key: ~
@@ -30,7 +32,7 @@ patent:
 # ===== 网页搜索数据源配置 =====
 # 网页搜索引擎和语义搜索服务的 API 密钥
 web:
-  # 爬虫引擎 (DuckDuckGo/Yahoo/Brave/Google/Bing/必应中文 bing_cn/Startpage/Baidu/Mojeek/Yandex) 无需 Key
+  # 公开网页和新闻检索无需配置 Key。
   # SearXNG 自建实例 URL（例如 http://localhost:8080）
   searxng_url: ~
   # GitHub Personal Access Token（可选，提升速率限制；https://github.com/settings/tokens）
@@ -45,6 +47,11 @@ web:
 # ===== 通用设置 =====
 # 全局代理、超时、重试、HTTP 后端等配置
 general:
+  # 仅影响 SouWen 的出站连接。留空时使用系统路由和解析器。
+  interface: ~      # 网卡名或接口索引，例如 en0、eth0、12（索引请写成字符串）
+  egress_ip: ~      # 已分配给本机的 IPv4 或 IPv6 地址
+  dns_servers: []   # 例如 ["1.1.1.1", "8.8.8.8"]，不回退到系统 DNS
+  hosts: {}         # 例如 {"api.example.org": "203.0.113.5"}，优先于 DNS
   # HTTP 代理地址（例如 http://127.0.0.1:7890）
   proxy: ~
   # 代理池：多个代理地址，每次请求随机选取（优先于 proxy）

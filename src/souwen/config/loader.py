@@ -217,6 +217,18 @@ def _coerce_env_value(field_name: str, raw_val: str, env_key: str):
     """按 SouWenConfig 字段类型解析环境变量 / .env 字符串值。"""
     val = raw_val
     field_info = SouWenConfig.model_fields[field_name]
+    if field_name in {"dns_servers", "hosts"}:
+        if not val.strip():
+            return [] if field_name == "dns_servers" else {}
+        if field_name == "dns_servers" and not val.lstrip().startswith("["):
+            return [item.strip() for item in val.split(",")]
+        try:
+            parsed = json.loads(val)
+        except json.JSONDecodeError:
+            raise ConfigurationError(f"请检查 {env_key} 的 JSON 格式") from None
+        if not isinstance(parsed, list if field_name == "dns_servers" else dict):
+            raise ConfigurationError(f"请检查 {env_key} 的格式")
+        return parsed
     if field_info.annotation is bool:
         return val.lower() in ("1", "true", "yes", "on")
     if field_info.annotation in (int, int | None):
@@ -296,25 +308,10 @@ def _load_dotenv_config(*, strict: bool = False) -> dict:
 
 @lru_cache(maxsize=1)
 def get_config() -> SouWenConfig:
-    """获取全局配置(LRU 缓存单例)
+    """缓存合并后的配置，来源优先级为环境变量、YAML、.env、默认值。
 
-    配置加载优先级:环境变量 > YAML > .env > 默认值
-
-    环境变量规则:
-        - 标准字段:SOUWEN_<FIELD_NAME>(大小写不敏感)
-        - 布尔字段:1/true/yes/on → True;0/false/no/off → False
-        - 整数字段:自动转换
-        - 列表字段:JSON 数组格式 "[...]" 或逗号分隔
-        - WARP 字段:支持不带 SOUWEN_ 前缀(Docker entrypoint 兼容)
-
-    Returns:
-        SouWenConfig 实例(缓存的单例)
-
-    Raises:
-        ValueError: 环境变量格式无效或配置值非法
-
-    Note:
-        若需要重新加载配置,调用 reload_config().
+    环境变量名为 SOUWEN_<字段名大写>，WARP 同时兼容无前缀写法。
+    变更后调用 reload_config() 刷新。
     """
     return load_config()
 

@@ -17,6 +17,8 @@ from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.provider_support.parsing import safe_parse_date
 from souwen.common_runtime.provider_support.rate_limiter import TokenBucketLimiter
 from souwen.common_runtime.transport import HttpTransport
+from souwen.common_runtime.egress.httpx_network import network_options
+from souwen.common_runtime.egress.network import current_network
 from souwen.config import get_config, SouWenConfig
 from souwen.platform.provider_spec import (
     RestJsonProviderSpec,
@@ -534,11 +536,11 @@ def build_provider(
         if value is not None:
             headers[PATENTSVIEW_REST_SPEC.auth.field_name] = value
     transport = HttpTransport(
+        **network_options(current_network(config)),
         base_url=PATENTSVIEW_REST_SPEC.base_url,
         headers=headers,
         timeout=resolved_configuration["timeout_seconds"],
         max_retries=resolved_configuration["max_retries"],
-        proxy=None,
         follow_redirects=False,
     )
     return PatentsViewSearchProvider(

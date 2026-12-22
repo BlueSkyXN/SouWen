@@ -177,6 +177,13 @@ def resolve_fetch_target(url: str) -> tuple[ResolvedFetchTarget | None, str]:
     The resolver intentionally preserves the current synchronous ``socket.getaddrinfo`` contract.
     It has no timeout or cooperative-cancellation parameter; callers own any outer budget.
     """
+    return _resolve_fetch_target(url, socket.getaddrinfo)
+
+
+def _resolve_fetch_target(
+    url: str, lookup, preferred_version: int = 4
+) -> tuple[ResolvedFetchTarget | None, str]:
+    """所有解析器的候选地址都先经过同一套检查，再选择一个地址固定连接。"""
     try:
         parsed = urlparse(url)
     except Exception:
@@ -226,7 +233,7 @@ def resolve_fetch_target(url: str) -> tuple[ResolvedFetchTarget | None, str]:
             return None, f"非规范 IPv4 数字写法: {hostname}{resolved_suffix}"
 
         try:
-            infos = socket.getaddrinfo(
+            infos = lookup(
                 transport_hostname,
                 None,
                 socket.AF_UNSPEC,
@@ -252,7 +259,9 @@ def resolve_fetch_target(url: str) -> tuple[ResolvedFetchTarget | None, str]:
 
         if not resolved:
             return None, f"DNS 未返回可用地址: {hostname}"
-        connect_addr = next((addr for addr in resolved if addr.version == 4), resolved[0])
+        connect_addr = next(
+            (addr for addr in resolved if addr.version == preferred_version), resolved[0]
+        )
 
     connect_host = _format_connect_host(connect_addr)
     connect_netloc = f"{connect_host}:{port}" if port is not None else connect_host

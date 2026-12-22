@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from souwen import __version__
+from souwen.common_runtime.egress.network import NetworkOptions, network_scope
 from souwen.common_runtime.observability import get_request_id, get_source_sha
 from souwen.config import SouWenConfig, get_config
 from souwen.providers.catalog import source_modules
@@ -270,7 +271,7 @@ def _secret_resolver(config: SouWenConfig):
 
 
 def _browser_client(
-    *, proxy_provider: Callable[[], str | None]
+    *, proxy_provider: Callable[[], str | None], network: NetworkOptions
 ) -> InProcessBrowserFetchExecutor | None:
     """Browser Worker 已并入主进程（SPEC 5.6）：Playwright 可用即启用浏览器级。
 
@@ -280,7 +281,7 @@ def _browser_client(
 
     if not chromium_available():
         return None
-    return InProcessBrowserFetchExecutor(proxy_provider=proxy_provider)
+    return InProcessBrowserFetchExecutor(proxy_provider=proxy_provider, network=network)
 
 
 def _missing_provider_configuration(
@@ -379,7 +380,9 @@ def _proxy_resolver(config: SouWenConfig, manifest: ProviderManifest) -> Callabl
 
 
 def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
+    network = NetworkOptions.from_config(config)
     manager = ProviderManager(
+        execution_scope=lambda: network_scope(network),
         config_resolver=_configuration_resolver(config),
         secret_resolver=_secret_resolver(config),
     )
@@ -442,7 +445,9 @@ def build_target_runtime(config: SouWenConfig) -> TargetRuntime:
         demote_after=config.search_demote_after,
         demote_seconds=config.search_demote_seconds,
     )
-    browser_client = _browser_client(proxy_provider=fetch_proxies[BUILTIN_FETCH_ADAPTER_ID])
+    browser_client = _browser_client(
+        proxy_provider=fetch_proxies[BUILTIN_FETCH_ADAPTER_ID], network=network
+    )
 
     # 站点处理器与兜底顺序由源模块声明（SPEC 4.1/4.4、7），此处只做发现与组装。
     site_handlers = tuple(
