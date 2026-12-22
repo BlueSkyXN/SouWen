@@ -1,4 +1,4 @@
-# 基础 CI：ruff、pytest、根镜像可构建、HFS 镜像部署前验证。
+# 基础 CI：Ruff、pytest、TypeScript 归档消费、根镜像与 HFS 构建。
 # release.yml 复用 CI 验证待发布的提交。
 
 name: CI
@@ -10,10 +10,15 @@ on:
     branches: [main, agent-first]
   workflow_call:
   workflow_dispatch:
+    inputs:
+      sdk_live:
+        description: "用仓库固定的公开样本实测 Node SDK 四个来源和静态正文"
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -43,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.11"]
+        python: ["3.10", "3.11", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -56,11 +61,135 @@ jobs:
           pip install -e ".[dev,server,tls,web,robots,scraper]"
       - name: Run tests
         run: python -m pytest tests/ -q --tb=short
-      - name: Check dependency boundaries and retired interfaces
+      - name: Check generated documentation, dependency boundaries and retired interfaces
         if: matrix.python == '3.11'
         run: |
+          python tools/gen_docs.py --check
           python scripts/ci/check_architecture_dependencies.py
           python scripts/ci/check_no_legacy_terms.py
+
+  typescript:
+    name: TypeScript package (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+      - name: Check the Python and npm versions
+        run: python scripts/ci/check_typescript.py
+      - name: Build and test both entry points from the archive
+        working-directory: typescript
+        env:
+          NODE_OPTIONS: --unhandled-rejections=strict
+          SOUWEN_PACK_OUTPUT: ${{ runner.temp }}/npm-package
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run test:pack
+      - name: Record the tested archive and source commit
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+          python scripts/ci/check_typescript.py --archive "$RUNNER_TEMP"/npm-package/*.tgz --sha "$sha" > "$RUNNER_TEMP/npm-package/receipt.json"
+          cat "$RUNNER_TEMP/npm-package/receipt.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: verified-typescript-${{ matrix.node }}
+          path: ${{ runner.temp }}/npm-package/
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 2 }}
+          if-no-files-found: error
+
+  sdk-consumer:
+    name: Compare npm packages and test Linux adapters
+    needs: typescript
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NODE_OPTIONS: --unhandled-rejections=strict
+      IMPER_DOWNLOAD_LIBCURL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: typescript/scripts/ci-consumer/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: verified-typescript-*
+          path: ${{ runner.temp }}/sdk-matrix
+      - name: Verify each receipt and compare the files inside all archives
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+          python scripts/ci/check_typescript.py --matrix "$RUNNER_TEMP/sdk-matrix" --sha "$sha"
+          package=("$RUNNER_TEMP"/sdk-matrix/verified-typescript-22/*.tgz)
+          echo "SDK_ARCHIVE=${package[0]}" >> "$GITHUB_ENV"
+          printf 'Node 22, 24, 26 · %s · %s bytes · identical package contents\n' \
+            "$sha" "$(wc -c < "${package[0]}")" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install the archive in a clean application without a prepared lock
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/sdk-light"
+          cd "$RUNNER_TEMP/sdk-light"
+          echo '{"name":"sdk-light","private":true}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund "$SDK_ARCHIVE"
+          node - <<'JS'
+          const assert = require('node:assert/strict')
+          const packages = Object.keys(require('./package-lock.json').packages).sort()
+          assert.deepEqual(packages, ['', 'node_modules/entities', 'node_modules/parse5', 'node_modules/souwen'])
+          assert.deepEqual(new (require('souwen').SouWen)().capabilities.fetch, [])
+          JS
+          echo 'Default install · souwen + parse5 + entities' >> "$GITHUB_STEP_SUMMARY"
+      - name: Check the real peer declarations and run local adapter tests
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/sdk-peers"
+          mkdir "$app"
+          cp typescript/scripts/ci-consumer/{package.json,package-lock.json,optional.test.mjs} typescript/tsconfig.json "$app/"
+          # 只复制源码，确保不会用 optional-peers.d.ts 替代真实第三方声明。
+          cp -R typescript/src "$app/"
+          cd "$app"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund "$SDK_ARCHIVE"
+          node_modules/.bin/tsc --noEmit -p tsconfig.json --lib ES2022,DOM,DOM.Iterable
+          node --test optional.test.mjs
+          echo 'Linux optional peers · native loading, loopback proxy and three extractors passed' >> "$GITHUB_STEP_SUMMARY"
+      - name: Probe public sources with the installed default SDK
+        if: github.event_name == 'workflow_dispatch' && inputs.sdk_live
+        run: |
+          cp typescript/scripts/check-live.mjs scripts/census/queries.json "$RUNNER_TEMP/sdk-light/"
+          cd "$RUNNER_TEMP/sdk-light"
+          node check-live.mjs --live
+      - name: Preserve the live report even when a source fails
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.sdk_live
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sdk-live
+          path: ${{ runner.temp }}/sdk-light/sdk-live.json
+          retention-days: 7
+          if-no-files-found: error
 
   image:
     name: Root image builds

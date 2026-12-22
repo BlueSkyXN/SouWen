@@ -1,0 +1,74 @@
+{
+  "name": "souwen",
+  "version": "3.3.0",
+  "private": true,
+  "description": "SouWen search & fetch for Node.js agents: fixed public-API search providers with offline-testable transports.",
+  "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BlueSkyXN/SouWen.git",
+    "directory": "typescript"
+  },
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": { "optional": ["dist/optional.d.ts"] }
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm.d.mts",
+        "default": "./dist/esm.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "default": "./dist/index.js"
+    },
+    "./optional": {
+      "types": "./dist/optional.d.ts",
+      "default": "./dist/optional.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "test": "npm run build && tsc -p tsconfig.testbuild.json && node --test build/*.test.js test/*.test.mjs",
+    "test:pack": "npm run build && tsc -p tsconfig.testbuild.json && node scripts/test-pack.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "parse5": "8.1.1"
+  },
+  "peerDependencies": {
+    "@markdownee/trafilaturacore": "^0.8.11",
+    "@mozilla/readability": "^0.6.0",
+    "defuddle": "^0.19.13",
+    "impers": "^0.1.6",
+    "impit": "^0.14.10",
+    "linkedom": "^0.18.12",
+    "undici": "^7.30.2 || ^8.14.1"
+  },
+  "peerDependenciesMeta": {
+    "@markdownee/trafilaturacore": { "optional": true },
+    "@mozilla/readability": { "optional": true },
+    "defuddle": { "optional": true },
+    "impers": { "optional": true },
+    "impit": { "optional": true },
+    "linkedom": { "optional": true },
+    "undici": { "optional": true }
+  }
+}

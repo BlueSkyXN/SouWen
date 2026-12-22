@@ -1,0 +1,104 @@
+[
+  {
+    "case": "openalex-id-and-doi-inverted-index",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "  optical signal  ", "providers": ["openalex"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "optical signal", "page": "1", "per_page": "2"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "meta": {"count": 17},
+            "results": [
+              {
+                "id": "https://openalex.org/W100",
+                "display_name": "  Signal study  ",
+                "doi": null,
+                "publication_year": 2024,
+                "authorships": [{"author": {"display_name": "Lee"}}, {"author": {"display_name": "Lee"}}, {"author": {"display_name": "Ada"}}],
+                "abstract_inverted_index": {"signal": [1], "test": [2, 0]}
+              },
+              {"id": "https://openalex.org/W101", "title": "Optical test", "doi": "https://doi.org/10.1234/Signal"}
+            ]
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "openalex:https://openalex.org/W100",
+          "title": "Signal study",
+          "url": "https://openalex.org/W100",
+          "snippet": "test signal test",
+          "rank": 1,
+          "sources": ["openalex"],
+          "identifiers": [{"scheme": "openalex", "value": "https://openalex.org/W100"}],
+          "authors": ["Lee", "Ada"],
+          "year": 2024
+        },
+        {
+          "id": "doi:10.1234/signal",
+          "title": "Optical test",
+          "url": "https://doi.org/10.1234/Signal",
+          "snippet": null,
+          "rank": 2,
+          "sources": ["openalex"],
+          "identifiers": [{"scheme": "doi", "value": "10.1234/Signal"}, {"scheme": "openalex", "value": "https://openalex.org/W101"}],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {"requested": ["openalex"], "succeeded": ["openalex"], "failed": [], "partial": false},
+      "counts": [{"provider": "openalex", "returned": 2, "matched": 17, "status": "reported", "relation": "eq"}]
+    }
+  },
+  {
+    "case": "openalex-missing-stable-id",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "identity", "providers": ["openalex"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "identity", "page": "1", "per_page": "2"}
+        },
+        "response": {"status": 200, "headers": {"content-type": "application/json"}, "body": {"results": [{"title": "Invisible"}]}}
+      }
+    ],
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "openalex-invalid-work-url-even-with-doi",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "identity", "providers": ["openalex"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "identity", "page": "1", "per_page": "2"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {"results": [{"title": "Wrong host", "id": "https://example.org/W142", "doi": "10.1234/valid"}]}
+        }
+      }
+    ],
+    "expectedError": "invalid_upstream_response"
+  }
+]

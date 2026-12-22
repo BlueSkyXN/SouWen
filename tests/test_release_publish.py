@@ -95,21 +95,21 @@ def test_draft_creation_supplies_notes_from_a_file(monkeypatch, files):
     assert publish_release._gh.call_args_list[-1].args[:3] == ("release", "edit", TAG)
 
 
-def test_draft_resume_uploads_missing_asset_before_publication(monkeypatch, files):
+@pytest.mark.parametrize("missing", ["SHA256SUMS", "souwen-3.0.0-alpha.3.tgz"])
+def test_draft_resume_uploads_missing_asset_before_publication(monkeypatch, files, missing):
     gh = Mock()
     verify_tag = Mock()
     api = Mock(side_effect=[_release(files, draft=True), _release(files, draft=False)])
     monkeypatch.setattr(publish_release, "_gh", gh)
     monkeypatch.setattr(publish_release, "_api", api)
     monkeypatch.setattr(publish_release, "_verify_tag", verify_tag)
-    monkeypatch.setattr(
-        publish_release, "_find_release", lambda *_: _release(files[:-1], draft=True)
-    )
+    existing = [path for path in files if path.name != missing]
+    monkeypatch.setattr(publish_release, "_find_release", lambda *_: _release(existing, draft=True))
 
     assert publish_release.publish(REPO, TAG, COMMIT, True, files[0].parent) == RELEASE_URL
 
     assert gh.call_args_list == [
-        call("release", "upload", TAG, str(files[-1]), "--repo", REPO),
+        call("release", "upload", TAG, str(files[0].parent / missing), "--repo", REPO),
         call(
             "release",
             "edit",
@@ -125,11 +125,13 @@ def test_draft_resume_uploads_missing_asset_before_publication(monkeypatch, file
     assert verify_tag.call_args_list == [call(REPO, TAG, COMMIT)] * 2
 
 
-@pytest.mark.parametrize("status", ["complete", "missing", "wrong-digest"])
+@pytest.mark.parametrize("status", ["complete", "missing", "missing-sdk", "wrong-digest"])
 def test_existing_published_release_is_read_only(monkeypatch, files, status):
     release = _release(files, draft=False)
     if status == "missing":
         release["assets"].pop()
+    if status == "missing-sdk":
+        release["assets"] = [a for a in release["assets"] if not a["name"].endswith(".tgz")]
     if status == "wrong-digest":
         release["assets"][0]["digest"] = "sha256:" + "0" * 64
     gh = Mock()
@@ -146,9 +148,21 @@ def test_existing_published_release_is_read_only(monkeypatch, files, status):
 
 
 @pytest.mark.parametrize(
-    "fault", [None, "missing", "binary-tampered", "wheel-tampered", "receipt-tampered"]
+    "fault",
+    [
+        None,
+        "missing",
+        "binary-tampered",
+        "wheel-tampered",
+        "receipt-tampered",
+        "sdk-missing",
+        "sdk-tampered",
+        "sdk-receipt",
+    ],
 )
 def test_assemble_only_verified_cli_and_package_files(files, tmp_path, fault):
+    sdk = tmp_path / "souwen-3.0.0-alpha.3.tgz"
+    assert sdk in files
     combined = files[-1].read_bytes()
     files[-1].write_text("".join(publish_release._checksum(f) for f in files[:2]))
     for path in files[2:-1]:
@@ -161,6 +175,12 @@ def test_assemble_only_verified_cli_and_package_files(files, tmp_path, fault):
         files[0].write_text("wrong version")
     elif fault == "receipt-tampered":
         files[2].with_name(files[2].name + ".sha256").write_text("invalid")
+    elif fault == "sdk-missing":
+        sdk.unlink()
+    elif fault == "sdk-tampered":
+        sdk.write_text("wrong version")
+    elif fault == "sdk-receipt":
+        sdk.with_suffix(".tgz.sha256").write_text("invalid")
     output = tmp_path / "verified"
     if fault:
         with pytest.raises(RuntimeError):
@@ -170,6 +190,7 @@ def test_assemble_only_verified_cli_and_package_files(files, tmp_path, fault):
         publish_release.assemble("3.0.0a3", tmp_path, output)
         assert {p.name for p in output.iterdir()} == {p.name for p in files}
         assert (output / "SHA256SUMS").read_bytes() == combined
+        assert publish_release._checksum(sdk).encode() in combined
 
 
 def test_published_set_rejects_unexpected_remote_files(monkeypatch, files):

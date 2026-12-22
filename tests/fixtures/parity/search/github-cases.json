@@ -1,0 +1,180 @@
+[
+  {
+    "case": "P11-chinese-multiword-incomplete",
+    "synthetic": true,
+    "input": {"domain": "code", "query": "网络 检索", "providers": ["github"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "github",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.github.com",
+          "path": "/search/repositories",
+          "query": {"q": "网络 检索 in:name,description,readme", "per_page": "2"},
+          "headers": {"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "items": [
+              {"full_name": "invalid", "html_url": "relative"},
+              {
+                "full_name": "  example/search-demo  ",
+                "html_url": "https://GitHub.com/example/search-demo#readme",
+                "description": " 检索示例 "
+              }
+            ],
+            "total_count": 9,
+            "incomplete_results": true
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "github:4e31087ea90eb80b99958579798d366afec5bf20337cd83b569b8a5db7772b96",
+          "title": "example/search-demo",
+          "url": "https://github.com/example/search-demo",
+          "snippet": "检索示例",
+          "rank": 1,
+          "sources": ["github"],
+          "identifiers": [{"scheme": "github", "value": "4e31087ea90eb80b99958579798d366afec5bf20337cd83b569b8a5db7772b96"}],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {"requested": ["github"], "succeeded": ["github"], "failed": [], "partial": false},
+      "counts": [{"provider": "github", "returned": 1, "matched": null, "status": "unknown", "relation": null}]
+    }
+  },
+  {
+    "case": "P11-expand-empty-plain-query-once",
+    "synthetic": true,
+    "input": {"domain": "code", "query": "network demo", "providers": ["github"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "github",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.github.com",
+          "path": "/search/repositories",
+          "query": {"q": "network demo", "per_page": "2"},
+          "headers": {"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {"items": [], "total_count": 0, "incomplete_results": false}
+        }
+      },
+      {
+        "provider": "github",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.github.com",
+          "path": "/search/repositories",
+          "query": {"q": "network demo in:name,description,readme", "per_page": "2"},
+          "headers": {"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "items": [{"full_name": "example/network-demo", "html_url": "https://github.com/example/network-demo", "description": null}],
+            "total_count": 13,
+            "incomplete_results": false
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "github:470c34e8ee326cc9c4c019e19df8042678f637bd123fe017f80ac1764f432aa0",
+          "title": "example/network-demo",
+          "url": "https://github.com/example/network-demo",
+          "snippet": null,
+          "rank": 1,
+          "sources": ["github"],
+          "identifiers": [{"scheme": "github", "value": "470c34e8ee326cc9c4c019e19df8042678f637bd123fe017f80ac1764f432aa0"}],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {"requested": ["github"], "succeeded": ["github"], "failed": [], "partial": false},
+      "counts": [{"provider": "github", "returned": 1, "matched": 13, "status": "reported", "relation": "eq"}]
+    }
+  },
+  {
+    "case": "P11-qualifier-no-expansion-missing-completeness",
+    "synthetic": true,
+    "input": {"domain": "code", "query": "检索 language:python", "providers": ["github"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "github",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.github.com",
+          "path": "/search/repositories",
+          "query": {"q": "检索 language:python", "per_page": "2"},
+          "headers": {"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"}
+        },
+        "response": {"status": 200, "headers": {"content-type": "application/json"}, "body": {"items": [], "total_count": 0}}
+      }
+    ],
+    "expected": {
+      "items": [],
+      "meta": {"requested": ["github"], "succeeded": ["github"], "failed": [], "partial": false},
+      "counts": [{"provider": "github", "returned": 0, "matched": null, "status": "unknown", "relation": null}]
+    }
+  },
+  {
+    "case": "P11-invalid-items",
+    "synthetic": true,
+    "input": {"domain": "code", "query": "invalid", "providers": ["github"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "github",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.github.com",
+          "path": "/search/repositories",
+          "query": {"q": "invalid", "per_page": "2"},
+          "headers": {"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {"items": {}, "total_count": 0, "incomplete_results": false}
+        }
+      }
+    ],
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P11-rate-limited-403",
+    "synthetic": true,
+    "input": {"domain": "code", "query": "quota", "providers": ["github"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "github",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.github.com",
+          "path": "/search/repositories",
+          "query": {"q": "quota", "per_page": "2"},
+          "headers": {"accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28"}
+        },
+        "response": {
+          "status": 403,
+          "headers": {"content-type": "application/json", "x-ratelimit-remaining": "0", "retry-after": "17"},
+          "body": {}
+        }
+      }
+    ],
+    "expectedError": "rate_limited",
+    "expectedRetryAfterSeconds": 17
+  }
+]

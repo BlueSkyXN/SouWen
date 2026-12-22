@@ -1,0 +1,337 @@
+[
+  {
+    "case": "P04-same-doi-case-variants-keep-all-identifiers",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "optics", "providers": ["crossref", "openalex"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "crossref",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.crossref.org",
+          "path": "/works",
+          "query": {"query": "optics", "rows": "2", "offset": "0"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "message": {"items": [{"DOI": "10.1234/Optics", "title": ["Original"], "abstract": "First summary"}], "total-results": 7}
+          }
+        }
+      },
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "optics", "page": "1", "per_page": "2"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "meta": {"count": 11},
+            "results": [{"id": "https://openalex.org/W111", "doi": "https://doi.org/10.1234/optics", "title": "Revised"}]
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "doi:10.1234/optics",
+          "title": "Original",
+          "url": "https://doi.org/10.1234/Optics",
+          "snippet": "First summary",
+          "rank": 1,
+          "sources": ["crossref", "openalex"],
+          "identifiers": [
+            {"scheme": "doi", "value": "10.1234/Optics"},
+            {"scheme": "doi", "value": "10.1234/optics"},
+            {"scheme": "openalex", "value": "https://openalex.org/W111"}
+          ],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {"requested": ["crossref", "openalex"], "succeeded": ["crossref", "openalex"], "failed": [], "partial": false},
+      "counts": [
+        {"provider": "crossref", "returned": 1, "matched": 7, "status": "reported", "relation": "eq"},
+        {"provider": "openalex", "returned": 1, "matched": 11, "status": "reported", "relation": "eq"}
+      ]
+    }
+  },
+  {
+    "case": "P05-supplement-doi-before-conflict",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "network", "providers": ["openalex", "crossref"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "network", "page": "1", "per_page": "2"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "meta": {"count": 4},
+            "results": [{"id": "https://openalex.org/W112", "title": "光  Network", "publication_year": 2025}]
+          }
+        }
+      },
+      {
+        "provider": "crossref",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.crossref.org",
+          "path": "/works",
+          "query": {"query": "network", "rows": "2", "offset": "0"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "message": {
+              "items": [
+                {"DOI": "10.1234/one", "title": ["光 network"], "published-print": {"date-parts": [[2025]]}},
+                {"DOI": "10.1234/two", "title": ["光 network"], "published-print": {"date-parts": [[2025]]}}
+              ],
+              "total-results": 5
+            }
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "openalex:https://openalex.org/W112",
+          "title": "光  Network",
+          "url": "https://openalex.org/W112",
+          "snippet": null,
+          "rank": 1,
+          "sources": ["openalex", "crossref"],
+          "identifiers": [{"scheme": "openalex", "value": "https://openalex.org/W112"}, {"scheme": "doi", "value": "10.1234/one"}],
+          "authors": [],
+          "year": 2025
+        },
+        {
+          "id": "doi:10.1234/two",
+          "title": "光 network",
+          "url": "https://doi.org/10.1234/two",
+          "snippet": null,
+          "rank": 2,
+          "sources": ["crossref"],
+          "identifiers": [{"scheme": "doi", "value": "10.1234/two"}],
+          "authors": [],
+          "year": 2025
+        }
+      ],
+      "meta": {"requested": ["openalex", "crossref"], "succeeded": ["openalex", "crossref"], "failed": [], "partial": false},
+      "counts": [
+        {"provider": "openalex", "returned": 1, "matched": 4, "status": "reported", "relation": "eq"},
+        {"provider": "crossref", "returned": 2, "matched": 5, "status": "reported", "relation": "eq"}
+      ]
+    }
+  },
+  {
+    "case": "P04-P06-different-dois-same-title-year-tie-priority",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "space", "providers": ["openalex", "crossref"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "space", "page": "1", "per_page": "2"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {"results": [{"id": "https://openalex.org/W113", "doi": "10.1234/a", "title": "Space", "publication_year": 2024}]}
+        }
+      },
+      {
+        "provider": "crossref",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.crossref.org",
+          "path": "/works",
+          "query": {"query": "space", "rows": "2", "offset": "0"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {
+            "message": {
+              "items": [{"DOI": "10.1234/z", "title": ["Space"], "published-online": {"date-parts": [[2024]]}}],
+              "total-results": 5
+            }
+          }
+        }
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "doi:10.1234/z",
+          "title": "Space",
+          "url": "https://doi.org/10.1234/z",
+          "snippet": null,
+          "rank": 1,
+          "sources": ["crossref"],
+          "identifiers": [{"scheme": "doi", "value": "10.1234/z"}],
+          "authors": [],
+          "year": 2024
+        },
+        {
+          "id": "doi:10.1234/a",
+          "title": "Space",
+          "url": "https://doi.org/10.1234/a",
+          "snippet": null,
+          "rank": 2,
+          "sources": ["openalex"],
+          "identifiers": [{"scheme": "doi", "value": "10.1234/a"}, {"scheme": "openalex", "value": "https://openalex.org/W113"}],
+          "authors": [],
+          "year": 2024
+        }
+      ],
+      "meta": {"requested": ["openalex", "crossref"], "succeeded": ["openalex", "crossref"], "failed": [], "partial": false},
+      "counts": [
+        {"provider": "openalex", "returned": 1, "matched": null, "status": "unknown", "relation": null},
+        {"provider": "crossref", "returned": 1, "matched": 5, "status": "reported", "relation": "eq"}
+      ]
+    }
+  },
+  {
+    "case": "P07-success-and-rate-limit",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "quota", "providers": ["crossref", "openalex"], "limit": 1},
+    "exchanges": [
+      {
+        "provider": "crossref",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.crossref.org",
+          "path": "/works",
+          "query": {"query": "quota", "rows": "1", "offset": "0"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {"message": {"items": [{"DOI": "10.1234/z", "title": ["Example"]}], "total-results": 4}}
+        }
+      },
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "quota", "page": "1", "per_page": "1"}
+        },
+        "response": {"status": 429, "headers": {"content-type": "application/json", "retry-after": "25"}, "body": {}}
+      }
+    ],
+    "expected": {
+      "items": [
+        {
+          "id": "doi:10.1234/z",
+          "title": "Example",
+          "url": "https://doi.org/10.1234/z",
+          "snippet": null,
+          "rank": 1,
+          "sources": ["crossref"],
+          "identifiers": [{"scheme": "doi", "value": "10.1234/z"}],
+          "authors": [],
+          "year": null
+        }
+      ],
+      "meta": {
+        "requested": ["crossref", "openalex"],
+        "succeeded": ["crossref"],
+        "failed": [{"provider": "openalex", "code": "rate_limited"}],
+        "partial": true
+      },
+      "counts": [{"provider": "crossref", "returned": 1, "matched": 4, "status": "reported", "relation": "eq"}]
+    }
+  },
+  {
+    "case": "P07-all-rate-limited-max-wait",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "quota", "providers": ["crossref", "openalex"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "crossref",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.crossref.org",
+          "path": "/works",
+          "query": {"query": "quota", "rows": "2", "offset": "0"}
+        },
+        "response": {"status": 429, "headers": {"content-type": "application/json", "retry-after": "11"}, "body": {}}
+      },
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "quota", "page": "1", "per_page": "2"}
+        },
+        "response": {"status": 429, "headers": {"content-type": "application/json", "retry-after": "25"}, "body": {}}
+      }
+    ],
+    "expectedError": "rate_limited",
+    "expectedRetryAfterSeconds": 25,
+    "expectedFailures": [{"provider": "crossref", "code": "rate_limited"}, {"provider": "openalex", "code": "rate_limited"}]
+  },
+  {
+    "case": "P07-mixed-failures-normalize-invalid-response",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "mixed", "providers": ["crossref", "openalex"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "crossref",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.crossref.org",
+          "path": "/works",
+          "query": {"query": "mixed", "rows": "2", "offset": "0"}
+        },
+        "response": {
+          "status": 200,
+          "headers": {"content-type": "application/json"},
+          "body": {"message": {"items": [{"title": ["Missing DOI"]}]}}
+        }
+      },
+      {
+        "provider": "openalex",
+        "request": {
+          "method": "GET",
+          "origin": "https://api.openalex.org",
+          "path": "/works",
+          "query": {"search": "mixed", "page": "1", "per_page": "2"}
+        },
+        "response": {"status": 429, "headers": {"content-type": "application/json", "retry-after": "25"}, "body": {}}
+      }
+    ],
+    "expectedError": "provider_unavailable",
+    "expectedFailures": [{"provider": "crossref", "code": "provider_unavailable"}, {"provider": "openalex", "code": "rate_limited"}]
+  },
+  {
+    "case": "P09-duplicate-provider-rejected-before-request",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "duplicate", "providers": ["openalex", "openalex"], "limit": 2},
+    "exchanges": [],
+    "expectedError": "invalid_request"
+  }
+]

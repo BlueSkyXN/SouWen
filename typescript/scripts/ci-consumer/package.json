@@ -1,0 +1,18 @@
+{
+  "name": "souwen-sdk-ci-consumer",
+  "private": true,
+  "dependencies": {
+    "@markdownee/trafilaturacore": "0.8.11",
+    "@mozilla/readability": "0.6.0",
+    "defuddle": "0.19.13",
+    "impers": "0.1.6",
+    "impit": "0.14.10",
+    "linkedom": "0.18.12",
+    "undici": "7.30.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "parse5": "8.1.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -36,7 +36,14 @@ def check_files(root: Path, expected: str) -> None:
         source_files = {m.name for m in source.getmembers() if m.isfile()}
         # Git 的模板例外可能让打包器重新收集本地副本中的 .env.example。
         for name in (*wheel_files, *(m.name.removeprefix(f"{stem}/") for m in source.getmembers())):
-            if name.startswith("local/") or Path(name).name == ".env":
+            if (
+                name.startswith(
+                    ("local/", "typescript/build/", "typescript/dist/", "typescript/.tmp/")
+                )
+                or "node_modules" in Path(name).parts
+                or Path(name).name in {".env", ".npmrc"}
+                or name.endswith(".tgz")
+            ):
                 raise ValueError("发布包包含开发目录或本地配置，请检查构建排除项")
         for path in [*files, *resources, queries]:
             relative = path.relative_to(root).as_posix()
