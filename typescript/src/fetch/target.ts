@@ -1,4 +1,4 @@
-import { lookup } from 'node:dns/promises'
+import { lookup, NODATA, Resolver } from 'node:dns/promises'
 import { BlockList, isIP } from 'node:net'
 import { SouWenError } from '../errors.js'
 
@@ -61,13 +61,49 @@ export function publicUrl(value: string, base?: URL): URL {
   return url
 }
 
-export async function resolveTarget(url: URL): Promise<{ host: string, address: string }> {
+// 没有某一地址族的记录是正常情况。查询失败时不能只校验另一半结果。
+function noData(error: NodeJS.ErrnoException): string[] {
+  if (error.code === NODATA) return []
+  throw error
+}
+
+async function queryAddresses(host: string, servers: readonly string[], signal: AbortSignal) {
+  // 每跳独立解析。取消一次读取不会中断其他请求，也不修改进程的默认 DNS。
+  const resolver = new Resolver()
+  resolver.setServers(servers)
+  const cancel = () => resolver.cancel()
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const [v4, v6] = await Promise.all([
+      resolver.resolve4(host).catch(noData),
+      resolver.resolve6(host).catch(noData),
+    ])
+    return [
+      ...v4.map(address => ({ address, family: 4 })),
+      ...v6.map(address => ({ address, family: 6 })),
+    ]
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    if (!signal.aborted) resolver.cancel()
+  }
+}
+
+export async function resolveTarget(
+  url: URL, signal: AbortSignal, dnsServers?: readonly string[],
+): Promise<{ host: string, address: string }> {
   const host = hostName(url)
   if (isIP(host)) return { host, address: host }
-  const answers = await lookup(host, { all: true, verbatim: true })
+  const answers = dnsServers
+    ? await queryAddresses(host, dnsServers, signal)
+    : await lookup(host, { all: true, verbatim: true })
   if (!answers.length) throw new SouWenError('provider_unavailable', 'No address for this site.')
   for (const answer of answers) {
-    if (!publicAddress(answer.address) || isIP(answer.address) !== answer.family) blocked()
+    if (!publicAddress(answer.address) || isIP(answer.address) !== answer.family) {
+      const hint = !dnsServers && typeof answer.address === 'string' && /^198\.(?:18|19)\./.test(answer.address)
+        ? 'DNS returned a benchmark address. For Fake-IP networks, configure fetchDnsServers with a trusted resolver that returns public addresses.'
+        : 'Check that every A and AAAA record from the DNS server is a valid public address.'
+      throw new SouWenError('policy_blocked', hint)
+    }
   }
   const selected = answers.find((answer) => answer.family === 4) ?? answers[0]!
   return { host, address: selected.address }

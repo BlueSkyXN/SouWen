@@ -31,6 +31,7 @@ export async function fetchPublicPage(
   input: FetchInput,
   timeoutMs: number,
   htmlExtractor?: HtmlExtractor,
+  dnsServers?: readonly string[],
 ): Promise<FetchPage> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
   const { url, start = 0, maxChars = 20_000, signal: caller } = input
@@ -65,7 +66,7 @@ export async function fetchPublicPage(
   })
   schedule()
   try {
-    const response = await Promise.race([download(initial, signal, checkTime), aborted])
+    const response = await Promise.race([download(initial, signal, checkTime, dnsServers), aborted])
     checkTime()
     const { title, content } = await Promise.race([
       extract(response, signal, checkTime, htmlExtractor),

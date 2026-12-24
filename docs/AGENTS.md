@@ -2,7 +2,7 @@
 
 Type: Domain card.
 This directory contains user docs, contributor docs, architecture notes, ADRs, API docs and generated source catalog docs.
-Read `docs/README.md`, the relevant topic docs, `tools/gen_docs.py`, and behavior tests before editing generated or behavior-linked docs.
+Read the relevant topic docs, generator and behavior tests before editing generated or behavior-linked docs.
 Read this card for docs changes, generated docs, API docs or behavior changes that require docs updates.
 
 ## Local invariants
@@ -22,4 +22,5 @@ Read this card for docs changes, generated docs, API docs or behavior changes th
 
 - `python tools/gen_docs.py --check`
 - Generated-doc tests: `pytest tests/test_gen_docs.py -v --tb=short`
-- API docs impact: `pytest tests/test_server/test_api_reference_routes.py -v --tb=short`
+- Source snapshot: `pytest tests/test_gen_sources_doc.py -q`. Use one verified run for both exits and record its SHA.
+- API docs impact: `pytest tests/test_agent_api_v2.py tests/test_server -q`

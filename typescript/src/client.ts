@@ -1,3 +1,4 @@
+import { isIP } from 'node:net'
 import { SouWenError } from './errors.js'
 import { fetchPublicPage } from './fetch/index.js'
 import { SEARCH_SOURCE_IDS } from './providers/index.js'
@@ -45,6 +46,7 @@ export class SouWen {
   private readonly providerTimeoutMs: number
   private readonly transport: ApiTransport
   private readonly allowPublicFetch: boolean
+  private readonly fetchDnsServers?: readonly string[]
   private readonly htmlExtractor?: HtmlExtractor
   private readonly state: ProviderHealthState
 
@@ -61,6 +63,13 @@ export class SouWen {
     this.transport = options.apiTransport ?? createNodeApiTransport()
     if (options.allowPublicFetch !== undefined && typeof options.allowPublicFetch !== 'boolean') {
       throw new SouWenError('invalid_request', 'allowPublicFetch must be a boolean')
+    }
+    if (options.fetchDnsServers !== undefined) {
+      const servers = Array.isArray(options.fetchDnsServers) ? [...options.fetchDnsServers] : []
+      if (!servers.length || servers.some(ip => typeof ip !== 'string' || !isIP(ip) || ip.includes('%'))) {
+        throw new SouWenError('invalid_request', 'Set fetchDnsServers to a non-empty list of DNS server IP addresses.')
+      }
+      this.fetchDnsServers = servers
     }
     if (options.htmlExtractor !== undefined && typeof options.htmlExtractor !== 'function') {
       throw new SouWenError('invalid_request', 'htmlExtractor must be a function')
@@ -95,6 +104,6 @@ export class SouWen {
       throw new SouWenError('unsupported_capability', 'Public page reading is disabled for this client')
     }
     // 固定 API 传输可能由宿主管理，不能将任意 URL 交给它。
-    return fetchPublicPage(input, this.budgetMs, this.htmlExtractor)
+    return fetchPublicPage(input, this.budgetMs, this.htmlExtractor, this.fetchDnsServers)
   }
 }

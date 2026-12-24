@@ -142,7 +142,7 @@ page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
 
 ## Node.js 与 TypeScript
 
-[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，可查询 Crossref、OpenAlex、IETF 和 GitHub，无需 Python 或独立服务。版本发布后可用 npm 直接安装 GitHub Release 的 `.tgz` 附件，开发时也可从源码打包。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
+[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，可查询 Crossref、OpenAlex、IETF 和 GitHub，无需 Python 或独立服务。可用 npm 直接安装 [v3.3.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) 的 `.tgz` 附件，开发时也可从源码打包。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
 
 ## 安装与部署
 
@@ -190,6 +190,7 @@ docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=..
 打开[体检运行记录](https://github.com/BlueSkyXN/SouWen/actions/workflows/census.yml)，在摘要中对比
 WARP 开关两组的六个核心领域、抓取和历史快照数量。下载 `census-summary` 可查看 JSON 和 Markdown。
 WARP 未连通时会标注 `UNVERIFIED`，回退直连的结果仅供参考。[源状态表](docs/sources.md)标明了对应提交和运行编号。
+需要排查某个来源的波动时，可[在本机对比多次体检](docs/architecture.md#按需对比来源)，分别查看 WARP 开启和关闭时的有效率变化及连续失败次数。
 正式发布要求两组出口各自在每个核心领域通过至少 9/10 条搜索、抓取至少 24/30 页，并完成一次长文续读。
 WARP 未连通时暂停发布。单源统计将缺少配置或已禁用的来源单列为 `SKIP`。
 

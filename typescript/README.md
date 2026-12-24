@@ -4,7 +4,7 @@
 
 ## 安装
 
-版本发布时，GitHub Actions 自动把验收过的 `.tgz` 和包含其摘要的 `SHA256SUMS` 附到同一个 [GitHub Release](https://github.com/BlueSkyXN/SouWen/releases)。包保留 `private: true`，不上传到 npm 注册表。以 v3.3.0 为例，等该版本发布后，在应用根目录直接运行以下命令。
+GitHub Actions 将验收过的 `.tgz` 和包含其摘要的 `SHA256SUMS` 附到同一个 [GitHub Release](https://github.com/BlueSkyXN/SouWen/releases)。包保留 `private: true`，不上传到 npm 注册表。在应用根目录运行以下命令安装 v3.3.0。
 
 ```bash
 npm install --ignore-scripts https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0.tgz
@@ -78,6 +78,22 @@ if (page.nextStart !== null) {
 仅支持默认端口的 HTTP(S) 公开纯文本和静态 HTML。每跳校验全部地址，连接固定到已检查的 IP，最多 3 次重定向。传输和解压后的字节数分别限制为 4 MiB。不执行页面脚本，不接管登录、验证码、浏览器渲染或 PDF。正文为空、页面不可读或命中验证页时返回错误。
 
 分页按 Unicode 码点。默认读取 20000 个码点，`nextStart: null` 表示末页。`truncated` 表示内容本身有截断，分页时是否还有下页以 `nextStart` 为准。每次调用重新读取，原网页变更可能使续页位置变化。
+
+### 在 Fake-IP 网络中读取网页
+
+以下选项适用于当前源码构建，v3.3.0 发行包尚未包含。默认使用系统 DNS。如果解析结果含 `198.18.0.0/15` 等保留地址，SDK 会返回 `policy_blocked`。可由宿主为这个实例提供能返回真实公网地址的可信 DNS 服务器。示例中的环境变量由应用读取，填入管理员指定的 DNS 服务器 IP。
+
+```ts
+import { SouWen } from 'souwen'
+
+const dnsServer = process.env.APP_FETCH_DNS
+if (!dnsServer) throw new Error('请为 APP_FETCH_DNS 设置可信 DNS 服务器 IP')
+const reader = new SouWen({ allowPublicFetch: true, fetchDnsServers: [dnsServer] })
+const page = await reader.fetch({ url: 'https://www.rfc-editor.org/rfc/rfc8200.html' })
+console.log(page.totalChars)
+```
+
+`fetchDnsServers` 接受非空的 IPv4 或 IPv6 地址列表，只影响网页读取。SDK 通过 [Node.js 独立解析器](https://nodejs.org/api/dns.html#class-dnspromisesresolver) 查询每次跳转的 A 和 AAAA 记录，不更改系统或其他客户端的设置。某一地址族没有记录时可使用另一族。查询出错、没有结果或任意地址受限时停止读取，不回退到系统 DNS。DNS 服务器应来自宿主配置，不能让外部请求指定。
 
 ## 按需增强
 

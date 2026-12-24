@@ -138,6 +138,8 @@ export interface SouWenOptions {
   apiTransport?: ApiTransport
   /** 显式允许通过独立直连读取公开静态网页和纯文本。默认关闭。 */
   allowPublicFetch?: boolean
+  /** 仅用于公开网页读取的可信 DNS 服务器 IP。省略时使用系统解析。 */
+  fetchDnsServers?: readonly string[]
   /** 只处理 HTML，不改变网络传输，也不会自动启用网页读取。 */
   htmlExtractor?: HtmlExtractor
 }

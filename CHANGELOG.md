@@ -2,7 +2,8 @@
 
 ## 导航
 
-- [SouWen v3.3.0 正式版](#v330--正式版2026-12-21)
+- [未发布](#未发布)
+- [SouWen v3.3.0 正式版](#v330--正式版2026-12-22)
 - [SouWen v3.2.0 正式版](#v320--正式版2026-12-20)
 - [SouWen v3.1.0 正式版](#v310--正式版2026-12-20)
 - [SouWen v3.0.0 正式版](#v300--正式版2026-12-20)
@@ -22,8 +23,14 @@
 
 > v2 段落记录当前 source candidate、已发布 RC 的公开变更和验证边界；v1/v0 段落保留历史审计脉络。
 
-## v3.3.0 — 正式版（2026-12-21）
+## 未发布
 
+- Node.js SDK 支持为静态网页读取单独指定可信 DNS 服务器（`fetchDnsServers`）。在使用 Fake-IP 的网络中，可选用返回公网地址的解析器。所有地址仍须通过校验。
+- 新增按需运行的[来源体检对比](docs/architecture.md#按需对比来源)。从 GitHub 运行日志导入双出口结果，查看有效率变化、连续失败次数和建议复查项。
+
+## v3.3.0 — 正式版（2026-12-22）
+
+- [Node.js 22+ SDK](typescript/README.md) 随 [GitHub Release](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) 提供 `.tgz` 归档。支持 Crossref、OpenAlex、IETF 和 GitHub，提供 CommonJS、ESM 和类型声明。静态网页读取默认关闭，搜索代理、原生网络客户端和增强正文提取器可按需启用。
 - 搜索、抓取、统计和联网体检支持指定出站网卡、本机源 IP、DNS 服务器和 Hosts 映射。可以按次传入参数，也可以使用 YAML 或环境变量。留空时沿用系统路由和解析器。
 - `config check` 检查出站网卡和源 IP 能否绑定。`config show` 显示是否配置和条目数，隐藏地址。抓取和浏览器继续校验解析结果并固定连接目标。
 - [内置来源说明](docs/source-guide.md)列出 41 个来源的用途、免 Key 情况、免费凭据申请方式和两条网络线路的实测结果。OpenAlex 的可选 Key 已同步到[数据源清单](docs/data-sources.md)。

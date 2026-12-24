@@ -14,6 +14,7 @@ const fetcher: ApiFetch = fetch
 const htmlExtractor: HtmlExtractor = ({ html, url, signal }) =>
   signal.aborted || !html ? null : { title: url, content: 'Synthetic text' }
 const options: SouWenOptions = {
+  fetchDnsServers: ['192.0.2.53'] as const,
   timeoutMs: 8000,
   providerTimeoutMs: 4000,
   apiTransport: createFetchTransport(fetcher),

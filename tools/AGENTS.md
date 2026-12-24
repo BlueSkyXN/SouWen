@@ -1,13 +1,14 @@
 # tools navigation card
 
 Type: Domain card.
-This directory contains OpenAPI, generated SDK, Provider documentation and validation tooling.
-Read the target generator, the frozen OpenAPI artifact and its tests first.
+This directory contains source catalog and documentation generators.
+Before changing generators, read their tests, input contracts and managed output regions.
 
 ## Local invariants
 
 - `gen_docs.py` derives Provider docs from the manifest catalog.
-- OpenAPI and SDK generators must remain deterministic and exact-artifact reproducible.
+- `gen_sources_doc.py` derives point-in-time source results from census data. Preserve the run ID, SHA and exit labels. Keep skipped sources separate from failed probes.
+- `source_history.py` imports counts only on explicit request via gh. Keep replay offline. If the probe log format changes, check the importer against `scripts/census.py` and `scripts/ci/census_summary.py`.
 - `--check` modes must not write files.
 - Output should be UTF-8 and reproducible across local environments.
 
@@ -20,7 +21,4 @@ Read the target generator, the frozen OpenAPI artifact and its tests first.
 ## Validation
 
 - `python tools/gen_docs.py --check`
-- `python tools/gen_openapi.py --check`
-- `python tools/gen_client_sdk.py --check`
-- `python tools/gen_typescript_sdk.py --check`
-- `pytest tests/test_gen_docs.py -v --tb=short`
+- `pytest tests/test_gen_docs.py tests/test_gen_sources_doc.py tests/test_source_history.py -q`
