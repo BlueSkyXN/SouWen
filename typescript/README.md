@@ -4,10 +4,10 @@
 
 ## 安装
 
-GitHub Actions 将验收过的 `.tgz` 和包含其摘要的 `SHA256SUMS` 附到同一个 [GitHub Release](https://github.com/BlueSkyXN/SouWen/releases)。包保留 `private: true`，不上传到 npm 注册表。在应用根目录运行以下命令安装 v3.3.0。
+GitHub Actions 将验收过的 `.tgz` 和包含其摘要的 `SHA256SUMS` 附到同一个 [GitHub Release](https://github.com/BlueSkyXN/SouWen/releases)。包保留 `private: true`，不上传到 npm 注册表。在应用根目录运行以下命令安装 v3.4.0。
 
 ```bash
-npm install --ignore-scripts https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0.tgz
+npm install --ignore-scripts https://github.com/BlueSkyXN/SouWen/releases/download/v3.4.0/souwen-3.4.0.tgz
 ```
 
 试用尚未发布的代码时，可从本仓库的 `typescript/` 目录构建并保留经过安装测试的归档。
@@ -20,7 +20,7 @@ SOUWEN_PACK_OUTPUT="$(mktemp -d)" npm run test:pack
 将输出中 `Verified archive` 指向的文件放到应用的 `vendor/` 目录，在应用根目录运行以下命令。
 
 ```bash
-npm install --ignore-scripts --no-audit --no-fund ./vendor/souwen-3.3.0.tgz
+npm install --ignore-scripts --no-audit --no-fund ./vendor/souwen-3.4.0.tgz
 ```
 
 默认只安装纯 JavaScript 的 `parse5` 和 `entities`，首次读取 HTML 时才加载它们。首次安装需要能取得这些依赖，已有完整 npm 缓存时可加 `--offline`。在应用中保留锁文件和归档，避免依赖开发机的绝对路径。
@@ -81,7 +81,7 @@ if (page.nextStart !== null) {
 
 ### 在 Fake-IP 网络中读取网页
 
-以下选项适用于当前源码构建，v3.3.0 发行包尚未包含。默认使用系统 DNS。如果解析结果含 `198.18.0.0/15` 等保留地址，SDK 会返回 `policy_blocked`。可由宿主为这个实例提供能返回真实公网地址的可信 DNS 服务器。示例中的环境变量由应用读取，填入管理员指定的 DNS 服务器 IP。
+SDK 默认使用系统 DNS。如果解析结果含 `198.18.0.0/15` 等保留地址，SDK 会返回 `policy_blocked`。从 v3.4.0 起，宿主可以为单个实例指定能返回真实公网地址的可信 DNS 服务器。示例中的环境变量由应用读取，填入管理员指定的 DNS 服务器 IP。
 
 ```ts
 import { SouWen } from 'souwen'

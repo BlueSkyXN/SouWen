@@ -2,7 +2,7 @@
 
 ## 导航
 
-- [未发布](#未发布)
+- [SouWen v3.4.0 正式版](#v340--正式版2026-12-24)
 - [SouWen v3.3.0 正式版](#v330--正式版2026-12-22)
 - [SouWen v3.2.0 正式版](#v320--正式版2026-12-20)
 - [SouWen v3.1.0 正式版](#v310--正式版2026-12-20)
@@ -23,11 +23,12 @@
 
 > v2 及更早版本的记录保留当时的接口和部署方式。当前用法见 [README](README.md)。
 
-## 未发布
+## v3.4.0 — 正式版（2026-12-24）
 
 - [.env 示例](.env.example)默认不设置服务密码。沿用早期示例的部署请检查 `SOUWEN_USER_PASSWORD=`，显式空值会允许匿名访问数据接口和 `/mcp`。需要鉴权时设置非空密码，使用 YAML 中的密码时省略该环境变量。详见[配置与诊断](docs/cli.md#配置与诊断)。
-- Node.js SDK 支持为静态网页读取单独指定可信 DNS 服务器（`fetchDnsServers`）。在使用 Fake-IP 的网络中，可选用返回公网地址的解析器。所有地址仍须通过校验。
+- [Node.js SDK](typescript/README.md#在-fake-ip-网络中读取网页) 支持用 `fetchDnsServers` 为单个实例的静态网页读取指定可信 DNS 服务器。在使用 Fake-IP 的网络中，可选用返回公网地址的解析器。所有地址仍须通过校验。
 - 新增按需运行的[来源体检对比](docs/architecture.md#按需对比来源)。从 GitHub 运行日志导入双出口结果，查看有效率变化、连续失败次数和建议复查项。
+- 更新 [MCP 接入](README.md#接入-mcp)、[HTTP 鉴权](README.md#http-api)和 [Space 部署指南](cloud/hfs/README.md)，补充 Codex 注册命令和可直接运行的 Python 示例。
 
 ## v3.3.0 — 正式版（2026-12-22）
 

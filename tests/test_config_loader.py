@@ -328,6 +328,14 @@ class TestReloadConfig:
 class TestEnsureConfigFile:
     """``ensure_config_file()`` 行为。"""
 
+    def test_copied_env_example_keeps_access_denied(self, tmp_path, monkeypatch):
+        """直接复制示例时，首次启动和生成默认 YAML 后都应拒绝匿名访问。"""
+        monkeypatch.delenv("SOUWEN_CONFIG_FILE", raising=False)
+        (tmp_path / ".env").write_bytes((REPO_ROOT / ".env.example").read_bytes())
+        assert reload_config().user_password is None
+        assert ensure_config_file() == tmp_path / ".config" / "souwen" / "config.yaml"
+        assert reload_config().user_password is None
+
     def test_creates_file_when_missing(self, tmp_path):
         """无任何配置文件时，应在 ``~/.config/souwen/config.yaml`` 生成模板。"""
         target = tmp_path / ".config" / "souwen" / "config.yaml"

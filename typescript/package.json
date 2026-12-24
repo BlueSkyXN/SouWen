@@ -1,6 +1,6 @@
 {
   "name": "souwen",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "private": true,
   "description": "SouWen search & fetch for Node.js agents: fixed public-API search providers with offline-testable transports.",
   "license": "GPL-3.0-or-later",
