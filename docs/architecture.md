@@ -42,7 +42,7 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 
 ### Node.js 运行时
 
-`typescript/src/client.ts` 为每个实例保存超时、搜索健康状态和正文读取选项。搜索通过 `providers/index.ts` 选择已实现的固定 API，正文读取使用 `fetch/` 的独立连接。代理和自定义搜索传输只用于固定 API。读取公开网页时，SDK 逐跳校验 URL 和全部解析结果，把连接固定到通过校验的地址。源码构建还支持用 [`fetchDnsServers`](../typescript/README.md#在-fake-ip-网络中读取网页) 为单个实例的网页读取指定可信 DNS，v3.3.0 发行包尚未包含该选项。
+`typescript/src/client.ts` 为每个实例保存超时、搜索健康状态和正文读取选项。搜索通过 `providers/index.ts` 选择已实现的固定 API，正文读取使用 `fetch/` 的独立连接。代理和自定义搜索传输只用于固定 API。读取公开网页时，SDK 逐跳校验 URL 和全部解析结果，把连接固定到通过校验的地址。可用 [`fetchDnsServers`](../typescript/README.md#在-fake-ip-网络中读取网页) 为单个实例的网页读取指定可信 DNS。
 
 两端共享[检索样本](../tests/fixtures/parity/search/)，分别通过 Python 入口和安装后的 Node 包回放。修改共同来源时，同时检查参数、字段、计数、合并、限流和失败分类。只在一端支持的行为记录在差异表中。
 

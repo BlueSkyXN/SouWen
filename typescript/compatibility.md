@@ -37,7 +37,7 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 | GitHub | 搜仓库，保留中文多词扩展和普通多词初查无结果时的一次补查。仅在 `incomplete_results` 明确为假时采用总数。凭据型链接被过滤 | [共享样本](../tests/fixtures/parity/search/github-cases.json) |
 | 归并与回退 | 复用 Python 的 DOI 冲突优先规则、标识符补齐和 RRF 排序。仅默认选源允许提前收齐，点名多源等待全部或到期。限流从收到响应开始，普通失败连续三次后延后 600 秒 | [调度测试](test/multi.test.ts)、[归并代码](src/search/merge.ts) |
 | 静态正文 | 需要显式开启，公开目标逐跳复核并绑定 IP。按 Unicode 码点续读，每次重新请求，不复用 Python 的多出口和缓存。HTML 解析器不同，段落空白可能不同 | [连接、正文与分页测试](test/fetch.test.ts)。站点或宿主环境变化时应另做实测 |
-| 正文 DNS | TS 默认使用系统解析，拒绝含保留地址的结果。源码版可在实例上设置 `fetchDnsServers`，仅用于公开网页读取。Python 的网卡、源 IP、DNS 和 Hosts 选项由 Python 运行时管理 | [Fake-IP 配置示例](README.md#在-fake-ip-网络中读取网页)及[解析测试](test/fetch.test.ts)。复查混合地址、重定向、取消和超时 |
+| 正文 DNS | TS 默认使用系统解析，拒绝含保留地址的结果。可在实例上设置 `fetchDnsServers`，仅用于公开网页读取。Python 的网卡、源 IP、DNS 和 Hosts 选项由 Python 运行时管理 | [Fake-IP 配置示例](README.md#在-fake-ip-网络中读取网页)及[解析测试](test/fetch.test.ts)。复查混合地址、重定向、取消和超时 |
 
 ## 有意保留的差异和复查条件
 

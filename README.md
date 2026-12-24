@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.3.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0)
+[![Version](https://img.shields.io/badge/version-3.4.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0)
 
 **作者**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **项目地址**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **协议**: [GPLv3](LICENSE)
 
@@ -32,7 +32,7 @@
 
 ## CLI 和 Skill 快速开始
 
-从 [v3.3.0 正式版](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) 下载与你的系统和 CPU 匹配的单文件。无需预装 Python。macOS 和 Linux 用户将文件改名为 `souwen`，执行 `chmod +x souwen` 后放入 PATH。Windows 用户将它改名为 `souwen.exe`。详见[安装与平台选择](docs/cli.md#安装)。
+从 [v3.4.0 正式版](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) 下载与你的系统和 CPU 匹配的单文件。无需预装 Python。macOS 和 Linux 用户将文件改名为 `souwen`，执行 `chmod +x souwen` 后放入 PATH。Windows 用户将它改名为 `souwen.exe`。详见[安装与平台选择](docs/cli.md#安装)。
 
 单文件适合在本机搜索、抓取和统计，也能安装 Skill。需要 `souwen mcp` 或 `souwen serve` 时，请使用[带相应依赖的 Python 包](#安装与部署)。HTTP 服务也可用 Docker 部署。
 
@@ -68,12 +68,12 @@ Python 运行时按来源支持的方式尝试直连、TLS 指纹模拟、代理
 
 ## 接入 MCP
 
-本地使用 stdio 时，由宿主启动 SouWen。以下两种配置都通过 `uvx` 运行 v3.3.0，需先安装 uv，并确保宿主能找到 `uvx`。首次启动要下载 Python 包和依赖。
+本地使用 stdio 时，由宿主启动 SouWen。以下两种配置都通过 `uvx` 运行 v3.4.0，需先安装 uv，并确保宿主能找到 `uvx`。首次启动要下载 Python 包和依赖。
 
 **Codex CLI** 可直接注册服务。
 
 ```bash
-codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl" souwen mcp
+codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.4.0/souwen-3.4.0-py3-none-any.whl" souwen mcp
 ```
 
 **Claude Code 等使用 `mcpServers` 的宿主** 可在 MCP 配置中加入以下条目。
@@ -83,7 +83,7 @@ codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/Blu
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.4.0/souwen-3.4.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -171,14 +171,14 @@ if __name__ == "__main__":
 
 ## Node.js 与 TypeScript
 
-[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，可查询 Crossref、OpenAlex、IETF 和 GitHub，无需 Python 或独立服务。可用 npm 直接安装 [v3.3.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) 的 `.tgz` 附件，开发时也可从源码打包。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
+[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，可查询 Crossref、OpenAlex、IETF 和 GitHub，无需 Python 或独立服务。可用 npm 直接安装 [v3.4.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) 的 `.tgz` 附件，开发时也可从源码打包。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
 
 ## 安装与部署
 
-在 Python 3.10 及以上版本的虚拟环境中，先设置 `wheel_url`，再按用途选择一条安装命令。需要浏览器渲染时，额外执行最后一条。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0)。也可在源码根目录执行 `python -m pip install .` 安装基础包。
+在 Python 3.10 及以上版本的虚拟环境中，先设置 `wheel_url`，再按用途选择一条安装命令。需要浏览器渲染时，额外执行最后一条。安装包和校验文件见 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0)。也可在源码根目录执行 `python -m pip install .` 安装基础包。
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.4.0/souwen-3.4.0-py3-none-any.whl"
 python -m pip install "souwen[tls] @ ${wheel_url}"              # 轻量 CLI，支持 TLS 模拟
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python 库
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP

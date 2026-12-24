@@ -6,7 +6,7 @@
 
 ### 单文件 CLI
 
-从 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) 选择一个文件。单文件包含 Python 运行时、TLS 客户端和正文提取器。首次运行会解包到当前用户的缓存目录，后续启动复用同一构建的文件。使用可写、允许执行程序的本地缓存目录。
+从 [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) 选择一个文件。单文件包含 Python 运行时、TLS 客户端和正文提取器。首次运行会解包到当前用户的缓存目录，后续启动复用同一构建的文件。使用可写、允许执行程序的本地缓存目录。
 
 | 平台 | 文件 |
 |---|---|
@@ -32,9 +32,9 @@ Linux 构建使用 Ubuntu 22.04 和 glibc。macOS 和 Windows 构建未使用开
 | 另需 stdio MCP | `python -m pip install ".[mcp,tls,web]"` |
 | 另需 HTTP 服务和 `/mcp` | `python -m pip install ".[server,tls,web,robots,scraper]"` |
 
-已取得 wheel 时，也可以用 `python -m pip install /path/to/souwen-3.3.0-py3-none-any.whl` 安装基础包。运行 `souwen --version` 核对版本。若 PATH 中还有同名的单文件 CLI，可在已激活的虚拟环境中执行 `python -m souwen mcp` 或 `python -m souwen serve --host 127.0.0.1 --port 8000`，直接使用该环境安装的包。详见 [MCP 接入](../README.md#接入-mcp)和 [HTTP 服务与鉴权](../README.md#http-api)。
+已取得 wheel 时，也可以用 `python -m pip install /path/to/souwen-3.4.0-py3-none-any.whl` 安装基础包。运行 `souwen --version` 核对版本。若 PATH 中还有同名的单文件 CLI，可在已激活的虚拟环境中执行 `python -m souwen mcp` 或 `python -m souwen serve --host 127.0.0.1 --port 8000`，直接使用该环境安装的包。详见 [MCP 接入](../README.md#接入-mcp)和 [HTTP 服务与鉴权](../README.md#http-api)。
 
-已使用 uv 的用户也可以在 wheel 所在目录运行 `uv tool install "./souwen-3.3.0-py3-none-any.whl[tls,web]"`。
+已使用 uv 的用户也可以在 wheel 所在目录运行 `uv tool install "./souwen-3.4.0-py3-none-any.whl[tls,web]"`。
 uv 会为该命令单独管理 Python 环境。将 uv 的可执行文件目录加入 PATH 后即可直接运行 `souwen`。
 
 ### 让 Agent 使用 CLI

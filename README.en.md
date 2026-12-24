@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.3.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0)
+[![Version](https://img.shields.io/badge/version-3.4.0-brightgreen)](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0)
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
@@ -16,7 +16,7 @@
 
 ## CLI and Agent Skill
 
-Download the standalone CLI for your platform from [v3.3.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0).
+Download the standalone CLI for your platform from [v3.4.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0).
 On macOS and Linux, rename it to `souwen`, run `chmod +x souwen` and put it on your PATH.
 On Windows, use `souwen.exe`. The binary includes a Python runtime, TLS support and text extraction.
 It unpacks to a per-user cache on first use. The standalone CLI includes the Skill installer. For `souwen mcp` and `souwen serve`, [install the Python package with the appropriate extras](#install--deploy). Docker also provides the HTTP service.
@@ -56,12 +56,12 @@ The Python runtime can try direct connections, TLS impersonation, proxies (WARP 
 
 ## MCP
 
-For local stdio connections, the host starts SouWen. Both examples use `uvx` to run v3.3.0. Install uv and make sure the host can find `uvx`. The first launch downloads the package and its dependencies.
+For local stdio connections, the host starts SouWen. Both examples use `uvx` to run v3.4.0. Install uv and make sure the host can find `uvx`. The first launch downloads the package and its dependencies.
 
 **Codex CLI** can register the server directly.
 
 ```bash
-codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl" souwen mcp
+codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.4.0/souwen-3.4.0-py3-none-any.whl" souwen mcp
 ```
 
 **Claude Code and other hosts that use `mcpServers`** can use this JSON configuration.
@@ -71,7 +71,7 @@ codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/Blu
   "mcpServers": {
     "souwen": {
       "command": "uvx",
-      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl", "souwen", "mcp"]
+      "args": ["--from", "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.4.0/souwen-3.4.0-py3-none-any.whl", "souwen", "mcp"]
     }
   }
 }
@@ -159,14 +159,14 @@ if __name__ == "__main__":
 
 ## Node.js and TypeScript
 
-The [Node.js SDK](typescript/README.md) runs inside a Node.js 22+ server process and searches Crossref, OpenAlex, IETF and GitHub. It needs no Python runtime or separate service. Install the `.tgz` from the [v3.3.0 release](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) with npm, or build it locally for development. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
+The [Node.js SDK](typescript/README.md) runs inside a Node.js 22+ server process and searches Crossref, OpenAlex, IETF and GitHub. It needs no Python runtime or separate service. Install the `.tgz` from the [v3.4.0 release](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) with npm, or build it locally for development. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
 
 ## Install & deploy
 
-In a Python 3.10+ virtual environment, set `wheel_url` and choose one install command for your use case. Add the last command if you need browser rendering. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0). To install the base package from source, run `python -m pip install .` at the repository root.
+In a Python 3.10+ virtual environment, set `wheel_url` and choose one install command for your use case. Add the last command if you need browser rendering. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0). To install the base package from source, run `python -m pip install .` at the repository root.
 
 ```bash
-wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl"
+wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.4.0/souwen-3.4.0-py3-none-any.whl"
 python -m pip install "souwen[tls] @ ${wheel_url}"              # CLI with TLS support
 python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
