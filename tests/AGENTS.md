@@ -2,7 +2,7 @@
 
 Type: Guardrail card.
 This directory contains deterministic pytest tests and fixtures.
-Read `docs/testing.md`, `tests/conftest.py`, and the tested code's local `AGENTS.md` before broad test changes.
+Before broad test changes, read the [validation commands](../AGENTS.md#validation) and [shared fixtures](conftest.py).
 Read this card when adding/changing Python tests, fixtures, test isolation behavior or test package layout.
 
 ## Why this is high-risk
@@ -13,7 +13,7 @@ Read this card when adding/changing Python tests, fixtures, test isolation behav
 
 ## Required before changes
 
-- Read the local card for the code under test, not only this test card.
+- Read the local card for the code under test.
 - Prefer monkeypatch, pytest-httpx and local fixtures for external responses.
 - Put real runtime/browser/external smoke in `scripts/*_functional_check.py` or workflows.
 

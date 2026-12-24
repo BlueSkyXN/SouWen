@@ -10,29 +10,21 @@ services:
     #     WGCF_VERSION: "2.2.30"            # 自定义 wgcf 版本
     #     WIREPROXY_VERSION: "1.1.2"        # 自定义 wireproxy 版本
     
-    # 端口映射
+    # 默认发布到宿主机所有网卡。仅本机访问时，将映射改为 "127.0.0.1:49265:49265"。
     ports:
       - "${PORT:-49265}:49265"
     
-    # 环境变量文件
+    # .env 作为容器环境变量传入，优先于 YAML。请设置非空 SOUWEN_USER_PASSWORD。
+    # 未配置时数据接口与 /mcp 拒绝访问，显式空值会允许匿名访问。
     env_file:
       - path: .env
         required: false
     
-    # 环境变量配置示例（注释）：
+    # 可选的 WARP 配置。项目镜像已包含所需组件。
     # environment:
-    #   - WARP_ENABLED=1                          # 启用 Cloudflare WARP 代理
-    #   - WARP_MODE=auto                          # auto (默认,自动检测) | wireproxy | kernel
-    #   - WARP_CONFIG_B64=                         # Base64 编码的配置 (推荐预生成)
-    #   - WARP_ENDPOINT=162.159.192.1:4500         # 自定义 WARP Endpoint (规避 QoS)
-    #   - WARP_SOCKS_PORT=1080                     # SOCKS5 代理端口 (默认 1080)
-    # 
-    # # 以下仅 WARP_MODE=kernel 需要:
-    # cap_add:
-    #   - NET_ADMIN
-    #   - SYS_MODULE
-    # sysctls:
-    #   - net.ipv4.conf.all.src_valid_mark=1
+    #   - SOUWEN_WARP_ENABLED=true
+    #   - SOUWEN_WARP_MODE=auto  # auto、wireproxy、usque 或 external
+    #   - SOUWEN_WARP_SOCKS_PORT=1080
     
     # 数据卷挂载（持久化数据、配置、缓存）
     volumes:

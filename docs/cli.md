@@ -32,9 +32,7 @@ Linux 构建使用 Ubuntu 22.04 和 glibc。macOS 和 Windows 构建未使用开
 | 另需 stdio MCP | `python -m pip install ".[mcp,tls,web]"` |
 | 另需 HTTP 服务和 `/mcp` | `python -m pip install ".[server,tls,web,robots,scraper]"` |
 
-已取得 wheel 时，也可以用 `python -m pip install /path/to/souwen-3.3.0-py3-none-any.whl`
-安装基础包。运行 `souwen --version` 核对版本。虚拟环境没有加入 PATH 时，可用该环境的
-`python -m souwen` 代替 `souwen`。
+已取得 wheel 时，也可以用 `python -m pip install /path/to/souwen-3.3.0-py3-none-any.whl` 安装基础包。运行 `souwen --version` 核对版本。若 PATH 中还有同名的单文件 CLI，可在已激活的虚拟环境中执行 `python -m souwen mcp` 或 `python -m souwen serve --host 127.0.0.1 --port 8000`，直接使用该环境安装的包。详见 [MCP 接入](../README.md#接入-mcp)和 [HTTP 服务与鉴权](../README.md#http-api)。
 
 已使用 uv 的用户也可以在 wheel 所在目录运行 `uv tool install "./souwen-3.3.0-py3-none-any.whl[tls,web]"`。
 uv 会为该命令单独管理 Python 环境。将 uv 的可执行文件目录加入 PATH 后即可直接运行 `souwen`。
@@ -144,16 +142,15 @@ souwen --config ./souwen.example.yaml doctor --json
 souwen doctor --live --only arxiv --level direct --json
 ```
 
-`config init` 在没有配置文件时创建模板，已有文件会保留。`config show` 只列出安全摘要。
-`config check` 检查 YAML、环境变量、候选源和频道字段。`--config FILE` 可放在子命令前后，
-也可设置 `SOUWEN_CONFIG_FILE`。优先使用命令行指定的路径。显式指定的 YAML 缺失或无法解析时会报错。
+`config init` 在没有配置文件时创建模板，已有文件会保留。`config path` 显示选中的 YAML 路径。`--config FILE` 可放在子命令前后，优先于 `SOUWEN_CONFIG_FILE`。显式指定的 YAML 缺失或无法解析时会报错。未指定路径时依次查找 `./souwen.yaml` 和 `~/.config/souwen/config.yaml`，只读取找到的第一份文件。
 
-配置值的优先级从高到低为命令行选项、环境变量、选中的 YAML、当前目录 `.env` 和默认值。
-未指定路径时优先读取 `./souwen.yaml`，其次是 `~/.config/souwen/config.yaml`。
-`doctor` 默认仅检查本地运行时。`optional_packages` 表示本机能找到哪些可选 Python 包。
-例如，`curl_cffi` 对应 `[tls]`，`trafilatura` 对应 `[web]`。浏览器出口还需要与当前 Playwright 版本匹配的 Chromium。升级后如果出现 `Executable doesn't exist`，在同一个 Python 环境中用 `python -m playwright install chromium` 安装匹配版本，再用 `souwen doctor --live --level browser --only baidu` 核对 `used_level` 和有效样本数。
-`--live` 才执行联网探测，`--only`、`--level` 和
-`--json-file` 仅用于联网模式。探测完成后检查报告内各源的 `outcome`。
+配置值的优先级从高到低为命令行选项、进程环境变量、选中的 YAML、当前目录的 `.env` 和默认值。首次启动 HTTP 服务时，如果没有 YAML，服务会尝试生成默认模板。重启后，模板中的字段会覆盖本地 `.env` 中的同名设置。使用 [Docker Compose](../docker-compose.yml) 时，`env_file` 会将 `.env` 中的值注入容器进程，优先级高于容器内的 YAML。
+
+`config check` 检查配置格式、候选源、频道字段和本机网络绑定。核对访问权限时，请在与服务相同的环境中运行 `souwen config show --json`，查看 `user_auth`。`set` 表示需要密码，`unset (access denied)` 表示拒绝访问，`open` 表示允许匿名调用。若从以前的[环境变量示例](../.env.example)复制过 `SOUWEN_USER_PASSWORD=`，请检查这一行。需要鉴权时设置非空密码，打算沿用 YAML 时去掉该变量，并重启服务。
+
+`doctor` 默认仅检查本地运行时。`optional_packages` 列出本机能找到的可选 Python 包，例如 `curl_cffi` 对应 `[tls]`，`trafilatura` 对应 `[web]`。加 `--live` 才会联网，`--only`、`--level` 和 `--json-file` 仅用于联网模式。探测完成后检查报告内各源的 `outcome`。
+
+浏览器出口还需要与当前 Playwright 版本匹配的 Chromium。升级后如果出现 `Executable doesn't exist`，在同一个 Python 环境中用 `python -m playwright install chromium` 安装匹配版本，再用 `souwen doctor --live --level browser --only baidu --json` 核对 `used_level` 和有效样本数。
 
 升级后如果 `config check` 提示未知字段，先用 `config path` 定位实际读取的文件，备份后对照当前版本的 [YAML 模板](../souwen.example.yaml) 检查。只注释确认不再使用的字段，保留自定义候选顺序和凭据，再执行 `config check`。普通命令可能忽略旧字段，严格检查会单独指出配置问题。
 

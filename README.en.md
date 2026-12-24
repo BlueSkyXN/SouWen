@@ -2,8 +2,7 @@
 
 [中文](README.md) | **English**
 
-> Search public sources, read web pages and check scholarly index sizes with the CLI
-> or the bundled Agent Skill. Python uses the same local core. MCP and HTTP are optional.
+> SouWen lets AI agents and automation scripts search across public sources (`search`) and read page content (`fetch`). Use the CLI, Agent Skill, Python or Node.js locally, or connect over MCP or HTTP.
 
 [![Python](https://img.shields.io/badge/python-≥3.10-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
@@ -11,9 +10,7 @@
 
 **Author**: [@BlueSkyXN](https://github.com/BlueSkyXN) · **Repository**: [github.com/BlueSkyXN/SouWen](https://github.com/BlueSkyXN/SouWen) · **License**: [GPLv3](LICENSE)
 
-> **Disclaimer: for learning and technical research only.** Do not use it in violation of
-> applicable laws or third-party terms of service. All data comes from the public endpoints
-> of each source; SouWen never proxies credential-gated content.
+> **For learning and technical research only.** Follow applicable laws and each source's terms of service. Some sources require credentials. See the [source guide](docs/source-guide.md#凭据申请) for access requirements and quotas.
 
 ---
 
@@ -22,7 +19,7 @@
 Download the standalone CLI for your platform from [v3.3.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0).
 On macOS and Linux, rename it to `souwen`, run `chmod +x souwen` and put it on your PATH.
 On Windows, use `souwen.exe`. The binary includes a Python runtime, TLS support and text extraction.
-It unpacks to a per-user cache on first use. The wheel provides the Python API and optional services.
+It unpacks to a per-user cache on first use. The standalone CLI includes the Skill installer. For `souwen mcp` and `souwen serve`, [install the Python package with the appropriate extras](#install--deploy). Docker also provides the HTTP service.
 
 ```bash
 souwen --version
@@ -42,35 +39,32 @@ Reload skills in the host after installation. Neither entry needs a running serv
 
 `stats` reports each source's corpus size. Add `--query` for live query matches.
 `search --stats` uses the same request to show matches and page sizes separately.
-RFCs, drafts and draft revisions are reported separately. Collections overlap. See the [CLI guide in Chinese](docs/cli.md) for details.
+RFCs, drafts and draft revisions are reported separately. Collections overlap. See the [CLI guide](docs/cli.md), [source guide](docs/source-guide.md) and [source catalog](docs/data-sources.md) for details in Chinese.
 
 ## Overview
 
-The core provides two operations.
+The CLI, Skill, Python, MCP and HTTP API share the Python core. The [Node.js SDK](#nodejs-and-typescript) runs independently and supports a subset of sources.
 
-- **`search(query, domain, limit)`** — concurrently queries several free sources in one
-  domain, merges and dedupes by normalized URL, and falls through to the next batch of
-  sources on failure. Domains: `web`, `news`, `paper`, `patent`, `book`, `code`,
-  `community`, `wiki`, `videos`.
-- **`fetch(url, max_chars, start)`** — retrieves a page's main content (Markdown); long
-  pages continue via `start`. A site handler (arxiv paper pages) runs first, then generic
-  fetch, with wayback as the unreachable-page fallback.
+- **`search(query, domain, limit)`** queries sources in parallel, merges results, removes duplicates and tries more sources when needed. Choose from `web`, `news`, `paper`, `patent`, `book`, `code`, `community`, `wiki` and `videos`.
+- **`fetch(url, max_chars, start)`** extracts the main text of a page. Use `start` to continue reading. Site-specific handlers run first, followed by generic extraction. Wayback can supply a snapshot if the original page is unavailable.
 
-Underneath sits an egress ladder: `direct → impersonate (curl_cffi fingerprints) →
-proxy (WARP / user proxy) → browser (Playwright Chromium)`. The most common death of a
-free source is a datacenter-IP block — the ladder escalates within a single request and
-the process remembers the last working level per host. Missing Chromium or a proxy simply
-skips that level.
+The Python runtime can try direct connections, TLS impersonation, proxies (WARP or a user proxy) and browser rendering (Playwright Chromium). It skips unavailable options and respects the connection methods supported by each source. See the [architecture guide](docs/architecture.md) in Chinese.
 
 <!-- BEGIN AUTO: SOURCE METRICS -->
 **41 built-in sources** include 37 search and 4 fetch providers. 14 report collection sizes and 18 report query matches.
 <!-- END AUTO: SOURCE METRICS -->
 
-For stdio MCP from source, install `".[mcp,tls,web]"` and run `souwen mcp`.
-
 ## MCP
 
-stdio (Claude Code, Codex, and other hosts):
+For local stdio connections, the host starts SouWen. Both examples use `uvx` to run v3.3.0. Install uv and make sure the host can find `uvx`. The first launch downloads the package and its dependencies.
+
+**Codex CLI** can register the server directly.
+
+```bash
+codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl" souwen mcp
+```
+
+**Claude Code and other hosts that use `mcpServers`** can use this JSON configuration.
 
 ```json
 {
@@ -83,62 +77,93 @@ stdio (Claude Code, Codex, and other hosts):
 }
 ```
 
-The MCP server exposes exactly two tools: `search(query, domain="web", limit=8)` and
-`fetch(url, max_chars=20000, start=0)`. Source status travels as the `souwen://sources`
-resource.
+To run from source, execute `python -m pip install ".[mcp,tls,web]"` at the repository root, then have the host run `souwen mcp` from that environment. For a deployed server, connect to the [Streamable HTTP endpoint at `/mcp`](#http-api).
+
+MCP provides two tools, `search(query, domain="web", limit=8)` and `fetch(url, max_chars=20000, start=0)`. The `souwen://sources` resource lists sources, domains and availability under the current configuration. Use `souwen doctor --live` to check connectivity.
 
 ## HTTP API
 
+Install the [HTTP service extras](#install--deploy) and export a nonempty `SOUWEN_USER_PASSWORD` in the server's shell. Check that the first command reports `user_auth` as `set` before starting the server. This example listens only on the local machine. Omitting `--host` binds to `0.0.0.0`.
+
 ```bash
-# Install the HTTP service option below, then start the server
-souwen serve --port 8000
+souwen config show --json
+souwen serve --host 127.0.0.1 --port 8000
 ```
+
+Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) to view and try requests in Swagger UI. **SouWen 3.x no longer includes a search page or admin panel.** Use the endpoints below for search and retrieval, and YAML or environment variables for configuration.
 
 | Route | Description |
 |---|---|
-| `POST /search` | `{"query": "...", "domain": "web", "limit": 8}` → `{"results": [...], "sources": [...], "partial": bool}` |
-| `POST /fetch` | `{"url": "...", "max_chars": 20000, "start": 0}` → `{"title", "url", "content", "total_chars", "start", "next_start", "egress", "sources"}` |
-| `GET /sources` | per-source domain and availability |
-| `GET /healthz` | probe |
-| `/mcp` | MCP streamable HTTP |
+| `POST /search` | Send `query`. Defaults to `domain="web"` and `limit=8`. Returns `results`, `sources` and `partial` |
+| `POST /fetch` | Send `url` and optionally `provider`. Reads 20,000 characters from `start=0` by default. Returns `content`, sources and a continuation offset |
+| `GET /sources` | Domain, configured availability and reason for each source |
+| `/mcp` | MCP Streamable HTTP |
+| `GET /healthz` | Public liveness check with process status and version |
+| `GET /docs`, `GET /redoc`, `GET /openapi.json` | Swagger UI, ReDoc and the OpenAPI schema, public by default |
 
-To search arXiv by title, send
-`{"query":"ti:\"Attention Is All You Need\"","domain":"paper","providers":["arxiv"]}`
-to `POST /search`. For `/fetch`, use an arXiv `/abs/` or `/html/` URL. Full-text extraction
-requires an HTML version of the paper. The built-in fetcher does not parse PDFs.
+`/search`, `/fetch`, `/sources` and `/mcp` share [`server.user_password` in YAML](souwen.example.yaml). The process environment variable `SOUWEN_USER_PASSWORD` overrides YAML.
+
+| Password setting | `user_auth` | Access |
+|---|---|---|
+| Unset or YAML `~` | `unset (access denied)` | Requests return 401 |
+| Nonempty password | `set` | Send `Authorization: Bearer <password>` or `X-SouWen-Token: <password>`. The latter takes precedence if both are present |
+| Explicit empty string `""` | `open` | Requests without credentials are allowed. Invalid credentials still return 401 |
+
+`/`, `/healthz` and the documentation routes do not check this password. To disable all three documentation routes, set `server.expose_docs` to `false` in YAML or set `SOUWEN_EXPOSE_DOCS=false` and restart. The root then returns service information as JSON.
+
+In a second terminal with the same nonempty password, check liveness and list the configured sources.
+
+```bash
+curl -fsS http://127.0.0.1:8000/healthz
+printf 'Authorization: Bearer %s\n' "${SOUWEN_USER_PASSWORD:?Set the server password first}" |
+  curl -fsS -H @- http://127.0.0.1:8000/sources
+```
+
+To search arXiv by title, try this JSON body with `POST /search` in Swagger UI.
+
+```json
+{"query":"ti:\"Attention Is All You Need\"","domain":"paper","providers":["arxiv"]}
+```
 
 For per-source diagnostics, add `"diagnostics": true` to `POST /search`. Each entry in
 `provider_outcomes` gives the number of items returned by that source before merging,
 or an error code such as `rate_limited`. The field is omitted by default.
 
-Each `/fetch` request returns up to 200,000 characters. Pass `next_start` as `start`
+For `POST /fetch`, use an arXiv `/abs/` or `/html/` URL. Full-text extraction requires an HTML version of the paper. The built-in fetcher does not parse PDFs.
+
+Set `max_chars` to return up to 200,000 characters per request. Pass `next_start` as `start`
 until it is `null`. `total_chars` counts retrieved text, up to 1,000,000 characters.
 The optional `"truncated": true` flag indicates that part of the original was unavailable.
 A `wayback` entry in `sources` identifies an archived snapshot.
 
-Auth: set `user_password` (env `SOUWEN_USER_PASSWORD`) and send
-`Authorization: Bearer <password>` or `X-SouWen-Token`. Unset or invalid credentials
-get 401 (fail-closed); set `user_password` to an empty string `""` to open the
-endpoint explicitly.
-
 ## Python
 
+After [installing the Python library](#install--deploy), save this as `example.py` and run `python example.py`. Both async functions return formatted text. For structured results, use the CLI with `--json` or the HTTP API.
+
 ```python
+import asyncio
+
 from souwen import search, fetch
 
-results = await search("attention is all you need", domain="paper", limit=8)
-page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
+
+async def main():
+    results = await search("attention is all you need", domain="paper", limit=8)
+    print(results)
+    page = await fetch("https://arxiv.org/abs/1706.03762", max_chars=20000)
+    print(page)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
 ## Node.js and TypeScript
 
-The [Node.js SDK](typescript/README.md) runs inside a Node.js 22+ server process and searches Crossref, OpenAlex, IETF and GitHub. It needs no Python runtime or separate service. Once a version is released, npm can install the `.tgz` directly from GitHub Releases. For development, build the archive locally. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
+The [Node.js SDK](typescript/README.md) runs inside a Node.js 22+ server process and searches Crossref, OpenAlex, IETF and GitHub. It needs no Python runtime or separate service. Install the `.tgz` from the [v3.3.0 release](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0) with npm, or build it locally for development. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
 
 ## Install & deploy
 
-Install the option you need in a virtual environment. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0).
-
-To install the base package from source, run `python -m pip install .` at the repository root.
+In a Python 3.10+ virtual environment, set `wheel_url` and choose one install command for your use case. Add the last command if you need browser rendering. Find packages and checksums on [GitHub Releases](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.3.0). To install the base package from source, run `python -m pip install .` at the repository root.
 
 ```bash
 wheel_url="https://github.com/BlueSkyXN/SouWen/releases/download/v3.3.0/souwen-3.3.0-py3-none-any.whl"
@@ -147,16 +172,23 @@ python -m pip install "souwen[tls,web] @ ${wheel_url}"          # Python library
 python -m pip install "souwen[mcp,tls,web] @ ${wheel_url}"      # stdio MCP
 python -m pip install "souwen[server,tls,web,robots,scraper] @ ${wheel_url}"  # HTTP service with /mcp
 python -m pip install "souwen[browser] @ ${wheel_url}" && playwright install chromium  # optional browser egress
-
-docker build -t souwen . && docker run -p 49265:49265 -e SOUWEN_USER_PASSWORD=... souwen
 ```
+
+The Docker image includes WARP components and Chromium. Build it at the repository root and export a nonempty password in the current shell before running it. This example publishes port `49265` on the local machine only.
+
+```bash
+docker build -t souwen .
+: "${SOUWEN_USER_PASSWORD:?Export a nonempty server password first}" &&
+  docker run --rm -p 127.0.0.1:49265:49265 -e SOUWEN_USER_PASSWORD souwen
+```
+
+[Docker Compose](docker-compose.yml) passes values from `.env` into the container environment, overriding YAML in the container. If you used an earlier template, check for `SOUWEN_USER_PASSWORD=`. An empty value allows anonymous access. Set a nonempty password or remove the variable to use the password from YAML. For Hugging Face Spaces, see the [deployment guide](cloud/hfs/README.md) in Chinese.
 
 ## Configuration
 
-Zero-key sources run with no configuration. `souwen.example.yaml` is the full template:
-search candidate order (`search_defaults`, refreshed from the census), WARP modes
-(wireproxy / usque / external), and per-source settings for activation, proxies and
-credentials. Omit `search_defaults` to follow future defaults. When the entire YAML
+The CLI and Python can use sources that require no key without configuration. See the [YAML example](souwen.example.yaml) and [environment example](.env.example) for source order, proxies and credentials. The `[web]` extra adds article extraction. The `[server]` extra provides the HTTP service.
+
+Omit `search_defaults` to follow future defaults. When the entire YAML
 candidate table matches a previous template with an empty `images` entry, SouWen
 uses the current defaults without rewriting the file. Custom lists retain their order.
 The retired `semantic_scholar` entry in a paper list is skipped with a warning.
@@ -185,6 +217,9 @@ GitHub Actions runs the zero-key census in the root image on Sundays and on push
 to compare the six core domains, successful fetches and archived pages with WARP on and off.
 Download `census-summary` for JSON and Markdown. A direct fallback is marked `UNVERIFIED`
 when WARP cannot connect. The [source table](docs/sources.md) identifies its commit and run.
+
+To investigate a source, [compare multiple runs locally](docs/architecture.md#按需对比来源) and review changes in success rates and consecutive failures separately for each WARP setting.
+
 Releases require both runs to pass at least 9 of 10 searches in each core domain, fetch
 at least 24 of 30 pages and complete a long-page continuation check. A failed WARP
 connection blocks publication. Disabled and unconfigured sources are marked `SKIP`.

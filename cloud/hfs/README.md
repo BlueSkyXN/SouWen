@@ -8,111 +8,49 @@ app_port: 49265
 pinned: false
 ---
 
-# SouWen 搜文 — Information Retrieval API
+# 在 Hugging Face Spaces 部署 SouWen
 
-面向 AI Agent 的 target-only Search、LLM Search 与 Fetch API 服务。
+SouWen 3.x 在一个服务进程中提供 [HTTP API](../../README.md#http-api) 和 MCP Streamable HTTP。浏览器默认打开 Swagger UI，适合查看接口和试发请求。搜索和抓取由客户端调用，服务配置由环境变量或 YAML 提供。
 
-## 在线预览
+## 配置 Space
 
-Space 仓库保持 `private=true`。当前 App domain 允许匿名读取 Panel shell、Swagger、OpenAPI
-和 probes；Data/Admin API 仍要求 SouWen application credential，且 production 不开启
-`SOUWEN_ADMIN_OPEN`。根 App 当前跳转到 Swagger，产品界面请使用 Panel 直达链接。
+选择 Docker SDK，应用端口设为 `49265`。镜像已包含 Chromium 和 WARP 组件。浏览器渲染由服务进程按需调用，WARP 默认关闭。
 
-| Workspace | 直达链接 | 最低角色 |
+| 位置 | 配置项 | 用途 |
 |---|---|---|
-| Login | <https://blueskyxn-souwen.hf.space/panel#/login> | 无 |
-| Search | <https://blueskyxn-souwen.hf.space/panel#/search> | user |
-| LLM Search | <https://blueskyxn-souwen.hf.space/panel#/llm-search> | user |
-| Fetch | <https://blueskyxn-souwen.hf.space/panel#/fetch> | user |
-| Providers | <https://blueskyxn-souwen.hf.space/panel#/providers> | user |
-| Runtime | <https://blueskyxn-souwen.hf.space/panel#/runtime> | admin |
-| Settings | <https://blueskyxn-souwen.hf.space/panel#/settings> | admin |
-| Swagger | <https://blueskyxn-souwen.hf.space/docs> | 无 |
+| Space Secret | `SOUWEN_USER_PASSWORD` | 给数据接口和 `/mcp` 设置非空密码。也可在下方的 YAML 中设置 `server.user_password` |
+| Space Secret | `SOUWEN_CONFIG_B64` | 可选。将 [YAML 配置](../../souwen.example.yaml)按 UTF-8 编码后转成 Base64，启动脚本会解码为 `/app/souwen.yaml`，文件权限为 `0600` |
+| Space Variable | `SOUWEN_EXPOSE_DOCS` | 默认开启接口文档。设为 `false` 可关闭 `/docs`、`/redoc` 和 `/openapi.json` |
+| GitHub Actions Secret | `HFS_TOKEN` | 供部署工作流写入目标 Space 并请求重启 |
+| GitHub Actions Variable | `HFS_SPACE` | 目标 Space 的 `所有者/仓库名` |
 
-Panel 登录框接收 SouWen application token，不接收 HF write token。不要把 token 放进 URL、
-Issue、截图或日志。完整逐项验收见
-[HFS 在线预览指南](https://github.com/BlueSkyXN/SouWen/blob/main/docs/live-preview.md)。
+进程环境变量优先于 YAML。未配置密码时，`/search`、`/fetch`、`/sources` 和 `/mcp` 返回 401。**将密码显式设为空字符串会允许匿名调用这四个入口。** 要沿用 YAML 中的密码，请省略对应的环境变量。Base64 只改变编码，含凭据的配置应存入 Secret。
 
-## RC6 进程拓扑
+Space 的访问控制与 SouWen 的密码分开校验。若外层代理占用 `Authorization` 请求头，使用 `X-SouWen-Token` 传递 SouWen 密码。两种请求头同时存在时，SouWen 优先读取 `X-SouWen-Token`。部署用的 `HFS_TOKEN` 不用于调用搜索接口。
 
-HFS wrapper 只向外暴露 `49265`。`deploy/process/supervisor.py` 先在
-`127.0.0.1:49266` 启动 authenticated Browser Worker，并验证 contract/source/version/config/
-inventory readiness；成功后才启动 API。Worker token 每次启动生成，不写入配置、日志或探针。
-Worker 异常时 API health 可继续响应，但 `/readyz` 必须 fail closed；重启次数有上限。
+## 从指定提交部署
 
-## 端点
+1. 先确认目标 Space、可回退的源码提交和本次要部署的 40 位 Git 提交 SHA。选中的提交必须能从项目仓库获取。推送主分支和发布 GitHub Release 都不会自动部署 Space。
+2. 在 GitHub Actions 中手动运行 [image 工作流](../../.github/workflows/image.yml)，将提交 SHA 填入 `souwen_ref`。留空时使用本次工作流所选分支或标签对应的提交。此操作可能更新并重启目标 Space。
+3. 工作流先用根目录的 Dockerfile 构建镜像、检查 `/healthz` 并保存镜像附件。若缺少 `HFS_SPACE` 或 `HFS_TOKEN`，工作流会跳过同步和重启。检查日志中的同步结果，再到 Space 查看构建状态。
 
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/healthz`、`/health` | 同 handler 存活探针；回读 version/source/wrapper/rollout |
-| GET | `/readyz`、`/readiness` | 同 handler 就绪探针；聚合 API、Provider 与 Browser Worker |
-| GET | `/docs` | OpenAPI / Swagger UI 文档 |
-| GET | `/panel` | 管理面板 HTML；浏览器访问入口为 `/panel#/` |
-| GET | `/openapi.json` | OpenAPI schema |
-| GET | `/api/v1/whoami` | 当前 application role 与安全 feature projection |
-| POST | `/api/v1/search` | RC6 canonical Search |
-| POST | `/api/v1/llm-search` | RC6 canonical LLM Search；正式 promotion 必须配置并 live 验证 |
-| POST | `/api/v1/fetch` | RC6 canonical Fetch + private Browser Worker fallback |
-| GET | `/api/v1/providers` | RC6 Provider availability catalog |
-| GET | `/api/v1/admin/config` | 查看配置（需认证） |
-| GET | `/api/v1/admin/doctor` | 数据源健康检查（需认证） |
-| GET | `/api/v1/admin/ping` | Admin 认证存活检查（需认证） |
+同步时，工作流将[本目录的 Dockerfile](Dockerfile)和[仓库根目录的启动脚本](../../entrypoint.sh)写入 Space，另行生成 Space 首页。工作流把选定的 SHA 写入 `ARG SOUWEN_REF`，Space 构建时按该提交获取源码并核对版本。仓库里全零的默认值会使构建失败，手动构建时也需要提供有效的提交。
 
-## 当前 HFS settings ownership
+[CI 的 `hfs-image` 作业](../../.github/workflows/ci.yml)在独立容器中检查镜像、鉴权、HTTP、MCP、浏览器和 WARP，无需写入线上 Space。
 
-Candidate-pinned GitHub Actions 是唯一 settings writer。Space 当前只登记名称，不在仓库、
-Space card、日志或 evidence 中保存真实值：
+## 部署后核对
 
-| 类型 | 名称 | 所有权 / 用途 |
-|---|---|---|
-| Secret | `SOUWEN_ADMIN_PASSWORD` | read-only Admin application auth |
-| Secret | `SOUWEN_CONFIG_B64` | 完整 runtime YAML；包含 Data API 访问策略与 Provider 配置 |
-| Secret | `UNIAPI_API_KEY` | 已配置 LLM Search Provider 的环境引用 |
-| Variable | `SOUWEN_WRAPPER_SHA` | 当前 Space wrapper provenance；写入后立即 readback |
+先确认 Space 已运行新构建，并核对 Space 中 Dockerfile 的 `SOUWEN_REF` 与目标提交。应用返回的版本号可以相同，区分同版本的多次构建需要使用提交 SHA。
 
-`SOUWEN_USER_PASSWORD` 不是当前独立 Space Secret 名称；Data API credential 由
-`SOUWEN_CONFIG_B64` 对应的 runtime config 管理。`HF_TOKEN`、`HF_SPACE_READ_TOKEN` 和
-`SOUWEN_SMOKE_BEARER_TOKEN` 属于 GitHub `hf` environment，不是 Space settings。
+| 入口 | 预期结果 |
+|---|---|
+| `GET /healthz` | 返回 `status: ok` 和版本号。仅检查进程存活，来源能否访问需另测 |
+| `GET /` | 默认跳转到 `/docs`。关闭接口文档时返回 JSON 服务信息 |
+| `GET /sources` | 设置非空密码后，不带应用凭据应返回 401，携带正确凭据应返回来源清单 |
+| `POST /search` | 用 `{"domain":"paper","providers":["ietf"],"query":"RFC 8200"}` 检查返回条目的标题和链接 |
+| `POST /fetch` | 用 `{"url":"https://www.rfc-editor.org/rfc/rfc8200.txt","max_chars":1000}` 检查正文，按 `next_start` 续读 |
+| `/mcp` | 用 MCP 客户端初始化连接，列出 `search` 和 `fetch` 两个工具，再读取 `souwen://sources` 资源 |
 
-SouWen 采用当前 HFS v2.1 draft 的 `preview` / `primary` / `source` 分类（正式公开基线仍为
-v2.0）：没有 SouWen Bucket、`hfs-dist` object、Volume、seed 或 mounted config。
-`hfs-dev.toml` 声明根 `.env` 为 mode `0600` 的 env 事实源，并登记同为 gitignored、`0600` 的
-`local/credentials/souwen-hfs.yaml` 作为 `SOUWEN_CONFIG_B64` 的原始 YAML 事实源；Base64 不是
-唯一事实源。Registry 保持 registry-only；通用 `hf_space_sync.py` 不得 push、pull、prune 或改写
-这些 workflow-owned settings。
+若 `/mcp` 返回 421，核对代理转发的 Host 和平台注入的 `SPACE_HOST`。自定义 `server.mcp_allowed_hosts` 会替换默认列表，包括回环地址。浏览器请求携带 Origin 时，还需在 `server.mcp_allowed_origins` 中列出完整来源。
 
-## 部署与验收
-
-GitHub 上的 `HF Space CD` workflow 在 PR 和直接手动触发时只运行本地预检：SDK/Server
-contract、HF Space Docker 容器启动和 API surface smoke。合入或 push `main` 不会
-自动部署。只有当前 `main` 上的 central `release-candidate.yml` 在人工批准并显式设置
-`deploy_hfs=true` 后，才会同步本目录 wrapper、触发 Space factory rebuild，并在远端分
-`surface` / `capability` 两个 smoke job 执行部署后验收。
-
-`Dockerfile` 是 fail-closed 模板：仓库中的全零 `SOUWEN_REF` 不能直接构建。
-部署 workflow 会在临时 staging 目录把它替换为经验证的 40 位 candidate SHA，
-同步后再回读远端 Dockerfile。容器内 `/health` 与 `/readiness` 的
-`source_sha` 必须与该 SHA 完全一致；workflow 同时把实际 Space wrapper commit 写入
-`SOUWEN_WRAPPER_SHA` variable，探针 `wrapper_sha` 必须与 repo/runtime SHA 一致。Capability
-报告还必须证明 `rollout_mode=target`、非空 `config_revision`、`browser_worker=ready`，并真实执行
-Search、LLM Search 与 immutable Fetch；禁止回退到 floating `main`。
-
-部署后人工验收至少访问：
-
-- 管理面板：<https://blueskyxn-souwen.hf.space/panel#/>
-- API 文档：<https://blueskyxn-souwen.hf.space/docs>
-
-详细边界见
-[HFS CD 与验收](https://github.com/BlueSkyXN/SouWen/blob/main/docs/hf-space-cd.md)。正式
-promotion 的三项 capability live smoke 和 authenticated admin config/ping/doctor 都是 required。
-Secret 值在 Space 端 write-only，因此 settings sync 开始后的任一失败都会 fail closed pause，
-等待人工从获批 Secret source 恢复；不会运行“旧 wrapper + 新/部分 settings”。
-
-`v2.0.0rc6` 是当前 source/release candidate；只有 central release workflow 成功后，其 tag 与
-GitHub prerelease 才构成 immutable-by-policy Release baseline。HFS 必须部署该次发布的 exact
-source；应通过 health/readiness source SHA、Space repo/runtime/wrapper SHA 和 exact-source
-release evidence 判断当前部署，不能只看 package version。
-
-## 源码
-
-- 项目仓库：<https://github.com/BlueSkyXN/SouWen>
+若需要回退，选择上一次验证过的源码 SHA 重新运行部署流程，逐项复核。该流程只同步构建文件和首页，Space 的设置与 Secret 需要单独核对。

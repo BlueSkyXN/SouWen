@@ -2,7 +2,8 @@
 # 复制为 souwen.yaml 并填入实际值即可使用
 # 也可放置于 ~/.config/souwen/config.yaml 作为全局配置
 #
-# 优先级：环境变量 > ./souwen.yaml > ~/.config/souwen/config.yaml > .env > 默认值
+# 优先级：命令行选项 > 进程环境变量 > 选中的 YAML > 当前目录的 .env > 默认值。
+# 未指定路径时，在上述两个位置依次查找，只读取首个找到的文件。
 
 # ===== 论文数据源配置 =====
 # 学术论文搜索相关的 API 密钥和邮箱配置
@@ -83,9 +84,10 @@ general:
 # ===== 服务器配置 =====
 # SouWen API 服务器运行参数
 server:
-  # 用户密码（保护 Data API；Bearer Token 即此密码）
+  # /search、/fetch、/sources 和 /mcp 共用此密码。~ 拒绝访问，"" 允许匿名访问。
+  # 使用非空密码时，通过 Authorization: Bearer 或 X-SouWen-Token 传入。
+  # 进程环境变量 SOUWEN_USER_PASSWORD 会覆盖此处的值，包括显式空字符串。
   user_password: ~
-  # user_password 设为空字符串（""）表示开放 Data API
   # /mcp 允许的 Host。留空时使用回环地址和部署环境提供的 SPACE_HOST。
   # 显式配置会替换默认列表。填写反代实际转发的 Host，例如 ["proxy.example.com"]。
   # 带端口的 Host 应写出端口，也可用 "proxy.example.com:*" 匹配该主机的任意端口。
@@ -102,25 +104,14 @@ server:
   # 未部署反向代理时保持空列表即可。
   # 示例: ["10.0.0.0/8", "172.16.0.0/12", "127.0.0.1"]
   trusted_proxies: []
-  # 是否暴露 /docs、/redoc、/openapi.json；生产建议设为 false
+  # 开启时 / 跳转至 /docs，/docs、/redoc 和 /openapi.json 可匿名访问。
+  # 关闭时 / 返回服务信息。/healthz 始终可匿名访问。
   expose_docs: true
 
 # ===== WARP 代理配置 =====
-# 内嵌 Cloudflare WARP 代理（Docker 部署专用）
-# 支持 wireproxy (用户态, 全平台)、usque (MASQUE) 和 external (外部代理)；
-# kernel / warp-cli 模式需要特权，已删除（SPEC 5.7）
-# 也可通过环境变量 WARP_ENABLED / WARP_MODE / WARP_SOCKS_PORT / WARP_BIND_ADDRESS /
-# WARP_STARTUP_TIMEOUT / WARP_DEVICE_NAME / WARP_PROXY_USERNAME / WARP_PROXY_PASSWORD /
-# WARP_USQUE_CONFIG / WARP_USQUE_TRANSPORT / WARP_LICENSE_KEY / WARP_TEAM_TOKEN /
-# WARP_GOST_ARGS / WARP_EXTERNAL_PROXY / WARP_ENDPOINT / WARP_ENTRYPOINT_INIT 等控制
-#
-# Docker 启动行为:
-#   WARP_ENTRYPOINT_INIT=0 (默认): 跳过同步 shell 初始化，由 Python WarpManager 后台启动（推荐）
-#   WARP_ENTRYPOINT_INIT=1: 在 entrypoint.sh 中同步初始化 WARP（旧行为）
-#
-# 运行时组件安装:
-#   如果系统缺少 usque/wireproxy/wgcf，可通过 Web 面板或 API 动态安装到 /app/data/bin/
-#   设置 GH_PROXY 环境变量可通过镜像站下载（如 GH_PROXY=https://ghgo.xyz/）
+# 项目的 Docker 镜像预装 wgcf、wireproxy 和 usque。服务启动时按配置初始化 WARP。
+# auto 优先使用已配置的 external 代理，然后尝试 usque 和 wireproxy。
+# 也可用 SOUWEN_WARP_ENABLED、SOUWEN_WARP_MODE 等环境变量覆盖下列字段。
 warp:
   # 是否启用 WARP (默认关闭)
   warp_enabled: false

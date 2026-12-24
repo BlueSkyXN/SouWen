@@ -1,8 +1,7 @@
 # examples navigation card
 
 Type: Domain card.
-This directory contains runnable examples.
-Read the target example, `docs/python-api.md`, and public API tests before editing.
+The [Python example](../README.md#python) and [CLI guide](../docs/cli.md) show the supported entry points. Check the target example and [public import tests](../tests/test_import_surface.py) before editing.
 Read this card when changing examples or public API usage samples.
 
 ## Local invariants
