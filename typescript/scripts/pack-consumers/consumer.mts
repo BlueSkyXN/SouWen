@@ -16,6 +16,7 @@ const fetcher: ApiFetch = async (url, init) => fetch(url, init)
 const article: ExtractedArticle = { content: 'Synthetic summary' }
 const htmlExtractor: HtmlExtractor = async ({ signal }) => signal.aborted ? null : article
 let client: SouWen = new SouWen({
+  fetchDnsServers: ['2001:db8::53'] as const,
   timeoutMs: 8000, apiTransport: createFetchTransport(fetcher), htmlExtractor,
 })
 

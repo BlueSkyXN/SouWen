@@ -1,7 +1,6 @@
 # SouWen 架构概览
 
-SouWen 的核心动作是 `search` 与 `fetch`。命令行和 Python 可直接使用本地运行时，
-Agent Skill 调用 CLI。需要长连接或远程访问时，可单独安装 MCP 或 HTTP 服务。
+SouWen 的核心动作是 `search` 与 `fetch`。命令行和 Python 可直接使用本地运行时，Agent Skill 调用 CLI。需要长连接或远程访问时，可单独安装 MCP 或 HTTP 服务。[Node.js SDK](../typescript/README.md) 在宿主进程中独立运行，支持的来源和网络能力见[两端对照表](../typescript/compatibility.md)。
 
 <!-- BEGIN AUTO: REGISTRY SUMMARY -->
 **Provider v2 摘要**：Manifest Registry 从内置 package 发现 **41** 份 manifest、**41** 个 adapter。
@@ -10,6 +9,8 @@ Provider Manager 对 manifest、configuration、secret reference 和显式 facto
 <!-- END AUTO: REGISTRY SUMMARY -->
 
 ## 1. 分层与依赖方向
+
+### Python 运行时
 
 ```text
 Agent Skill → CLI     Python     可选服务（MCP / HTTP）
@@ -38,6 +39,12 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 - `common_runtime/egress/` 实现四级出口阶梯（下文第 3 节）；它不能反向依赖 modules 或
   具体源。
 - 依赖方向由 `scripts/ci/check_architecture_dependencies.py` 门禁执行。
+
+### Node.js 运行时
+
+`typescript/src/client.ts` 为每个实例保存超时、搜索健康状态和正文读取选项。搜索通过 `providers/index.ts` 选择已实现的固定 API，正文读取使用 `fetch/` 的独立连接。代理和自定义搜索传输只用于固定 API。读取公开网页时，SDK 逐跳校验 URL 和全部解析结果，把连接固定到通过校验的地址。宿主可用 `fetchDnsServers` 为该实例的网页读取指定可信 DNS。
+
+两端共享[检索样本](../tests/fixtures/parity/search/)，分别通过 Python 入口和安装后的 Node 包回放。修改共同来源时，同时检查参数、字段、计数、合并、限流和失败分类。只在一端支持的行为记录在差异表中。
 
 ## 2. Provider 与源声明
 
@@ -114,6 +121,27 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
 手动诊断时可以关闭 `require_pass`，保留上述结论并以警告结束。
 报告缺失或损坏、可用来源漏测、MCP 或浏览器验证失败、诊断程序错误始终会使任务失败。
 
+### 按需对比来源
+
+需要排查某个源时，在仓库根目录用 `gh` 的已有登录态读取运行日志。下面第一条导入两次主分支体检，第二条补入最新一次已完成的主分支体检，第三条只用本地记录重新计算。
+
+```bash
+python3 tools/source_history.py --run-id 50672533064 --run-id 50994495995
+python3 tools/source_history.py --latest
+python3 tools/source_history.py
+```
+
+在 `local/source-history/history.md` 查看结果。输入为同一次运行的两个出口日志、汇总日志和对应提交的固定样本。工具核对镜像提交、WARP 状态、样本顺序和来源计数，只在本地保存结构化记录。日志过期、校验失败或 WARP 回退时，保留上一次结果。需要比较不同版本时，用 `--directory` 将发布记录与日常记录分开。
+
+有效率按同一出口的有效样本数除以受测样本数计算，跳过项不进分母。连续失败只统计已导入的相邻运行，同一次运行重试时只取最后一次。样本变更、来源缺测或跳过都会中断连续计数。遇到单侧失败，先复测线路和限流；两侧都失败时，检查上游响应和解析，再决定修复、调整顺序或退役。对比结果不自动修改来源或发布门槛。
+
+更新[来源状态表](sources.md)时，选择和当前来源目录匹配的一次完整记录。例如，以下命令从 v3.3.0 的运行生成两个出口的明细。
+
+```bash
+python3 tools/source_history.py --directory local/source-history/releases --run-id 50994801020
+python3 tools/gen_sources_doc.py --snapshot local/source-history/releases/run-50994801020-1.json --write docs/sources.md
+```
+
 <!-- BEGIN AUTO: CROSS-DOMAIN FETCH SOURCES -->
 以下 package 通过独立 adapter 提供多个公开能力：
 
@@ -129,8 +157,8 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
    在源的 `source.py` 声明对应的可选钩子。
 2. 为解析函数补真实响应夹具测试（`tests/fixtures/`）。
 3. 在 `scripts/census/queries.json` 的 `sources` 里登记该源，让体检覆盖它。
-4. 跑 `pytest`、`gen_docs --check`、架构与残留门禁；push 后由 census 验证真实可用性，
-   连续 FAIL 会被删除——本仓库不保留没验证过能用的源。
+4. 同步来源说明、自动生成的数据源清单和 TypeScript 能力分类。两端共有的来源要补充共享样本。
+5. 运行下列检查，并用对应提交的体检核对实际可用性。连续失败按上述流程复查后处理。
 
 ## 7. 验证护栏
 
@@ -140,6 +168,6 @@ MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars,
 - `python3 scripts/ci/check_no_legacy_terms.py`
 - `python3 scripts/ci/check_architecture_dependencies.py`
 - 推送 `main` 或 `agent-first` 触发 `census.yml`。手动指定 SHA 时，构建前会核对所选 ref 的提交。
-- PR 由 `ci.yml` 运行基础检查。打包或版本相关改动另测安装包。推送版本标签时，
-  `release.yml` 验证同一提交的 CI、Python 包、五个平台的单文件 CLI 和双出口体检。全部通过后发布 GitHub Release。
+- 在 `typescript/` 运行 `npm run typecheck`、`npm test` 和 `npm run test:pack`。CI 对比 Node 22、24、26 的包内容，分别验证默认安装与可选插件。勾选 `sdk_live` 的手动 CI 才会测试 SDK 外网访问。
+- PR 由 `ci.yml` 运行基础检查，打包或版本相关改动另测安装包。版本标签触发 `release.yml`，验证同一提交的 CI、Python 包、五个平台的单文件 CLI 和双出口体检。发行流程复用该次 CI 验证的 Node 22 归档，核对版本、提交和全部附件摘要后发布 GitHub Release。线上 Space 部署由 `image.yml` 单独触发。
 - 各平台从同一份 wheel 编译 CLI。Nuitka 按版本、平台和 wheel 内容区分缓存。验收在独立目录运行，核对来源清单、Skill、真实搜索、计数与抓取，随后汇总构建摘要。

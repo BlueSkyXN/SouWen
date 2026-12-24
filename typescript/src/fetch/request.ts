@@ -21,14 +21,16 @@ function unsupported(): never {
 }
 
 /** 不指定 agent；Node 的 agent:false 会创建新 Agent，绕开这里的 createConnection。 */
-async function open(url: URL, signal: AbortSignal, checkTime: () => void): Promise<IncomingMessage> {
+async function open(
+  url: URL, signal: AbortSignal, checkTime: () => void, dnsServers?: readonly string[],
+): Promise<IncomingMessage> {
   const secure = url.protocol === 'https:'
   const request = secure ? httpsRequest : httpRequest
   if (typeof request !== 'function' || typeof (secure ? connectTLS : connect) !== 'function'
     || (secure && typeof checkServerIdentity !== 'function')) {
     throw new SouWenError('unsupported_capability', 'Direct socket connections are unavailable.')
   }
-  const { host, address } = await resolveTarget(url)
+  const { host, address } = await resolveTarget(url, signal, dnsServers)
   // 取消等待系统 DNS 后，迟到的解析结果不能启动连接。
   checkTime()
   const port = secure ? 443 : 80
@@ -114,11 +116,13 @@ async function readBody(response: IncomingMessage, signal: AbortSignal): Promise
   return Buffer.concat(chunks, decoded)
 }
 
-export async function download(initial: URL, signal: AbortSignal, checkTime: () => void) {
+export async function download(
+  initial: URL, signal: AbortSignal, checkTime: () => void, dnsServers?: readonly string[],
+) {
   let url = initial
   for (let hops = 0; ; hops++) {
     checkTime()
-    const response = await open(url, signal, checkTime)
+    const response = await open(url, signal, checkTime, dnsServers)
     try {
       checkTime()
       const status = response.statusCode ?? 0

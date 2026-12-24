@@ -151,9 +151,11 @@ souwen doctor --live --only arxiv --level direct --json
 配置值的优先级从高到低为命令行选项、环境变量、选中的 YAML、当前目录 `.env` 和默认值。
 未指定路径时优先读取 `./souwen.yaml`，其次是 `~/.config/souwen/config.yaml`。
 `doctor` 默认仅检查本地运行时。`optional_packages` 表示本机能找到哪些可选 Python 包。
-例如，`curl_cffi` 对应 `[tls]`，`trafilatura` 对应 `[web]`。能找到 Playwright 包时，
-浏览器出口仍需要可用的 Chromium。`--live` 才执行联网探测，`--only`、`--level` 和
+例如，`curl_cffi` 对应 `[tls]`，`trafilatura` 对应 `[web]`。浏览器出口还需要与当前 Playwright 版本匹配的 Chromium。升级后如果出现 `Executable doesn't exist`，在同一个 Python 环境中用 `python -m playwright install chromium` 安装匹配版本，再用 `souwen doctor --live --level browser --only baidu` 核对 `used_level` 和有效样本数。
+`--live` 才执行联网探测，`--only`、`--level` 和
 `--json-file` 仅用于联网模式。探测完成后检查报告内各源的 `outcome`。
+
+升级后如果 `config check` 提示未知字段，先用 `config path` 定位实际读取的文件，备份后对照当前版本的 [YAML 模板](../souwen.example.yaml) 检查。只注释确认不再使用的字段，保留自定义候选顺序和凭据，再执行 `config check`。普通命令可能忽略旧字段，严格检查会单独指出配置问题。
 
 ## 指定出站网卡、源 IP、DNS 和 Hosts
 

@@ -33,7 +33,7 @@ const redirect = (target: string) => reply('', 'text/plain', ['Location: ' + tar
 function offline(
   t: TestContext,
   replies: (Buffer | null)[] = [],
-  options: Pick<SouWenOptions, 'htmlExtractor' | 'timeoutMs'> = {},
+  options: Pick<SouWenOptions, 'htmlExtractor' | 'timeoutMs' | 'fetchDnsServers'> = {},
 ) {
   const fallback = t.mock.method(net.Socket.prototype, 'connect', () => {
     throw new Error('unexpected socket attempt')
@@ -139,6 +139,79 @@ test('P13 validates public IP literals directly and omits IP-based SNI', async (
   assert.equal(lookup.mock.callCount(), 0)
   assert.deepEqual(calls.map(({ options }) => [options.host, options.servername]), [[address, undefined], [ipv6, undefined]])
   assert.match(calls[1]!.request, /Host: \[2606:4700:4700::1111\]/)
+})
+
+test('fetchDnsServers accepts only a trusted list of IPs and never enables fetch', async () => {
+  for (const servers of [null, '1.1.1.1', [], Array(1), [''], [1], ['a.example'], ['1.1.1.1:53'], ['fe80::1%en0']]) {
+    assert.throws(() => new SouWen({ fetchDnsServers: servers as string[] }), { code: 'invalid_request' })
+  }
+  const client = new SouWen({ fetchDnsServers: [address, ipv6] })
+  await assertRejectsCode(client.fetch({ url }), 'unsupported_capability')
+})
+
+test('P13 resolves both families per redirect with an isolated resolver and pins the actual socket', async (t) => {
+  const servers = [address, ipv6]
+  const { client, calls, lookup } = offline(t, [redirect('https://b.example/next'), reply('ok')], { fetchDnsServers: servers })
+  servers[0] = '8.8.8.8'
+  const set = t.mock.method(dns.Resolver.prototype, 'setServers', () => {})
+  const v4 = t.mock.method(dns.Resolver.prototype, 'resolve4', async (host: string) => {
+    if (host === 'b.example') throw Object.assign(new Error(), { code: 'ENODATA' })
+    return [address]
+  })
+  const v6 = t.mock.method(dns.Resolver.prototype, 'resolve6', async () => [ipv6])
+  assert.equal((await client.fetch({ url })).content, 'ok')
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.equal(set.mock.callCount(), 2)
+  assert.notEqual(set.mock.calls[0]!.this, set.mock.calls[1]!.this)
+  for (const call of set.mock.calls) assert.deepEqual(call.arguments[0], [address, ipv6])
+  for (const mock of [v4, v6]) {
+    assert.deepEqual(mock.mock.calls.map(c => c.arguments[0]), ['example.org', 'b.example'])
+  }
+  assert.deepEqual(calls.map(c => [c.options.host, c.options.servername]), [[address, 'example.org'], [ipv6, 'b.example']])
+  assert.match(calls[1]!.request, /Host: b\.example/)
+})
+
+test('P13 fake, private, mixed or incomplete DNS results never trigger a connection or fallback', async (t) => {
+  const { client, calls, lookup } = offline(t, [redirect('/next')], { fetchDnsServers: [address] })
+  const v4 = t.mock.method(dns.Resolver.prototype, 'resolve4', async () => [address])
+  const v6 = t.mock.method(dns.Resolver.prototype, 'resolve6', async () => [ipv6])
+  v4.mock.mockImplementationOnce(async () => ['198.18.0.7'])
+  await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  v6.mock.mockImplementationOnce(async () => [ipv6, 'fd00::1'])
+  const mixed = await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  assert.match(mixed.message, /A and AAAA/)
+  assert.doesNotMatch(mixed.message, /fd00|example\.org/)
+  v6.mock.mockImplementationOnce(async () => { throw Object.assign(new Error('private detail'), { code: 'ETIMEOUT' }) })
+  const error = await assertRejectsCode(client.fetch({ url }), 'provider_unavailable')
+  assert.doesNotMatch(error.message, /private detail/)
+  v4.mock.mockImplementationOnce(async () => [address, '127.0.0.1'], 4)
+  await assertRejectsCode(client.fetch({ url }), 'policy_blocked')
+  assert.equal(calls.length, 1)
+  assert.equal(lookup.mock.callCount(), 0)
+  lookup.mock.mockImplementationOnce(async () => answers('198.19.3.4'))
+  const blocked = await assertRejectsCode(new SouWen({ allowPublicFetch: true }).fetch({ url }), 'policy_blocked')
+  assert.match(blocked.message, /fetchDnsServers/)
+  assert.equal(v4.mock.callCount(), 5)
+})
+
+test('cancellation and deadline stop private resolver queries before late answers can connect', async (t) => {
+  const { client, calls } = offline(t, [], { fetchDnsServers: [address], timeoutMs: 400 })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let release!: (addresses: string[]) => void
+  t.mock.method(dns.Resolver.prototype, 'resolve4', () => new Promise<string[]>(resolve => { release = resolve }))
+  t.mock.method(dns.Resolver.prototype, 'resolve6', async () => [ipv6])
+  const cancel = t.mock.method(dns.Resolver.prototype, 'cancel', () => {})
+  for (const code of ['cancelled', 'deadline_exceeded']) {
+    const caller = new AbortController()
+    const pending = client.fetch({ url, signal: caller.signal })
+    if (code === 'cancelled') caller.abort()
+    else t.mock.timers.tick(400)
+    await assertRejectsCode(pending, code)
+    release([address])
+    await setImmediate()
+  }
+  assert.equal(cancel.mock.callCount(), 2)
+  assert.equal(calls.length, 0)
 })
 
 test('P13 a private redirect or a changed answer never reaches a second socket', async (t) => {

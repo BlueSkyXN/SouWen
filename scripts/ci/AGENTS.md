@@ -2,7 +2,7 @@
 
 Type: Guardrail card.
 This directory contains deterministic CI helper gates and the local profile runner.
-Read `run_profile.py`, `check_no_legacy_terms.py`, `.github/workflows/v2-ci.yml`, and `docs/testing.md` first.
+Read the affected workflow under `.github/workflows/`, the helper and its tests first. For census and release checks see `docs/architecture.md` and `.github/AGENTS.md`.
 Read this card for CI profile runner semantics, helper gates, deterministic report behavior or CI command changes.
 
 ## Why this is high-risk
@@ -15,6 +15,7 @@ Read this card for CI profile runner semantics, helper gates, deterministic repo
 
 - Confirm whether the behavior belongs in pytest, a CI profile, a functional script or a workflow step.
 - New profiles must be discoverable by `--list-profiles` and covered by tests.
+- A missing or inconsistent report must fail verification. Keep network thresholds independent of historical comparisons and retain diagnostics on failures.
 - Keep write behavior explicit; check/list modes should not mutate repository files.
 
 ## Do not
