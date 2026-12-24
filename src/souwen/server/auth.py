@@ -1,13 +1,7 @@
-"""SouWen 服务端认证
+"""校验 /search、/fetch、/sources 和 /mcp 的用户凭据。
 
-提供 Bearer Token 认证（user 凭据校验）。
-上游代理占用 Authorization 头时，也接受 X-SouWen-Token 作为应用层凭据。
-
-说明:
-    - 认证基于 ``server.user_password``（环境变量 ``SOUWEN_USER_PASSWORD``）。
-    - 未配置用户密码时 Data API 保持开放；一旦配置，所有请求必须携带有效 Token。
-    - 三级角色（Guest/User/Admin）与管理端点已在 agent-first 线移除；
-      本模块只保留 user 凭据校验，且校验行为与移除前的 user 路径一致。
+server.user_password 未配置时拒绝访问，显式空字符串才允许匿名请求。
+非空密码通过 Bearer 或 X-SouWen-Token 传入，后者优先。无效凭据始终返回 401。
 """
 
 from __future__ import annotations

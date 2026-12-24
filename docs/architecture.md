@@ -1,6 +1,6 @@
 # SouWen 架构概览
 
-SouWen 的核心动作是 `search` 与 `fetch`。命令行和 Python 可直接使用本地运行时，Agent Skill 调用 CLI。需要长连接或远程访问时，可单独安装 MCP 或 HTTP 服务。[Node.js SDK](../typescript/README.md) 在宿主进程中独立运行，支持的来源和网络能力见[两端对照表](../typescript/compatibility.md)。
+SouWen 的核心动作是 `search` 与 `fetch`。命令行和 Python 直接使用本地运行时，Agent Skill 调用 CLI。MCP 宿主可启动本地 stdio 子进程，远程客户端可连接 HTTP 服务。[Node.js SDK](../typescript/README.md) 在宿主进程中独立运行，支持的来源和网络能力见[两端对照表](../typescript/compatibility.md)。
 
 <!-- BEGIN AUTO: REGISTRY SUMMARY -->
 **Provider v2 摘要**：Manifest Registry 从内置 package 发现 **41** 份 manifest、**41** 个 adapter。
@@ -42,7 +42,7 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 
 ### Node.js 运行时
 
-`typescript/src/client.ts` 为每个实例保存超时、搜索健康状态和正文读取选项。搜索通过 `providers/index.ts` 选择已实现的固定 API，正文读取使用 `fetch/` 的独立连接。代理和自定义搜索传输只用于固定 API。读取公开网页时，SDK 逐跳校验 URL 和全部解析结果，把连接固定到通过校验的地址。宿主可用 `fetchDnsServers` 为该实例的网页读取指定可信 DNS。
+`typescript/src/client.ts` 为每个实例保存超时、搜索健康状态和正文读取选项。搜索通过 `providers/index.ts` 选择已实现的固定 API，正文读取使用 `fetch/` 的独立连接。代理和自定义搜索传输只用于固定 API。读取公开网页时，SDK 逐跳校验 URL 和全部解析结果，把连接固定到通过校验的地址。源码构建还支持用 [`fetchDnsServers`](../typescript/README.md#在-fake-ip-网络中读取网页) 为单个实例的网页读取指定可信 DNS，v3.3.0 发行包尚未包含该选项。
 
 两端共享[检索样本](../tests/fixtures/parity/search/)，分别通过 Python 入口和安装后的 Node 包回放。修改共同来源时，同时检查参数、字段、计数、合并、限流和失败分类。只在一端支持的行为记录在差异表中。
 
@@ -60,7 +60,7 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 
 可选钩子让源目录之外的组合根不必按源 id 写分支：`resolve_configuration`（自定义配置
 解析）、`site_handler_matches`（抓取站点处理器）、`FALLBACK_ORDER` /
-`FALLBACK_REQUIRES_OPT_IN`（最后兜底顺序）、`READINESS_REQUIRED`（就绪探针必须项）、
+`FALLBACK_REQUIRES_OPT_IN`（最后兜底顺序）、`READINESS_REQUIRED`（运行时内部就绪检查的必选项）、
 `SELF_HOSTED_CONFIG_FIELD`（自建实例的地址字段）。
 
 `providers/catalog.py` 按目录发现 `source.py`，进程内复用只读的声明表。
@@ -96,11 +96,16 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 
 ## 4. MCP 与 HTTP API
 
-MCP 恰好两个工具：`search(query, domain, limit)`、`fetch(url, max_chars, start)`；源清单
-走 `souwen://sources` 资源。HTTP 侧是 `POST /search`、`POST /fetch`、`GET /sources`、
-`GET /healthz` 与 `/mcp`（streamable HTTP）。鉴权是 fail-closed：配置了
-`user_password` 之后全部入口要求 Bearer token，缺少或错误的凭据一律 401；
-显式把 `user_password` 留空是刻意的"开放部署"，此时不校验（既有语义，不放宽）。
+[MCP 服务](../src/souwen/server/mcp_server.py)提供 `search(query, domain, limit)` 和 `fetch(url, max_chars, start)` 两个工具。`souwen://sources` 资源报告当前配置下的来源可用性。`souwen mcp` 使用 stdio，由宿主启动本地进程。`souwen serve` 在同一进程中提供 HTTP API 和 MCP Streamable HTTP，浏览器渲染也由该进程按需调用。
+
+| 入口 | 实现与访问范围 |
+|---|---|
+| `POST /search`、`POST /fetch`、`GET /sources` | [FastAPI 路由](../src/souwen/server/agent_api.py)通过依赖注入执行用户鉴权和限流 |
+| `/mcp` | ASGI 子应用通过 `McpAuthMiddleware` 校验相同的用户凭据，MCP 传输层另行校验 Host 和 Origin |
+| `GET /healthz`、`GET /` | 无需应用凭据。前者只检查进程存活，后者默认重定向到 `/docs` |
+| `/docs`、`/redoc`、`/openapi.json` | [应用启动](../src/souwen/server/app.py)时按 `server.expose_docs` 注册，默认允许匿名访问。关闭后三个入口均不可用，根路径返回 JSON |
+
+[用户鉴权](../src/souwen/server/auth.py)区分三种配置。缺省或 YAML 的 `~` 拒绝访问。非空密码接受 Bearer 或 `X-SouWen-Token`，后者优先。显式空字符串允许不带凭据的请求，携带无效凭据仍返回 401。配置示例见 [HTTP API](../README.md#http-api)，反向代理下的接入和验证见 [Space 部署指南](../cloud/hfs/README.md)。
 
 ## 5. 体检与判定
 
@@ -165,6 +170,7 @@ python3 tools/gen_sources_doc.py --snapshot local/source-history/releases/run-50
 - `ruff check src tests scripts tools && ruff format --check src tests scripts tools`
 - `python3 -m pytest tests/ -q`
 - `python3 tools/gen_docs.py --check`
+- `python3 tools/check_markdown_links.py`
 - `python3 scripts/ci/check_no_legacy_terms.py`
 - `python3 scripts/ci/check_architecture_dependencies.py`
 - 推送 `main` 或 `agent-first` 触发 `census.yml`。手动指定 SHA 时，构建前会核对所选 ref 的提交。

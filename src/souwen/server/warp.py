@@ -1,7 +1,7 @@
 """SouWen WARP 代理运行时管理器
 
-提供从管理面板和 API 动态控制 Cloudflare WARP 代理的能力。
-支持 wireproxy、usque、external 模式（auto 在可用者间选择）。
+服务启动时按配置接管或启动 Cloudflare WARP 代理。
+auto 模式依次尝试已配置的 external 代理、可用的 usque 和 wireproxy。
 
 状态持久化通过 /run/souwen-warp.json 与 shell entrypoint 共享。
 """

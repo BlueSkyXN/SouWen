@@ -20,10 +20,7 @@ ARG SOUWEN_REPO=https://github.com/BlueSkyXN/SouWen.git
 ARG SOUWEN_REF
 ARG WGCF_VERSION=2.2.30
 ARG WIREPROXY_VERSION=1.1.2
-# usque: MASQUE/QUIC WARP 客户端。auto 候选链是 usque > wireproxy，但此前
-# _start_mode("usque") 调用的 _start_usque 方法在整个源码树里不存在——容器日志
-# 记录了 AttributeError 后回退 wireproxy 成功。装上二进制不等于补上启动路径，
-# 两条模式都必须真实可用，所以这里与根 Dockerfile 装同一套组件。
+# 与根镜像使用相同的 WARP 组件，供服务启动时选择可用的代理模式。
 ARG USQUE_VERSION=3.0.0
 
 ENV PORT=49265 \
@@ -34,7 +31,7 @@ ENV PORT=49265 \
     WARP_RUNTIME_BIN_DIR=/app/data/bin \
     TZ=Asia/Shanghai
 
-# 安装基础工具和原生 Browser Worker 所需的 Playwright Chromium 运行库
+# 安装基础工具和 Playwright Chromium 运行库。
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git ca-certificates curl tzdata \
         libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
@@ -86,9 +83,7 @@ RUN git init . \
 RUN pip install ".[server,mcp,tls,web,robots,scraper]" "playwright>=1.40" \
     && python -c "import curl_cffi; print('curl_cffi OK')"
 
-# Browser Worker 是 RC6 HFS 的必需进程。
-# libatomic1 是显式依赖对齐：与根镜像保持同一份声明，不依赖 base 镜像的传递依赖。
-# 本镜像此前没有声明它时 Chromium 也能渲染（它是传递依赖），所以这不是缺库修复。
+# 主服务通过 Playwright 调用 Chromium。先安装其 Node 驱动需要的 libatomic1。
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && playwright install --with-deps chromium \
