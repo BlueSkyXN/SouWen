@@ -218,13 +218,10 @@ test('string items invalidate the response even when the total is valid', async 
   await assertRejectsCode(client.search({ domain: 'paper', query: 'ok', providers: ['crossref'] }), 'invalid_upstream_response')
 })
 
-test('404 passes through to parsing like the Python client', async () => {
-  // Crossref 的 404 JSON 在 Python 中得到空成功；此处镜像。
+test('a 404 passed to the Crossref parser still requires a work list', async () => {
   const transport: ApiTransport = async () => jsonReply({ status: 'error' }, 404)
   const client = new SouWen({ apiTransport: transport })
-  const result = await client.search({ domain: 'paper', query: 'ok', providers: ['crossref'] })
-  assert.deepEqual(result.items, [])
-  assert.equal(result.meta.partial, false)
+  await assertRejectsCode(client.search({ domain: 'paper', query: 'ok', providers: ['crossref'] }), 'invalid_upstream_response')
 })
 
 test('single rate limit keeps retryAfterSeconds and pauses the source', async () => {

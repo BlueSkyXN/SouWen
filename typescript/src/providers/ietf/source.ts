@@ -39,7 +39,7 @@ function project(row: unknown, index: number): ProviderItem {
     identifiers: [{ scheme: 'ietf', value: name }],
     authors: [],
     year: null,
-    metadata: { resourceType: name.startsWith('rfc') ? 'rfc' : 'internet-draft' },
+    metadata: { resourceType: name.startsWith('rfc') ? 'rfc' : 'internet-draft', openAccess: true },
   }
 }
 

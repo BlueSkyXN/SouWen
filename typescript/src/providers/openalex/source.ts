@@ -170,7 +170,7 @@ export const openalexProvider: SearchProviderDeclaration = {
     return { url: `https://api.openalex.org/works?${params}`, headers: {}, mediaType: 'json' }
   },
   parseReply(reply) {
-    const { results = [], meta = {} } = jsonObject(reply)
+    const { results, meta = {} } = jsonObject(reply)
     const total = reportedCount(requireRecord(meta).count)
     if (!Array.isArray(results) || results.length > MAX_PAGE || (total !== null && total < results.length)) {
       throw new InvalidUpstreamError('invalid OpenAlex response')

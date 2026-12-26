@@ -58,6 +58,55 @@ test('mixed failures preserve the rate-limited source delay in detailed mode onl
   ])
 })
 
+test('HTTP 200 error objects cannot produce an empty successful search', async () => {
+  const fixture = loadSearchCases().find(c => c.case === 'P07-error-objects-with-http-200')!
+  const { transport } = fixtureTransport(fixture)
+  const client = new SouWen({ apiTransport: transport })
+  const error = await assertRejectsCode(client.search({ ...fixture.input, detailed: true }), 'provider_unavailable')
+  assert.deepEqual(error.failures, fixture.expectedFailures)
+})
+
+test('only valid source collections contribute results and counts', async () => {
+  const providers = ['crossref', 'openalex'] as const
+  for (const malformed of [null, ...providers]) {
+    const client = new SouWen({ apiTransport: async ({ provider }) => {
+      if (provider === malformed) return jsonReply(provider === 'crossref' ? { error: 'not available' } : { results: {} })
+      if (provider === 'crossref') {
+        const message = malformed
+          ? { items: [{ DOI: '10.1234/kept', title: ['Kept'] }] }
+          : { items: [], 'total-results': 0 }
+        return jsonReply({ message })
+      }
+      return jsonReply({ results: malformed ? [{ id: 'https://openalex.org/W1', title: 'Kept' }] : [] })
+    } })
+    const result = await client.search({ query: 'mixed', providers, detailed: true })
+    assert.deepEqual(result.meta.succeeded, providers.filter(p => p !== malformed))
+    assert.deepEqual(result.counts.map(row => row.provider), result.meta.succeeded)
+    assert.equal(result.meta.partial, malformed !== null)
+    assert.deepEqual(result.meta.failed.map(row => row.provider), malformed ? [malformed] : [])
+    assert.deepEqual(result.items.map(hit => hit.title), malformed ? ['Kept'] : [])
+    if (malformed) assert.deepEqual(result.items[0]!.sources, result.meta.succeeded)
+    assert.deepEqual(result.messages.map(m => m.code), [malformed ? 'partial_results' : 'no_results'])
+    if (!malformed) assert.deepEqual(result.counts.map(row => row.matched), [0, null])
+  }
+})
+
+test('IETF RFCs and Internet-Drafts expose the same open access metadata as Python', async () => {
+  const cases = loadSearchCases()
+  for (const [name, type] of [
+    ['P10-rfc-number-normalization', 'rfc'],
+    ['P10-draft-name-and-revision', 'internet-draft'],
+    ['P10-title-query-invalid-revision-falls-back-to-document', 'internet-draft'],
+  ] as const) {
+    const fixture = cases.find(c => c.case === name)!
+    const { transport } = fixtureTransport(fixture)
+    const result = await new SouWen({ apiTransport: transport }).search({ ...fixture.input, detailed: true })
+    const hit = result.items[0]!
+    assert.equal(hit.metadata.resourceType, type, fixture.case)
+    assert.equal(hit.metadata.openAccess, true, fixture.case)
+  }
+})
+
 test('incomplete upstream data and dropped rows are not confirmed empty pages', async () => {
   for (const [provider, body, code] of [
     ['github', { items: [], total_count: 12, incomplete_results: true }, 'incomplete_results'],

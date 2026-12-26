@@ -107,6 +107,8 @@ souwen search "optics" --provider openalex --year-from 2020 --language en --open
 | `counts[].status`、`relation` | `reported` 有上游数字，`unknown` 缺少可信数字，`unsupported` 未提供此统计。关系为精确值 `eq`、下界 `gte`、估计值 `estimate` 或 `null` |
 | `stats` | `received` 为各源本页条数之和，`unique` 为去重后条数，`duplicates = received - unique`，`returned` 为实际交付条数，`omitted = unique - returned`，`duration_ms` 为本次执行耗时 |
 
+Crossref 的 `message.items` 和 OpenAlex 的 `results` 必须是数组。`[]` 表示本页为空，字段缺失或类型错误则记为该来源失败，即使 HTTP 状态为 200。部分来源失败时，`counts` 只统计成功来源，`meta.partial` 为真。所有来源都失败时返回错误。
+
 在[离线样本](../tests/fixtures/parity/search/detailed.json)中，两个来源分别报告命中 7、11 条，本页各交回 2 条。4 条中有 1 条重复，剩下 3 条，受 `limit=2` 限制交付 2 条，另有 1 条未交付。两个来源覆盖范围可能重叠，不能把 7 和 11 加起来当作去重总量。
 
 `items[]` 包含 `id`、`rank`、`title`、`url`、`snippet`、`authors`、`year`、`identifiers` 和 `sources`。`metadata` 保留可核实的类型、自然语言、开放获取状态、引用量、期刊、出版方和发表日期。日期按来源精度保留年、年月或年月日。代码仓库的星标、分叉、编程语言、许可证、主题、更新时间和存档状态位于 `metadata.repository`。未知的标量保留 `null`，不直接透传源响应。
@@ -124,6 +126,8 @@ OpenAIRE 的 `id` 可使用小写 DOI，`identifiers` 另保留原站编号和 D
 ## 抓取与续读
 
 传入公开 HTTP(S) 地址 `url`，可指定一个抓取源 `provider`。从 `start=0` 开始，`max_chars` 默认 20,000，详细模式允许 1–200,000。CLI 对应 `--provider`、`--start` 和 `--max-chars`。位置和长度按 Unicode 码点计，包含非 BMP 字符时请直接使用 `next_start`。
+
+`builtin-fetch` 在详细模式下先去掉纯文本正文的首尾空白，再计算总长度和分页位置。Node 普通模式保留原始首尾空白，续读时请沿用同一模式。
 
 ```python
 async def read_pages(client, url):

@@ -240,7 +240,9 @@ class OpenAlexClient:
         resp = await self._client.get("/works", params=params)
         data: dict[str, Any] = resp.json()
 
-        results = [self._parse_work(w) for w in data.get("results", [])]
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ParseError("OpenAlex 未返回有效的论文列表")
+        results = [self._parse_work(w) for w in data["results"]]
         meta = data.get("meta", {})
 
         return SearchResponse(

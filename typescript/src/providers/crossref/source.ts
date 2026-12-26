@@ -268,15 +268,11 @@ function parseReply(reply: ApiReply, limit: number): ProviderPage {
     throw new InvalidUpstreamError('crossref returned a body that is not JSON')
   }
   if (!isPlainObject(data)) throw new InvalidUpstreamError('crossref returned a non-object JSON body')
-  const message: unknown = data['message'] === undefined ? {} : data['message']
+  const message = data['message']
   if (!isPlainObject(message)) throw new InvalidUpstreamError('crossref message is not an object')
 
   const total = normalizeTotal(message['total-results'])
   const rawItems = message['items']
-  // 与 Python 一致，缺字段、空串和空字典不会产生任何迭代项。
-  if (rawItems === undefined || rawItems === '' || (isPlainObject(rawItems) && isFalsy(rawItems))) {
-    return { items: [], total, totalRelation: null }
-  }
   if (!Array.isArray(rawItems)) {
     throw new InvalidUpstreamError('crossref items is not a list')
   }

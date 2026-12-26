@@ -260,6 +260,21 @@ test('shared detailed fetch matches the Python SDK, CLI and HTTP page', async (t
   assert.deepEqual(wireKeys({ ...page, stats, meta }), fixture.expected)
 })
 
+test('shared detailed fetch trims only outer plain text whitespace before paging', async (t) => {
+  const body = '  甲😀乙\n'
+  const { client } = offline(t, Array.from({ length: 5 }, () => reply(body)))
+  const options = { url, detailed: true, maxChars: 2 } as const
+  const first = await client.fetch(options)
+  assert.deepEqual([first.content, first.totalChars, first.nextStart, first.stats.returnedChars], ['甲😀', 3, 2, 2])
+  const last = await client.fetch({ ...options, start: first.nextStart! })
+  assert.deepEqual([last.content, last.start, last.nextStart, last.stats.returnedChars], ['乙', 2, null, 1])
+  const beyond = await client.fetch({ ...options, start: 4 })
+  assert.deepEqual([beyond.content, beyond.start, beyond.nextStart], ['', 3, null])
+  const compact = await client.fetch({ url, maxChars: 2 })
+  assert.deepEqual([compact.content, compact.totalChars, compact.nextStart], ['  ', 6, 2])
+  assert.equal((await client.fetch({ url, start: compact.nextStart! })).content, '甲😀乙\n')
+})
+
 test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {
   const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rate-limited.json')
   const fixture = JSON.parse(readFileSync(path, 'utf8'))

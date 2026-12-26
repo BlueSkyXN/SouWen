@@ -47,6 +47,7 @@ async def test_query_params_and_public_urls(httpx_mock, query, field, expected):
     }
     page = source._project(payload, 2, RequestContext(request_id="test"))
     assert page.page.total == 25
+    assert all(item.attributes.open_access is True for item in page.items)
     assert [str(item.url) for item in page.items] == [
         "https://www.rfc-editor.org/rfc/rfc8200.txt",
         "https://www.ietf.org/archive/id/draft-ietf-example-03.txt",

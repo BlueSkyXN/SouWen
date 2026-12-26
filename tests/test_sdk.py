@@ -695,9 +695,13 @@ async def test_repository_metadata_is_explicit_and_separate_from_natural_languag
 
 
 @pytest.mark.parametrize("entry", ["sdk", "cli", "http", "json"])
-def test_mixed_failure_preserves_delay_in_detailed_results(entry, httpx_mock, http, capsys):
+@pytest.mark.parametrize(
+    "case_name",
+    ["P07-mixed-failures-normalize-invalid-response", "P07-error-objects-with-http-200"],
+)
+def test_all_failed_sources_keep_their_errors(entry, case_name, httpx_mock, http, capsys):
     samples = json.loads((FIXTURE.parent / "multi-cases.json").read_text(encoding="utf-8"))
-    case = next(c for c in samples if c["case"] == "P07-mixed-failures-normalize-invalid-response")
+    case = next(c for c in samples if c["case"] == case_name)
     for exchange in case["exchanges"]:
         reply = exchange["response"]
         httpx_mock.add_response(
@@ -728,9 +732,55 @@ def test_mixed_failure_preserves_delay_in_detailed_results(entry, httpx_mock, ht
         error = json.loads(capsys.readouterr().err)
     assert error["code"] == case["expectedError"] and error["retry_after_seconds"] is None
     expected = case["expectedFailures"]
-    if entry != "json":
+    if entry != "json" and expected[1]["code"] == "rate_limited":
         expected[1]["retry_after_seconds"] = 25
     assert error["failed"] == expected
+
+
+@pytest.mark.parametrize("entry", ["sdk", "cli", "http"])
+@pytest.mark.parametrize("malformed", [None, "crossref", "openalex"])
+def test_search_collections_distinguish_empty_and_partial(
+    entry, malformed, httpx_mock, http, capsys
+):
+    responses = {
+        "crossref": {"message": {"items": [], "total-results": 0}},
+        "openalex": {"results": []},
+    }
+    if malformed == "crossref":
+        responses["crossref"] = {"error": "not available"}
+        responses["openalex"] = {"results": [{"id": "https://openalex.org/W1", "title": "Kept"}]}
+    elif malformed == "openalex":
+        responses["openalex"] = {"results": {}}
+        responses["crossref"] = {"message": {"items": [{"DOI": "10.1234/kept", "title": ["Kept"]}]}}
+    for provider, body in responses.items():
+        httpx_mock.add_response(url=re.compile(rf"https://api\.{provider}\.org/"), json=body)
+    request = {"query": "mixed", "providers": list(responses)}
+
+    async def native():
+        async with SouWen() as client:
+            return (await client.search(**request)).model_dump(mode="json")
+
+    if entry == "sdk":
+        data = asyncio.run(native())
+    elif entry == "cli":
+        data = from_cli(capsys, "search", "mixed", "--provider", "crossref,openalex")
+    else:
+        response = http.post("/search", json={**request, "detailed": True})
+        assert response.status_code == 200
+        data = response.json()
+    succeeded = [key for key in responses if key != malformed]
+    assert data["meta"]["succeeded"] == [c["provider"] for c in data["counts"]] == succeeded
+    assert data["meta"]["partial"] is (malformed is not None)
+    assert data["stats"]["received"] == data["stats"]["returned"] == len(data["items"])
+    if malformed:
+        assert [hit["title"] for hit in data["items"]] == ["Kept"]
+        assert data["items"][0]["sources"] == succeeded
+        assert [f["provider"] for f in data["meta"]["failed"]] == [malformed]
+        assert [m["code"] for m in data["messages"]] == ["partial_results"]
+    else:
+        assert not data["meta"]["failed"] and not data["items"]
+        assert [c["matched"] for c in data["counts"]] == [0, None]
+        assert [m["code"] for m in data["messages"]] == ["no_results"]
 
 
 @pytest.mark.parametrize("entry", ["sdk", "cli", "http"])

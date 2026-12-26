@@ -77,6 +77,8 @@ export async function fetchPublicPage(
     const response = await Promise.race([download(initial, signal, checkTime, dnsServers), aborted])
     checkTime()
     const retrievedAt = new Date().toISOString()
+    // 详细模式与 Python 按去掉首尾空白后的纯文本续读，普通模式保留原始偏移。
+    if (detailed && !response.html) response.text = response.text.trim()
     const article = await Promise.race([
       extract(response, signal, checkTime, htmlExtractor),
       aborted,

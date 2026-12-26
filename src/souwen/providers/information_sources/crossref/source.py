@@ -256,10 +256,12 @@ class CrossrefClient:
 
         resp = await self._client.get("/works", params=params)
         data: dict[str, Any] = resp.json()
-        message = data.get("message", {})
+        message = data.get("message") if isinstance(data, dict) else None
+        if not isinstance(message, dict) or not isinstance(message.get("items"), list):
+            raise ParseError("Crossref 未返回有效的论文列表")
 
         results: list[PaperResult] = []
-        for item in message.get("items", []):
+        for item in message["items"]:
             try:
                 results.append(self._parse_item(item))
             except ParseError as exc:
@@ -273,7 +275,7 @@ class CrossrefClient:
         return SearchResponse(
             query=query,
             total_results=reported_count(message.get("total-results")),
-            dropped_records=len(message.get("items", [])) - len(results),
+            dropped_records=len(message["items"]) - len(results),
             page=(offset // rows) + 1 if rows else 1,
             per_page=rows,
             results=results,
