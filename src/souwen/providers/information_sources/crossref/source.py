@@ -1,9 +1,4 @@
-"""crossref（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""Crossref 论文检索、标识符与计数。"""
 
 from __future__ import annotations
 
@@ -124,60 +119,36 @@ class CrossrefClient:
     @staticmethod
     def _extract_publication_date(
         item: dict[str, Any],
-    ) -> tuple[int | None, str | None, str | None, str | None]:
-        """提取日期信息；支持多种日期格式，返回规范化的日期及精度级别。
-
-        Crossref 的日期信息存在多个层级（published-print/published-online/created），
-        按优先级依次尝试提取。
-        """
-        # 按优先级尝试不同的日期来源
-        date_parts = (
-            item.get("published-print", {}).get("date-parts")
-            or item.get("published-online", {}).get("date-parts")
-            or item.get("created", {}).get("date-parts")
-        )
-        if not date_parts or not date_parts[0]:
-            return None, None, None, None
-
-        # 规范化日期部分为整数列表（年/月/日），最多取前 3 个元素
-        normalized: list[int] = []
-        for part in date_parts[0][:3]:
-            try:
-                normalized.append(int(part))
-            except (TypeError, ValueError):
-                # 若无法转换为整数，停止处理后续部分
-                break
-
-        if not normalized:
-            return None, None, None, None
-
-        # 构建不同精度的日期字符串
-        year = normalized[0]
-        raw_date = f"{year:04d}"
-        if len(normalized) >= 2:
-            raw_date += f"-{normalized[1]:02d}"
-        if len(normalized) >= 3:
-            raw_date += f"-{normalized[2]:02d}"
-
-        # 日期精度：year/month/day
-        precision = {1: "year", 2: "month", 3: "day"}.get(len(normalized))
-        # 仅当日期精度为 day 时，才作为 publication_date；其他情况为 None
-        publication_date = raw_date if len(normalized) >= 3 else None
-        return year, publication_date, raw_date, precision
+    ) -> tuple[int | None, str | None, str | None, int | None]:
+        """分别保留发表年、日期、精度及旧紧凑结果使用的创建年。"""
+        fallback = None
+        for key in ("published-print", "published-online", "published", "issued", "created"):
+            if item.get(key) is None:
+                continue
+            parts = item[key].get("date-parts")
+            if not parts or not parts[0]:
+                continue
+            numbers = []
+            for part in parts[0][:3]:
+                try:
+                    numbers.append(int(part))
+                except (TypeError, ValueError):
+                    break
+            if not numbers:
+                continue
+            if key == "created":
+                return fallback or (None, None, None, numbers[0])
+            raw = f"{numbers[0]:04d}" + "".join(f"-{n:02d}" for n in numbers[1:])
+            candidate = numbers[0], raw, ("year", "month", "day")[len(numbers) - 1], None
+            if SearchAttributes.publication_precision(raw):
+                return candidate
+            # 月日无效时继续找有效发表日期，找不到仍保留原有年份和校验规则。
+            fallback = fallback or candidate
+        return fallback or (None, None, None, None)
 
     @staticmethod
     def _parse_item(item: dict[str, Any]) -> PaperResult:
-        """将 Crossref work item 转换为 PaperResult。
-
-        Args:
-            item: Crossref API 返回的单条 work JSON。
-
-        Returns:
-            统一的 PaperResult 模型。
-
-        Raises:
-            ParseError: 关键字段缺失或格式异常。
-        """
+        """将 Crossref 作品转为论文记录，关键字段格式异常时抛出 ParseError。"""
         try:
             # 提取标题（Crossref 返回标题为列表）
             titles: list[str] = item.get("title", [])
@@ -210,8 +181,8 @@ class CrossrefClient:
             abstract = abstract.strip()
 
             # 提取发表日期及年份
-            year, pub_date, raw_pub_date, date_precision = CrossrefClient._extract_publication_date(
-                item
+            year, raw_pub_date, date_precision, legacy_year = (
+                CrossrefClient._extract_publication_date(item)
             )
 
             # 提取 DOI
@@ -234,7 +205,7 @@ class CrossrefClient:
                 abstract=abstract,
                 doi=doi,
                 year=year,
-                publication_date=pub_date,
+                publication_date=raw_pub_date,
                 source="crossref",
                 source_url=f"https://doi.org/{doi}" if doi else "",
                 pdf_url=pdf_url,
@@ -245,8 +216,10 @@ class CrossrefClient:
                     "container_title": (item.get("container-title") or [None])[0],
                     "issn": item.get("ISSN"),
                     "publisher": item.get("publisher"),
+                    "language": item.get("language"),
                     "subject": item.get("subject"),
                     "publication_date_raw": raw_pub_date,
+                    "legacy_year": legacy_year,
                     "publication_date_precision": date_precision,
                 },
             )
@@ -265,18 +238,7 @@ class CrossrefClient:
         rows: int = 10,
         offset: int = 0,
     ) -> SearchResponse:
-        """全文搜索论文。
-
-        Args:
-            query: 检索关键词。
-            filters: Crossref filter 参数，如 ``{"from-pub-date": "2023"}``。
-            sort: 排序字段，如 ``"relevance"``、``"published"``。
-            rows: 返回条数，上限 1000。
-            offset: 偏移量。
-
-        Returns:
-            SearchResponse 包含结果列表及分页信息。
-        """
+        """按 Crossref filter 和排序参数检索。offset 按条计，单页最多 1000 条。"""
         await self._limiter.acquire()
 
         params: dict[str, str | int] = {
@@ -311,6 +273,7 @@ class CrossrefClient:
         return SearchResponse(
             query=query,
             total_results=reported_count(message.get("total-results")),
+            dropped_records=len(message.get("items", [])) - len(results),
             page=(offset // rows) + 1 if rows else 1,
             per_page=rows,
             results=results,
@@ -318,17 +281,7 @@ class CrossrefClient:
         )
 
     async def get_by_doi(self, doi: str) -> PaperResult:
-        """通过 DOI 获取论文详情。
-
-        Args:
-            doi: 论文 DOI，例如 ``"10.1038/s41586-021-03819-2"``。
-
-        Returns:
-            PaperResult 模型。
-
-        Raises:
-            NotFoundError: DOI 不存在。
-        """
+        """按 DOI 查询论文，找不到时抛出 NotFoundError。"""
         await self._limiter.acquire()
 
         params: dict[str, str] = {}
@@ -376,6 +329,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
     return SearchPage(
         items=tuple(_item(paper, index) for index, paper in enumerate(results, 1)),
         page=PageInfo(limit=limit, total=total),
+        dropped_records=getattr(response, "dropped_records", 0),
         meta=SearchMeta(requested=("crossref",), succeeded=("crossref",)),
         context=context,
     )
@@ -392,8 +346,11 @@ def _item(paper: Any, rank: int) -> SearchItem:
         or not paper.title.strip()
     ):
         raise ValueError("invalid Crossref identifier")
+    language = paper.raw.get("language")
+    publisher = paper.raw.get("publisher")
     return SearchItem(
         id=f"doi:{doi.lower()}",
+        legacy_year=paper.raw.get("legacy_year"),
         title=paper.title.strip(),
         url=paper.source_url,
         snippet=paper.abstract,
@@ -405,6 +362,10 @@ def _item(paper: Any, rank: int) -> SearchItem:
             identifiers=(SearchIdentifier(scheme="doi", value=doi),),
             resource_type=paper.raw.get("type"),
             citation_count=paper.citation_count,
+            journal=getattr(paper, "journal", None),
+            publisher=publisher.strip()[:512] or None if isinstance(publisher, str) else None,
+            published_date=paper.raw.get("publication_date_raw"),
+            language=language if isinstance(language, str) and 2 <= len(language) <= 35 else None,
         ),
     )
 

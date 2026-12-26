@@ -13,7 +13,7 @@ Provider Manager 对 manifest、configuration、secret reference 和显式 facto
 ### Python 运行时
 
 ```text
-Agent Skill → CLI     Python     可选服务（MCP / HTTP）
+Agent Skill → CLI     Python SDK / 文本函数     可选服务（HTTP / MCP）
                          │
                          ▼
 agent.py 共享门面与 runtime.py 运行时组装
@@ -30,8 +30,9 @@ providers/*（一个源一个包，包内单文件 source.py）+ runtime_clients
 common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 ```
 
-- `agent.py` 复用同一套选源、合并和正文读取逻辑。`search_detailed` 保留各源计数和标识符，
-  原有 Python 文本、MCP 与 HTTP 继续使用紧凑投影。`stats` 供本地调用。
+- `inputs.py` 定义 SDK、CLI 和 HTTP 的搜索与抓取输入，`results.py` 定义[详细结果和消息](search-fetch.md)。HTTP 默认紧凑响应、Python 文本函数和 MCP 保留各自的展示方式。
+- `sdk.py` 为每个 Python 客户端创建独立的 `AgentRuntime`。配置与浏览器池通过上下文变量传给子任务。关闭客户端时，先等待该实例正在执行的调用结束，再关闭运行时和浏览器池。
+- `agent.py` 复用同一套选源、合并和正文读取逻辑。`search_detailed` 在交付前保留逐源计数、去重后总条数和执行状态。`stats` 供本地 CLI 和 Python 调用。
 - `cli.py` 解析命令，`cli_commands.py` 管理一次性运行时，`cli_output.py` 输出文本与 JSON。
   `--help`、`--version` 和 `skill` 只需要标准库。
 - `server/` 组装 FastAPI 应用、user 凭据鉴权、限流与 MCP streamable app（挂载在 `/mcp`）。
@@ -63,13 +64,15 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 `FALLBACK_REQUIRES_OPT_IN`（最后兜底顺序）、`READINESS_REQUIRED`（运行时内部就绪检查的必选项）、
 `SELF_HOSTED_CONFIG_FIELD`（自建实例的地址字段）。
 
-`providers/catalog.py` 按目录发现 `source.py`，进程内复用只读的声明表。
+`providers/catalog.py` 按目录发现 `source.py`，进程内复用只读的声明表。共用的声明构造器位于 `platform/provider_spec/manifest.py`。来源包声明 ID、主机、凭据引用和网络范围，支持搜索筛选的来源还通过 `SEARCH_FILTERS` 列出可接受的字段。
 `runtime.py` 按配置创建 Provider Manager、选源器、抓取链和独立的限流状态。
 `server/v2_runtime.py` 保留旧导入路径。新增源只需实现其 `source.py` 和对应的响应夹具与测试。
 
 源通过 `SOURCE_METRICS` 分别声明 `CorpusMetric` 和 `QueryMetric`，可只提供其中一项。全库统计和分项从各自固定的公开地址获取，每项独立缓存。
 `stats.py` 通过 `builtin-fetch` 读取收录量，按源缓存公开计数。关键词统计走原有检索路径。
 搜索合并前保留各源的本页数量，仅对声明统计能力的源展示上游命中量。
+
+搜索先按标识符、URL 和题名等判重，再按 RRF 排序。归并过程中保留新增标识符，待匹配完成后再补作者、日期、摘要等缺失字段，避免补入的字段改变后续匹配。统计分别记录上游命中量、本页收到的记录、去重后条数与最终交付条数。正文读取缓存同时保留提取元数据和取得正文时的来源记录，每次切片单独标注是否命中缓存。
 
 ## 3. 出口阶梯（核心能力）
 

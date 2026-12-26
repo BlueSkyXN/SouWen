@@ -1,9 +1,4 @@
-"""searxng（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""自建 SearXNG 实例检索。"""
 
 from __future__ import annotations
 
@@ -18,49 +13,19 @@ from souwen.platform.provider_spec import (
     ClientSearchProviderSpec,
     SelfHostedTransportDeclaration,
     ScraperSearchProvider,
+    provider_manifest,
 )
 from souwen.providers.runtime_clients.models import WebSearchResult, WebSearchResponse
 from typing import Any
 
-
-from souwen.platform.manifest_registry import ProviderManifest
-
-SEARXNG_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "searxng",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "searxng-search",
-                "capability": "search",
-                "export": "SearXNGSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "searxng-self-hosted-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled", "base_url"],
-        },
-        "secrets": {"references": [], "optional_references": []},
-        "network": {
-            "egress_hosts": [],
-            "target_egress": "configured_self_hosted_endpoint",
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["searxng-self-hosted-provider-config-v1"],
-        },
-    }
+SEARXNG_PROVIDER_MANIFEST = provider_manifest(
+    "searxng",
+    "SearXNGSearchProvider",
+    [],
+    suffix="-self-hosted",
+    target_egress="configured_self_hosted_endpoint",
+    max_egress="proxy",
+    config_keys=("base_url",),
 )
 
 
@@ -124,15 +89,7 @@ class SearXNGClient(SouWenHttpClient):
         categories: str | None = None,
         language: str = "auto",
     ) -> WebSearchResponse:
-        """通过 SearXNG JSON API 搜索
-
-        Args:
-            query: 搜索关键词
-            max_results: 最大返回结果数
-            engines: 指定引擎（逗号分隔，如 "google,bing,duckduckgo"）
-            categories: 分类筛选（如 "general", "science", "news"）
-            language: 语言（如 "zh-CN", "en-US", "auto"）
-        """
+        """用 SearXNG JSON 接口检索。引擎名以逗号分隔，语言可用地区代码或 auto。"""
         # 构建查询参数，format=json 指定 JSON 响应格式
         params: dict[str, Any] = {
             "q": query,

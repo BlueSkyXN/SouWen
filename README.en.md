@@ -41,6 +41,8 @@ Reload skills in the host after installation. Neither entry needs a running serv
 `search --stats` uses the same request to show matches and page sizes separately.
 RFCs, drafts and draft revisions are reported separately. Collections overlap. See the [CLI guide](docs/cli.md), [source guide](docs/source-guide.md) and [source catalog](docs/data-sources.md) for details in Chinese.
 
+The current source tree adds [structured results](docs/search-fetch.md) for the CLI, HTTP API and both SDKs. These features require a local build until the next release. Try `souwen search "optics" --provider crossref,openalex --limit 2 --detailed` to see per-source matches, duplicate counts, omitted records and messages. Use `fetch --detailed` for extraction quality, snapshot details and continuation offsets.
+
 ## Overview
 
 The CLI, Skill, Python, MCP and HTTP API share the Python core. The [Node.js SDK](#nodejs-and-typescript) runs independently and supports a subset of sources.
@@ -129,6 +131,8 @@ For per-source diagnostics, add `"diagnostics": true` to `POST /search`. Each en
 `provider_outcomes` gives the number of items returned by that source before merging,
 or an error code such as `rate_limited`. The field is omitted by default.
 
+In a build from source, set `"detailed": true` on `POST /search` or `POST /fetch` to get the same JSON fields as the Python SDK and CLI detailed mode. Choose either `detailed` or `diagnostics` for search. Call `GET /sources?detailed=true` to discover each source's supported statistics and filters.
+
 For `POST /fetch`, use an arXiv `/abs/` or `/html/` URL. Full-text extraction requires an HTML version of the paper. The built-in fetcher does not parse PDFs.
 
 Set `max_chars` to return up to 200,000 characters per request. Pass `next_start` as `start`
@@ -138,7 +142,26 @@ A `wayback` entry in `sources` identifies an archived snapshot.
 
 ## Python
 
-After [installing the Python library](#install--deploy), save this as `example.py` and run `python example.py`. Both async functions return formatted text. For structured results, use the CLI with `--json` or the HTTP API.
+Install the current source tree with `python -m pip install .` for the typed async client. Reuse one instance within an event loop. The client also provides `fetch()`, `sources()` and `stats()`.
+
+```python
+import asyncio
+
+from souwen import SouWen
+
+
+async def main():
+    async with SouWen() as client:
+        result = await client.search("optics", providers=["crossref", "openalex"], limit=2)
+        print(result.stats, result.messages)
+        for hit in result.items:
+            print(hit.title, hit.sources, hit.metadata.journal)
+
+
+asyncio.run(main())
+```
+
+The following async functions return formatted text and also work with the [v3.4.0 Python package](#install--deploy).
 
 ```python
 import asyncio

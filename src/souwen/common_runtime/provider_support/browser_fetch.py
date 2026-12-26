@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
+from souwen.common_runtime.content import is_full_response
 from souwen.common_runtime.security import resolve_fetch_target_async
 
 logger = logging.getLogger("souwen.common_runtime.provider_support.browser_fetch")
@@ -46,15 +48,29 @@ class BrowserAcquisitionError(Exception):
 # 每个请求各建 pool 会各自启动一个 Chromium；浏览器进程按 key 共享，
 # 每请求的 SSRF 约束由 context 级 pinned 代理承担，与浏览器进程无关。
 _shared_pools: dict[str, Any] = {}
+_client_pools: ContextVar[dict[str, Any] | None] = ContextVar("souwen_client_pools", default=None)
+
+
+@contextmanager
+def browser_pool_scope(pools: dict[str, Any]):
+    """SDK 实例仅关闭自己启动的浏览器，子任务自动继承当前实例的池。"""
+    token = _client_pools.set(pools)
+    try:
+        yield
+    finally:
+        _client_pools.reset(token)
 
 
 def _shared_pool() -> Any:
     from souwen.common_runtime.provider_support.browser_pool import PlaywrightBrowserPool
 
-    pool = _shared_pools.get("default")
+    pools = _client_pools.get()
+    if pools is None:
+        pools = _shared_pools
+    pool = pools.get("default")
     if pool is None:
         pool = PlaywrightBrowserPool()
-        _shared_pools["default"] = pool
+        pools["default"] = pool
     return pool
 
 
@@ -81,11 +97,12 @@ def chromium_available() -> bool:
         return False
 
 
-async def close_shared_pools() -> None:
-    """Close cached pools at process shutdown."""
+async def close_shared_pools(owned: dict[str, Any] | None = None) -> None:
+    """Close the specified client's pools, or the shared pools at process shutdown."""
 
-    pools = list(_shared_pools.values())
-    _shared_pools.clear()
+    registry = _shared_pools if owned is None else owned
+    pools = list(registry.values())
+    registry.clear()
     for pool in pools:
         try:
             await pool.close()
@@ -148,6 +165,10 @@ async def _validated_page(
                 raise BrowserAcquisitionError("browser_unavailable") from exc
             if policy_blocked:
                 raise BrowserAcquisitionError("policy_blocked")
+            if response is not None and response.status in (401, 403):
+                raise BrowserAcquisitionError("policy_blocked")
+            if response is not None and response.status == 404:
+                raise BrowserAcquisitionError("invalid_upstream_response")
             if response is None or int(response.status) >= 400:
                 raise BrowserAcquisitionError("bad_status")
             final_url = str(page.url)
@@ -235,12 +256,14 @@ async def fetch_page_content(
             page,
             response,
         ):
+            headers = await response.all_headers()
+            if not is_full_response(response.status, headers):
+                raise BrowserAcquisitionError("invalid_upstream_response")
             content = await _rendered_text(page, timeout_seconds)
             if not content:
                 raise BrowserAcquisitionError("empty_content")
             truncated = len(content) > max_code_points
             normalized = content[:max_code_points]
-            headers = await response.all_headers()
             raw_content_type = headers.get("content-type", "text/html")
             media_type, _, parameters = raw_content_type.partition(";")
             charset = None

@@ -23,10 +23,12 @@ from souwen.platform.provider_spi import (
     ProviderRef,
     Provenance,
     RequestContext,
+    SearchAttributes,
     SearchItem,
     SearchMeta,
     SearchPage,
     SearchRequest,
+    SourceFailure,
 )
 
 
@@ -70,6 +72,12 @@ class SearchRun:
 
     page: SearchPage
     counts: tuple[ProviderCount, ...]
+    unique_count: int | None = None
+    cancelled: tuple[str, ...] = ()
+    retry_after_seconds: dict[str, float] = field(default_factory=dict)
+    attempted: tuple[str, ...] = ()
+    incomplete_sources: tuple[str, ...] = ()
+    dropped_records: dict[str, int] = field(default_factory=dict)
 
 
 class SearchProviderSelector(Protocol):
@@ -175,6 +183,7 @@ class _Aggregate:
     local_rank: int
     canonical_id: str
     provenance: list[Provenance] = field(default_factory=list)
+    duplicates: list[SearchItem] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +239,8 @@ class SearchModuleService:
         execution.raise_if_cancelled_or_expired()
         selections = self._select(request)
         outcomes: list[_ProviderOutcome] = []
+        cancelled: list[str] = []
+        attempted: list[str] = []
         # 降级源排在健康源后面，仍共用每批的三个并发名额。
         if request.providers is not None:
             batches = [selections]
@@ -253,7 +264,7 @@ class SearchModuleService:
                 unrun.extend(selection for later in batches[index:] for selection in later)
                 break
             execution.raise_if_cancelled_or_expired()
-            current = await self._run_batch(
+            current, stopped = await self._run_batch(
                 batch,
                 request,
                 context,
@@ -261,12 +272,14 @@ class SearchModuleService:
                 deadline,
                 outcomes,
                 ready_count - index * DEFAULT_BATCH_SIZE,
+                attempted,
             )
             outcomes.extend(current)
+            cancelled.extend(stopped)
             self._remember(current)
             # 是否继续下一批按去重后的唯一结果数判断：多个源返回同一 URL/标题
             # 时原始条目数会虚高，按原始条数提前停止会留下不足 limit 的结果。
-            got = len(_merge_items(_successful_pages(outcomes))) if batched else 0
+            got = len(_aggregate_items(_successful_pages(outcomes))) if batched else 0
             if not batched or got >= wanted:
                 break
         outcomes.extend(
@@ -296,7 +309,8 @@ class SearchModuleService:
         if not successes:
             raise _all_fail_error(errors, failures)
 
-        items = _merge_items(successes)[:wanted]
+        merged_items = _merge_items(successes)
+        items = merged_items[:wanted]
         first_page = successes[0][1].page
         # A provider cursor is meaningful only for that provider. Explicit
         # fanout deliberately does not expose one provider's continuation as a
@@ -330,7 +344,21 @@ class SearchModuleService:
                 matched, status = None, "unsupported"
             relation = (result.page.total_relation or "eq") if matched is not None else None
             counts.append(ProviderCount(provider, len(result.items), matched, status, relation))
-        return SearchRun(merged, tuple(counts))
+        retry_after = {
+            failure.provider: error.retry_after_seconds
+            for failure, error in zip(failures, errors, strict=True)
+            if error.retry_after_seconds is not None and math.isfinite(error.retry_after_seconds)
+        }
+        return SearchRun(
+            merged,
+            tuple(counts),
+            len(merged_items),
+            tuple(cancelled),
+            retry_after,
+            tuple(attempted),
+            tuple(s.provider.id for s, p in successes if p.incomplete_results),
+            {s.provider.id: p.dropped_records for s, p in successes if p.dropped_records},
+        )
 
     async def _run_batch(
         self,
@@ -341,7 +369,8 @@ class SearchModuleService:
         deadline: float,
         previous: list[_ProviderOutcome],
         ready_count: int,
-    ) -> list[_ProviderOutcome]:
+        attempted: list[str],
+    ) -> tuple[list[_ProviderOutcome], tuple[str, ...]]:
         """每个源独立计时，超时或上层取消时回收全部未完成任务。"""
 
         async def run(selection: SearchProviderSelection) -> _ProviderOutcome:
@@ -356,6 +385,7 @@ class SearchModuleService:
                     ),
                 )
             timeout = self._provider_timeouts.get(selection.provider.id, self._provider_timeout)
+            attempted.append(selection.provider.id)
             try:
                 return await asyncio.wait_for(
                     self._execute_selection(selection, request, context, execution), timeout
@@ -397,7 +427,7 @@ class SearchModuleService:
                     finished = [
                         task.result() for task in tasks if task.done() and not task.cancelled()
                     ]
-                    if len(_merge_items(_successful_pages(previous + finished))) >= wanted:
+                    if len(_aggregate_items(_successful_pages(previous + finished))) >= wanted:
                         satisfied = True
                         reserve = ()
                         deadline = min(deadline, time.monotonic() + 0.5)
@@ -406,7 +436,13 @@ class SearchModuleService:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        return [
+        # 因结果已足够而取消的任务，与根本未启动的后续候选及超时失败分开报告。
+        cancelled = tuple(
+            batch[index].provider.id
+            for index, task in enumerate(tasks)
+            if satisfied and task in pending
+        )
+        results = [
             _ProviderOutcome(selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED))
             if task.cancelled() or task in pending
             else task.result()
@@ -416,6 +452,7 @@ class SearchModuleService:
             _ProviderOutcome(selection, error=ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED))
             for selection in reserve
         ]
+        return results, cancelled
 
     async def _execute_selection(
         self,
@@ -493,9 +530,9 @@ def _successful_pages(
     return [(outcome.selection, outcome.page) for outcome in outcomes if outcome.page is not None]
 
 
-def _merge_items(
+def _aggregate_items(
     pages: list[tuple[SearchProviderSelection, SearchPage]],
-) -> tuple[SearchItem, ...]:
+) -> list[_Aggregate]:
     aggregates: list[_Aggregate] = []
     for selection, page in pages:
         for position, item in enumerate(page.items, start=1):
@@ -518,18 +555,77 @@ def _merge_items(
                 continue
             # 首条记录缺少 DOI 时也保留后续补齐的标识符，避免第三条跨 DOI 误合并。
             if item.attributes and item.attributes.identifiers:
-                attrs = aggregate.item.attributes or item.attributes
+                attrs = aggregate.item.attributes or SearchAttributes()
                 merged = tuple(dict.fromkeys((*attrs.identifiers, *item.attributes.identifiers)))
                 aggregate.item = aggregate.item.model_copy(
                     update={"attributes": attrs.model_copy(update={"identifiers": merged})}
                 )
+            aggregate.duplicates.append(item)
             aggregate.score += contribution
             aggregate.yaml_priority = min(aggregate.yaml_priority, selection.yaml_priority)
             aggregate.local_rank = min(aggregate.local_rank, local_rank)
             aggregate.provenance = _merge_provenance(aggregate.provenance, item.provenance)
 
+    return aggregates
+
+
+def _complete_item(aggregate: _Aggregate, rank: int) -> SearchItem:
+    """先确认同一条记录，再按选源顺序补缺。补来的年份、作者不得改变后续去重。"""
+    first = aggregate.item
+    attrs = first.attributes
+    snippet, url = first.snippet, first.url
+    supplied: dict[str, str] = {}
+    citations: dict[str, int] = {}
+    for item in (first, *aggregate.duplicates):
+        provider = next((p.provider for p in item.provenance if p.outcome == "success"), None)
+        if not provider:
+            continue
+        if url is None and item.url is not None:
+            url = item.url
+            supplied["url"] = provider
+        if not (snippet or "").strip() and (item.snippet or "").strip():
+            snippet = item.snippet
+            supplied["snippet"] = provider
+        other = item.attributes
+        if other is None:
+            continue
+        if other.citation_count is not None:
+            citations.setdefault(provider, other.citation_count)
+        if item is first:
+            continue
+        attrs = attrs or SearchAttributes()
+        year = attrs.year if attrs.year is not None else other.year
+        published = attrs.published_date or other.published_date
+        conflict = year is not None and published and int(published[:4]) != year
+        updates = {}
+        for name in SearchAttributes.model_fields:
+            if name == "identifiers" or (conflict and name in {"year", "published_date"}):
+                continue
+            value, candidate = getattr(attrs, name), getattr(other, name)
+            # 引用量 0 和非开放获取 False 均为有效观测，作者列表取完整的一组。
+            if value in (None, (), "") and candidate not in (None, (), ""):
+                updates[name] = candidate
+                supplied[name] = provider
+        if updates:
+            attrs = attrs.model_copy(update=updates)
+    return first.model_copy(
+        update={
+            "rank": rank,
+            "provenance": tuple(aggregate.provenance),
+            "url": url,
+            "snippet": snippet,
+            "attributes": attrs,
+            "field_sources": supplied,
+            "citation_counts": citations,
+        }
+    )
+
+
+def _merge_items(
+    pages: list[tuple[SearchProviderSelection, SearchPage]],
+) -> tuple[SearchItem, ...]:
     ordered = sorted(
-        aggregates,
+        _aggregate_items(pages),
         key=lambda aggregate: (
             -aggregate.score,
             aggregate.yaml_priority,
@@ -537,15 +633,7 @@ def _merge_items(
             aggregate.canonical_id,
         ),
     )
-    return tuple(
-        aggregate.item.model_copy(
-            update={
-                "rank": index,
-                "provenance": tuple(aggregate.provenance),
-            }
-        )
-        for index, aggregate in enumerate(ordered, start=1)
-    )
+    return tuple(_complete_item(aggregate, index) for index, aggregate in enumerate(ordered, 1))
 
 
 def _same_result(left: SearchItem, right: SearchItem) -> bool:
@@ -626,6 +714,13 @@ def _all_fail_error(errors: list[ProviderError], failures: list[ProviderFailure]
                 retry_after_seconds=error.retry_after_seconds,
             )
         return error
+    # 混合失败时整次请求没有统一等待时间，各限流源仍保留自己的值。
+    failures = [
+        SourceFailure(**failure.model_dump(), retry_after_seconds=wait)
+        if (wait := error.retry_after_seconds) is not None and math.isfinite(wait)
+        else failure
+        for error, failure in zip(errors, failures, strict=True)
+    ]
     if errors and all(error.code is ProviderErrorCode.RATE_LIMITED for error in errors):
         retry_values = [
             error.retry_after_seconds for error in errors if error.retry_after_seconds is not None

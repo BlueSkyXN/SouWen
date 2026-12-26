@@ -1,0 +1,31 @@
+{
+  "case": "detailed-unicode-page",
+  "synthetic": true,
+  "input": {"url": "https://example.org/article", "provider": "builtin-fetch", "start": 1, "max_chars": 2},
+  "response": {
+    "content_type": "text/plain; charset=UTF-8",
+    "body": "甲😀乙01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+  },
+  "expected": {
+    "title": null,
+    "url": "https://example.org/article",
+    "content": "😀乙",
+    "total_chars": 203,
+    "start": 1,
+    "next_start": 3,
+    "egress": "direct",
+    "sources": ["builtin-fetch"],
+    "truncated": false,
+    "meta": {
+      "requested_url": "https://example.org/article",
+      "attempted": ["builtin-fetch"], "cached": false, "partial": false, "quality": "high",
+      "format": "text", "media_type": "text/plain", "charset": "utf-8",
+      "author": null, "published_date": null, "language": null, "site_name": null,
+      "archived": false, "archived_at": null, "archive_url": null
+    },
+    "stats": {"returned_chars": 2},
+    "messages": [
+      {"code": "more_content", "level": "info", "message": "正文还有下一页，请将续读位置作为下一次的 start。"}
+    ]
+  }
+}

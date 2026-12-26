@@ -1,28 +1,32 @@
-"""Flat agent HTTP surface: POST /search, POST /fetch, GET /sources (SPEC 2.4).
-
-Responses are flat JSON mirroring the compact projection: /search returns
-``results[]`` and ``sources[]``; /fetch returns one bounded page with the
-``next_start`` continuation token. Auth and rate limiting reuse the existing
-user-credential dependencies unchanged.
-"""
+"""保留原有紧凑响应。detailed 使用与原生 SDK 和 CLI 一致的公开模型。"""
 
 from __future__ import annotations
 
 import math
-from typing import Any, Annotated
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import AnyHttpUrl, BaseModel, Field, StringConstraints, field_validator
+from pydantic import Field, StrictBool, model_validator
+from typing_extensions import NotRequired, TypedDict
 
-from souwen.agent import AgentRuntime
-from souwen.modules.fetch.application.reader import DEFAULT_MAX_CHARS
+from souwen.agent import AgentRuntime, AgentSourceStatus
+from souwen.inputs import FetchInput, SearchInput
 from souwen.modules.search.application.projection import project_search_page
-from souwen.platform.provider_spi import ProviderError, ProviderErrorCode, SearchDomain
+from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
+from souwen.results import (
+    ErrorInfo,
+    FetchResult,
+    PageContent,
+    SearchResult,
+    fetch_page,
+    fetch_result,
+    search_result,
+    search_run,
+)
 from souwen.server.auth import check_target_user_auth
 from souwen.server.limiter import rate_limit_target_data
-
-_ProviderId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")]
+from souwen.server.schemas import ErrorResponse
 
 _PROVIDER_ERROR_STATUS = {
     ProviderErrorCode.INVALID_REQUEST: 400,
@@ -34,32 +38,106 @@ _PROVIDER_ERROR_STATUS = {
 }
 
 
-class SearchPayload(BaseModel):
-    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4096)]
-    domain: SearchDomain = "web"
-    diagnostics: bool = False
-    limit: int = Field(default=8, ge=1, le=50)
-    providers: list[_ProviderId] | None = Field(default=None, min_length=1, max_length=10)
+class SearchPayload(SearchInput):
+    diagnostics: StrictBool = Field(False, description="为紧凑结果增加逐源条数或错误码。")
+    detailed: StrictBool = Field(
+        False, description="返回记录、执行状态、逐源计数、归并统计和消息。与 diagnostics 二选一。"
+    )
 
-    @field_validator("providers")
-    @classmethod
-    def distinct_providers(cls, value):
-        if value and len(set(value)) != len(value):
-            raise ValueError("Use each provider only once")
-        return value
+    @model_validator(mode="after")
+    def check_output(self) -> SearchPayload:
+        if self.detailed and self.diagnostics:
+            raise ValueError("详细结果已含逐源统计，请只选 detailed 或 diagnostics")
+        return self
 
 
-class FetchPayload(BaseModel):
-    url: str = Field(min_length=11, max_length=2048)
-    max_chars: int = Field(default=DEFAULT_MAX_CHARS, ge=1, le=200_000)
-    start: int = Field(default=0, ge=0)
-    provider: _ProviderId | None = None
+class FetchPayload(FetchInput):
+    detailed: StrictBool = Field(False, description="同时返回提取质量、正文来源、缓存状态和消息。")
 
-    @field_validator("url")
-    @classmethod
-    def validate_url(cls, value: str) -> str:
-        AnyHttpUrl(value)
-        return value
+
+class CompactItem(TypedDict):
+    title: str
+    url: str | None
+    snippet: str | None
+    year: NotRequired[int]
+    authors: NotRequired[list[str]]
+
+
+class CompactSearch(TypedDict):
+    results: list[CompactItem]
+    sources: list[str]
+    partial: bool
+    provider_outcomes: NotRequired[dict[str, int | str]]
+
+
+class CompactFetch(TypedDict):
+    title: str | None
+    url: str
+    content: str
+    total_chars: int
+    start: int
+    next_start: int | None
+    truncated: NotRequired[Literal[True]]
+    egress: str
+    sources: list[str]
+
+
+class SourceSummary(TypedDict):
+    id: str
+    kind: str
+    domain: str | None
+    availability: str
+    reason: str
+
+
+class CompactSources(TypedDict):
+    sources: list[SourceSummary]
+
+
+class DetailedSources(TypedDict):
+    sources: list[AgentSourceStatus]
+    returned: int
+
+
+class DetailedError(ErrorInfo):
+    detail: str
+
+
+class DiagnosticError(TypedDict):
+    error: str
+    provider_outcomes: dict[str, int | str]
+
+
+def _error_schemas(*, search: bool = False, sources: bool = False) -> dict[int, dict[str, Any]]:
+    errors: dict[int, dict[str, Any]] = {
+        401: {"model": ErrorResponse, "description": "需要有效的服务凭据。"},
+        422: {
+            "model": ErrorResponse if sources else DetailedError | ErrorResponse,
+            "description": "请求参数未通过校验。",
+        },
+        429: {
+            "model": ErrorResponse,
+            "description": "请求频率过高。有等待时间时请按 Retry-After 重试。",
+            "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
+        },
+    }
+    if sources:
+        return errors
+    upstream = DetailedError | ErrorResponse
+    if search:
+        upstream = upstream | DiagnosticError
+    for status in (*_PROVIDER_ERROR_STATUS.values(), 502):
+        errors.setdefault(status, {})["model"] = upstream
+    errors[413]["description"] = "来源响应超过可读取的大小。"
+    return errors
+
+
+def _detailed_error(exc: ProviderError) -> JSONResponse:
+    response = _http_error(exc)
+    info = DetailedError(detail=response.detail, **ErrorInfo.from_error(exc).model_dump())
+    return JSONResponse(
+        info.model_dump(mode="json"), status_code=response.status_code, headers=response.headers
+    )
 
 
 def create_agent_api_router(
@@ -70,23 +148,33 @@ def create_agent_api_router(
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(require_user), Depends(rate_limit)])
 
-    @router.post("/search", operation_id="agentSearch")
-    async def search(payload: SearchPayload) -> dict[str, Any]:
-        providers = tuple(payload.providers) if payload.providers is not None else None
+    @router.post(
+        "/search",
+        operation_id="agentSearch",
+        response_model=SearchResult | CompactSearch,
+        responses=_error_schemas(search=True),
+    )
+    async def search(payload: SearchPayload):
+        """默认紧凑输出。detailed 包含去重前后条数、逐源命中量、失败与未完成的候选。"""
         details: dict[str, int | str] = {}
         try:
-            if payload.diagnostics:
-                run = await runtime.search_detailed(
-                    payload.query, domain=payload.domain, limit=payload.limit, providers=providers
-                )
+            if payload.detailed:
+                return await search_result(runtime, payload)
+            if payload.diagnostics or payload.filters:
+                run = await search_run(runtime, payload)
                 summary = project_search_page(run.page)
                 details.update((row.provider, row.returned) for row in run.counts)
                 details.update((item.provider, item.code) for item in run.page.meta.failed)
             else:
                 summary = await runtime.search(
-                    payload.query, domain=payload.domain, limit=payload.limit, providers=providers
+                    payload.query,
+                    domain=payload.domain,
+                    limit=payload.limit,
+                    providers=payload.providers,
                 )
         except ProviderError as exc:
+            if payload.detailed:
+                return _detailed_error(exc)
             response = _http_error(exc)
             if not payload.diagnostics:
                 raise response from None
@@ -115,31 +203,37 @@ def create_agent_api_router(
             **({"provider_outcomes": details} if payload.diagnostics else {}),
         }
 
-    @router.post("/fetch", operation_id="agentFetch")
-    async def fetch(payload: FetchPayload) -> dict[str, Any]:
+    @router.post(
+        "/fetch",
+        operation_id="agentFetch",
+        response_model=FetchResult | CompactFetch,
+        responses=_error_schemas(),
+    )
+    async def fetch(payload: FetchPayload):
+        """读取一页正文。detailed 还说明提取质量、存档时间和截断原因。"""
         try:
-            page = await runtime.fetch(
-                payload.url,
-                max_chars=payload.max_chars,
-                start=payload.start,
-                provider=payload.provider,
-            )
+            if payload.detailed:
+                return await fetch_result(runtime, payload)
+            page = await fetch_page(runtime, payload)
         except ProviderError as exc:
+            if payload.detailed:
+                return _detailed_error(exc)
             raise _http_error(exc) from None
-        return {
-            "title": page.title,
-            "url": page.url,
-            "content": page.content,
-            "total_chars": page.total_chars,
-            "start": page.start,
-            "next_start": page.next_start,
-            **({"truncated": True} if page.truncated else {}),
-            "egress": page.egress,
-            "sources": list(page.sources),
-        }
+        return PageContent.from_page(page).model_dump(
+            exclude=set() if page.truncated else {"truncated"}
+        )
 
-    @router.get("/sources", operation_id="agentSources")
-    async def sources() -> dict[str, Any]:
+    @router.get(
+        "/sources",
+        operation_id="agentSources",
+        response_model=DetailedSources | CompactSources,
+        responses=_error_schemas(sources=True),
+    )
+    async def sources(detailed: bool = False) -> dict[str, Any]:
+        """只看配置。detailed 还列出每个来源的统计和筛选能力。"""
+        items = runtime.sources()
+        if detailed:
+            return {"sources": list(items), "returned": len(items)}
         return {
             "sources": [
                 {
@@ -149,7 +243,7 @@ def create_agent_api_router(
                     "availability": item.availability,
                     "reason": item.reason,
                 }
-                for item in runtime.sources()
+                for item in items
             ]
         }
 

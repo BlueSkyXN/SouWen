@@ -27,7 +27,6 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
-    SearchIdentifier,
     SearchItem,
     SearchMeta,
     SearchPage,
@@ -39,7 +38,13 @@ from souwen.providers.runtime_clients.metrics import (
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_date,
+    paper_identifiers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -447,10 +452,6 @@ def _item(paper: Any, rank: int) -> SearchItem:
     ):
         raise ValueError("invalid arXiv identifier")
     identifier = match.group(1)
-    identifiers = [SearchIdentifier(scheme="arxiv", value=identifier)]
-    doi = getattr(paper, "doi", None)
-    if isinstance(doi, str) and re.fullmatch(r"10\.\d{4,9}/\S+", doi) and len(doi) <= 512:
-        identifiers.append(SearchIdentifier(scheme="doi", value=doi))
     return SearchItem(
         id=f"arxiv:{identifier}",
         title=paper.title.strip(),
@@ -459,9 +460,10 @@ def _item(paper: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider="arxiv", attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=paper_date(paper),
             year=paper.year,
             authors=tuple(author.name for author in paper.authors),
-            identifiers=tuple(identifiers),
+            identifiers=paper_identifiers("arxiv", identifier, getattr(paper, "doi", None)),
         ),
     )
 

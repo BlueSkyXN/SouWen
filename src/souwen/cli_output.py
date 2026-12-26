@@ -18,6 +18,14 @@ def emit(payload, text: str, as_json: bool) -> None:
 
 def error(message: str, status: int, as_json: bool, **details) -> int:
     if as_json:
+        if "code" in details:
+            details = {
+                "provider": None,
+                "failed": [],
+                "retryable": False,
+                "retry_after_seconds": None,
+                **details,
+            }
         print(json.dumps({"error": message, **details}, ensure_ascii=False), file=sys.stderr)
     else:
         print(f"souwen: {message}", file=sys.stderr)

@@ -27,7 +27,6 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
-    SearchIdentifier,
     SearchItem,
     SearchMeta,
     SearchPage,
@@ -39,7 +38,14 @@ from souwen.providers.runtime_clients.metrics import (
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_date,
+    paper_identifiers,
+    publication_parts,
+)
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -239,29 +245,12 @@ class PubMedClient:
             if journal_el is not None:
                 date_el = journal_el.find("JournalIssue/PubDate")
                 if date_el is not None:
-                    y = date_el.findtext("Year")
-                    m = date_el.findtext("Month", "01")
-                    d = date_el.findtext("Day", "01")
-                    if y:
+                    y = date_el.findtext("Year", "").strip()
+                    if len(y) == 4 and y.isdecimal():
                         year = int(y)
-                        # PubMed 月份可能为英文缩写或数字，需要规范化
-                        month_map = {
-                            "Jan": "01",
-                            "Feb": "02",
-                            "Mar": "03",
-                            "Apr": "04",
-                            "May": "05",
-                            "Jun": "06",
-                            "Jul": "07",
-                            "Aug": "08",
-                            "Sep": "09",
-                            "Oct": "10",
-                            "Nov": "11",
-                            "Dec": "12",
-                        }
-                        m_num = month_map.get(m, m.zfill(2) if m.isdigit() else "01")
-                        d_num = d.zfill(2) if d.isdigit() else "01"
-                        pub_date = f"{y}-{m_num}-{d_num}"
+                        pub_date = publication_parts(
+                            year, date_el.findtext("Month"), date_el.findtext("Day")
+                        )
 
             # 提取 DOI（在 PubmedData/ArticleIdList 中查找）
             doi: str | None = None
@@ -497,10 +486,6 @@ def _item(value: Any, rank: int) -> SearchItem:
     )
     if len(authors) != len(set(authors)):
         raise ValueError("duplicate PubMed authors")
-    identifiers = [SearchIdentifier(scheme="pmid", value=identifier)]
-    doi = _optional_text(getattr(value, "doi", None))
-    if doi is not None:
-        identifiers.append(SearchIdentifier(scheme="doi", value=doi))
     return SearchItem(
         id=f"pmid:{identifier}",
         title=_text(getattr(value, "title", None)),
@@ -508,16 +493,22 @@ def _item(value: Any, rank: int) -> SearchItem:
         snippet=_optional_text(getattr(value, "abstract", None)),
         rank=rank,
         provenance=(Provenance(provider=_PROVIDER_ID, attempt=1, outcome="success"),),
-        attributes=SearchAttributes(year=year, authors=authors, identifiers=tuple(identifiers)),
+        attributes=SearchAttributes(
+            year=year,
+            authors=authors,
+            identifiers=paper_identifiers("pmid", identifier, getattr(value, "doi", None)),
+            published_date=paper_date(value),
+            journal=getattr(value, "journal", None),
+        ),
     )
 
 
 def _optional_text(value: Any) -> str | None:
     if value is None:
         return None
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
         raise ValueError("invalid text")
-    return value.strip()
+    return value.strip() or None
 
 
 def _text(value: Any) -> str:

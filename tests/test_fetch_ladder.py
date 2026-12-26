@@ -199,7 +199,13 @@ def test_extractor_chain_prefers_first_sufficient_result(monkeypatch) -> None:
 
     def traf(html, url):
         order.append("trafilatura")
-        return {"content": "long enough " * 40, "title": "T", "content_format": "markdown"}
+        return {
+            "content": "long enough " * 40,
+            "title": "T",
+            "content_format": "markdown",
+            "language": "de",
+            "sitename": "Primary",
+        }
 
     async def read(html, url):  # pragma: no cover - must not run
         order.append("readability")
@@ -213,6 +219,11 @@ def test_extractor_chain_prefers_first_sufficient_result(monkeypatch) -> None:
 
     assert order == ["trafilatura"]
     assert len(result["content"]) >= 200
+    assert result["language"] == "de" and result["sitename"] == "Primary"
+    supplemented = chain.with_page_metadata(
+        '<html lang="en"><head><meta property="og:site_name" content="Fallback"></head>', result
+    )
+    assert supplemented == result
 
 
 def test_extractor_chain_falls_through_and_keeps_longest(monkeypatch) -> None:

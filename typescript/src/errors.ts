@@ -1,7 +1,7 @@
-import type { ErrorCode, Failure, SourceId } from './types.js'
+import type { ErrorCode, Failure, FetchInput, SourceId } from './types.js'
 
 export interface SouWenErrorOptions {
-  provider?: SourceId
+  provider?: SourceId | NonNullable<FetchInput['provider']>
   retryAfterSeconds?: number
   failures?: readonly Failure[]
   cause?: unknown
@@ -13,9 +13,10 @@ export interface SouWenErrorOptions {
  */
 export class SouWenError extends Error {
   readonly code: ErrorCode
-  readonly provider: SourceId | undefined
+  readonly provider: SouWenErrorOptions['provider']
   readonly retryAfterSeconds: number | undefined
   readonly failures: readonly Failure[]
+  readonly retryable: boolean
 
   constructor(code: ErrorCode, message: string, options: SouWenErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause })
@@ -24,6 +25,7 @@ export class SouWenError extends Error {
     this.provider = options.provider
     this.retryAfterSeconds = options.retryAfterSeconds
     this.failures = options.failures ?? []
+    this.retryable = ['deadline_exceeded', 'provider_timeout', 'rate_limited', 'provider_unavailable'].includes(code)
     // 使 Object.setPrototypeOf 之外的现场（如继承后再收窄）保持 instanceof 可用。
     Object.setPrototypeOf(this, new.target.prototype)
   }

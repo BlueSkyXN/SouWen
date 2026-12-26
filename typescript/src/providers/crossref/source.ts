@@ -8,7 +8,7 @@ import {
   type SearchProviderDeclaration,
 } from '../provider.js'
 import type { ApiReply } from '../../types.js'
-import { hasMarkup, plainText } from '../text.js'
+import { hasMarkup, languageTag, optionalText, plainText, publicationDate } from '../text.js'
 
 /**
  * crossref 适配器：声明 + 请求构造 + 解析 + 投影。
@@ -95,28 +95,35 @@ function parseAbstract(value: unknown): string {
   return abstract.trim()
 }
 
-function extractYear(item: Record<string, unknown>): number | null {
-  // Python _extract_publication_date：published-print → published-online → created。
-  for (const key of ['published-print', 'published-online', 'created']) {
+function publication(item: Record<string, unknown>): Pick<CrossrefDraft, 'year' | 'publishedDate' | 'legacyYear'> {
+  let fallback: Pick<CrossrefDraft, 'year' | 'publishedDate'> | undefined
+  for (const key of ['published-print', 'published-online', 'published', 'issued', 'created']) {
     const holder = item[key]
-    if (holder === undefined) continue
+    if (holder == null) continue
     if (!isPlainObject(holder)) throw new ItemParseError(`${key} is not an object`)
     const parts = holder['date-parts']
     if (isFalsy(parts)) continue
     if (!Array.isArray(parts) && typeof parts !== 'string') throw new ItemParseError('invalid date-parts')
     const first = parts[0]
-    if (isFalsy(first)) return null
+    if (isFalsy(first)) continue
     if (!Array.isArray(first) && typeof first !== 'string') throw new ItemParseError('invalid date')
     // Python int(part) 首项失败则年份为空，后续月、日的转换不影响年份。
-    const year = first[0]
-    if (typeof year === 'boolean') return Number(year)
-    if (typeof year === 'number' && Number.isFinite(year)) return Math.trunc(year) || 0
-    if (typeof year === 'string' && /^[+-]?\d(?:_?\d)*$/.test(year.trim())) {
-      return Number(year.replaceAll('_', '')) || 0
+    const date: number[] = []
+    for (const part of first.slice(0, 3)) {
+      if (typeof part === 'boolean') date.push(Number(part))
+      else if (typeof part === 'number' && Number.isFinite(part)) date.push(Math.trunc(part) || 0)
+      else if (typeof part === 'string' && /^[+-]?\d(?:_?\d)*$/.test(part.trim())) {
+        date.push(Number(part.replaceAll('_', '')) || 0)
+      } else break
     }
-    return null
+    if (!date.length) continue
+    if (key === 'created') return fallback ?? { year: null, publishedDate: null, legacyYear: date[0] }
+    const raw = date.map((part, index) => String(part).padStart(index ? 2 : 4, '0')).join('-')
+    const candidate = { year: date[0]!, publishedDate: publicationDate(raw) }
+    if (candidate.publishedDate !== null) return candidate
+    fallback ??= candidate
   }
-  return null
+  return fallback ?? { year: null, publishedDate: null }
 }
 
 function parseDoiField(value: unknown): string | null {
@@ -166,8 +173,13 @@ interface CrossrefDraft {
   snippet: string
   authors: string[]
   year: number | null
+  legacyYear?: number
   citationCount: number | null
   resourceType: unknown
+  journal: string | null
+  publisher: string | null
+  language: string | null
+  publishedDate: string | null
 }
 
 /** Python CrossrefClient._parse_item 的镜像；失败返回 null 表示丢弃该条。 */
@@ -176,15 +188,17 @@ function parseItem(raw: unknown): CrossrefDraft | null {
   if (!isPlainObject(raw)) throw new InvalidUpstreamError('crossref item is not an object')
   try {
     const title = parseTitle(raw['title'])
-    // journal/link 不进入投影，但 Python 中它们的类型错误会丢弃该条。
-    parseJournal(raw['container-title'])
+    const journal = parseJournal(raw['container-title'])
     validateLinks(raw['link'])
     return {
       title: title.trim(),
       doi: parseDoiField(raw['DOI']),
       snippet: parseAbstract(raw['abstract']),
       authors: parseAuthors(raw['author']),
-      year: extractYear(raw),
+      ...publication(raw),
+      journal,
+      publisher: optionalText(raw.publisher, 512),
+      language: languageTag(raw.language),
       citationCount: parseCitationCount(raw['is-referenced-by-count']),
       resourceType: raw['type'],
     }
@@ -213,6 +227,7 @@ function project(draft: CrossrefDraft, rank: number): ProviderItem {
   }
   if (
     (year !== null && (year < 0 || year > 9999)) ||
+    (draft.legacyYear !== undefined && (draft.legacyYear < 0 || draft.legacyYear > 9999)) ||
     (citationCount !== null && citationCount < 0) ||
     (resourceType != null && (typeof resourceType !== 'string' || !resourceType || exceeds(resourceType, 64))) ||
     new Set(draft.authors).size !== draft.authors.length
@@ -236,6 +251,11 @@ function project(draft: CrossrefDraft, rank: number): ProviderItem {
     identifiers: [{ scheme: 'doi', value: doi }],
     authors,
     year,
+    legacyYear: draft.legacyYear,
+    metadata: {
+      citationCount, resourceType: resourceType ?? null, language: draft.language,
+      journal: draft.journal, publisher: draft.publisher, publishedDate: draft.publishedDate,
+    },
   }
 }
 
@@ -269,7 +289,7 @@ function parseReply(reply: ApiReply, limit: number): ProviderPage {
     }
     items.push(project(draft, items.length + 1))
   }
-  return { items, total, totalRelation: null }
+  return { items, total, totalRelation: null, droppedRecords: rawItems.length - items.length }
 }
 
 /** Python reported_count 的 JSON 通道语义：仅接受非负整数，其余视为未知。 */

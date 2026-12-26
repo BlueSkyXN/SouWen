@@ -6,12 +6,23 @@ provider adapters, but do not import concrete providers or delivery frameworks.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Literal, TypeAlias
+import re
+from datetime import date, datetime
+from typing import Annotated, Literal, TypeAlias
 
 from souwen.common_runtime.content import is_interstitial
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 
 class CanonicalModel(BaseModel):
@@ -139,14 +150,28 @@ class ClientRequestContext(CanonicalModel):
     trace_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
-class SearchFilters(CanonicalModel):
-    """Schema-listed filters for the initial canonical Search surface."""
+def _normalise_query(value: str) -> str:
+    if not value.strip():
+        raise ValueError("检索词不能为空")
+    return value.strip()
 
-    year_from: int | None = Field(default=None, ge=0, le=9999)
-    year_to: int | None = Field(default=None, ge=0, le=9999)
-    language: str | None = Field(default=None, min_length=2, max_length=35)
-    open_access: bool | None = None
-    resource_type: str | None = Field(default=None, min_length=1, max_length=64)
+
+SearchQuery = Annotated[str, Field(min_length=1, max_length=4096), AfterValidator(_normalise_query)]
+
+
+class SearchFilters(CanonicalModel):
+    """入口和来源适配器通用的筛选字段。"""
+
+    year_from: StrictInt | None = Field(default=None, ge=1, le=9999)
+    year_to: StrictInt | None = Field(default=None, ge=1, le=9999)
+    language: str | None = Field(default=None, pattern="^[a-zA-Z]{2}$")
+    open_access: StrictBool | None = None
+    resource_type: str | None = Field(default=None, pattern="^[a-z][a-z0-9_-]{0,63}$")
+
+    @field_validator("language")
+    @classmethod
+    def normalize_language(cls, value: str | None) -> str | None:
+        return value.lower() if value else None
 
     @model_validator(mode="after")
     def _year_range_is_ordered(self) -> SearchFilters:
@@ -162,20 +187,12 @@ class SearchFilters(CanonicalModel):
 class SearchRequest(CanonicalModel):
     """Canonical Search use-case input."""
 
-    query: str = Field(min_length=1, max_length=4096)
+    query: SearchQuery
     domains: tuple[SearchDomain, ...] = Field(min_length=1)
     providers: tuple[ProviderRef, ...] | None = None
     page: SearchPageRequest | None = None
     filters: SearchFilters | None = None
     request_context: ClientRequestContext | None = None
-
-    @field_validator("query")
-    @classmethod
-    def _normalise_query(cls, value: str) -> str:
-        normalised = value.strip()
-        if not normalised:
-            raise ValueError("query must not be blank")
-        return normalised
 
     @model_validator(mode="after")
     def _unique_provider_ids(self) -> SearchRequest:
@@ -193,16 +210,56 @@ class SearchIdentifier(CanonicalModel):
     value: str = Field(min_length=1, max_length=512)
 
 
-class SearchAttributes(CanonicalModel):
-    """Explicit additive metadata shared by the first Provider v2 slices."""
+class RepositoryMetadata(CanonicalModel):
+    """代码仓库的公开字段。编程语言与文献的自然语言分开。"""
 
-    year: int | None = Field(default=None, ge=0, le=9999)
-    authors: tuple[str, ...] = ()
-    identifiers: tuple[SearchIdentifier, ...] = ()
+    stars: int | None = Field(default=None, ge=0)
+    forks: int | None = Field(default=None, ge=0)
+    programming_language: str | None = None
+    updated_at: str | None = None
+    license: str | None = None
+    topics: tuple[str, ...] = ()
+    archived: bool | None = None
+
+
+class SearchMetadata(CanonicalModel):
+    """可公开的来源属性。可选值缺失时保留未知，禁止透传原始响应。"""
+
     resource_type: str | None = Field(default=None, min_length=1, max_length=64)
     language: str | None = Field(default=None, min_length=2, max_length=35)
     open_access: bool | None = None
     citation_count: int | None = Field(default=None, ge=0)
+    journal: str | None = None
+    publisher: str | None = None
+    published_date: str | None = None
+    repository: RepositoryMetadata | None = None
+
+    @field_validator("journal", "publisher", mode="before")
+    @classmethod
+    def clean_label(cls, value: object) -> str | None:
+        return (value.strip()[:512] or None) if isinstance(value, str) else None
+
+    @field_validator("published_date", mode="before")
+    @classmethod
+    def publication_precision(cls, value: object) -> str | None:
+        """保留来源给出的年、月或日精度。只为校验补齐日期，缺少的月和日不对外输出。"""
+        if isinstance(value, date):
+            return value.isoformat()[:10]
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){0,2}", value):
+            return None
+        try:
+            date.fromisoformat((value + "-01-01")[:10])
+        except ValueError:
+            return None
+        return value
+
+
+class SearchAttributes(SearchMetadata):
+    """来源适配器交给搜索模块的标准属性。"""
+
+    year: int | None = Field(default=None, ge=0, le=9999)
+    authors: tuple[str, ...] = ()
+    identifiers: tuple[SearchIdentifier, ...] = ()
 
     @field_validator("authors")
     @classmethod
@@ -223,6 +280,10 @@ class SearchItem(CanonicalModel):
     rank: int | None = Field(default=None, ge=1)
     provenance: tuple[Provenance, ...] = Field(min_length=1)
     attributes: SearchAttributes | None = None
+    field_sources: dict[str, str] = Field(default_factory=dict)
+    citation_counts: dict[str, int] = Field(default_factory=dict)
+    # 仅供旧版紧凑展示兜底，不参与论文去重或详细结果补全。
+    legacy_year: int | None = Field(default=None, ge=0, le=9999, exclude=True)
 
 
 class ProviderFailure(CanonicalModel):
@@ -230,6 +291,10 @@ class ProviderFailure(CanonicalModel):
 
     provider: str = Field(min_length=1, max_length=128)
     code: CanonicalErrorCode
+
+
+class SourceFailure(ProviderFailure):
+    retry_after_seconds: float | None
 
 
 class SearchMeta(CanonicalModel):
@@ -263,6 +328,8 @@ class SearchPage(CanonicalModel):
     page: PageInfo
     meta: SearchMeta
     context: RequestContext
+    incomplete_results: bool = Field(default=False, exclude=True)
+    dropped_records: int = Field(default=0, ge=0, exclude=True)
 
 
 LLMSearchStrategy: TypeAlias = Literal["single", "fanout", "first_success"]
@@ -320,6 +387,14 @@ class ContentMetadata(CanonicalModel):
     quality: Literal["high", "low"] | None = None
     # 实际使用的出口级别（direct/impersonate/proxy/browser）；诊断用途
     egress: str | None = Field(default=None, min_length=1, max_length=32)
+    format: Literal["markdown", "text", "html"] | None = None
+    language: str | None = None
+    author: str | None = None
+    published_date: str | None = None
+    site_name: str | None = None
+    archived: bool = False
+    archive_url: str | None = None
+    archived_at: datetime | None = None
 
 
 class FetchResult(CanonicalModel):
@@ -392,6 +467,7 @@ __all__ = [
     "ProviderProvenance",
     "ProviderRef",
     "Provenance",
+    "RepositoryMetadata",
     "RequestContext",
     "SearchDomain",
     "SearchAttributes",
@@ -399,7 +475,9 @@ __all__ = [
     "SearchIdentifier",
     "SearchItem",
     "SearchMeta",
+    "SearchMetadata",
     "SearchPage",
     "SearchPageRequest",
+    "SearchQuery",
     "SearchRequest",
 ]

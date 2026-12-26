@@ -108,6 +108,22 @@ def test_fetch_page_content_extracts_text_and_metadata(monkeypatch) -> None:
     assert outcome.charset == "utf-8"
 
 
+@pytest.mark.parametrize("status", [200, 206])
+async def test_browser_fallback_rejects_partial_content_before_reading(monkeypatch, status):
+    from unittest.mock import AsyncMock
+
+    page = _FakePage("partial body " * 60)
+    _patch_page(monkeypatch, page)
+    monkeypatch.setattr(_FakeResponse, "status", status)
+    headers = {"content-range": "bytes 100-355/2048"} if status == 200 else {}
+    monkeypatch.setattr(_FakeResponse, "all_headers", AsyncMock(return_value=headers))
+    extract = AsyncMock()
+    monkeypatch.setattr(browser_fetch, "_rendered_text", extract)
+    with pytest.raises(BrowserAcquisitionError, match="invalid_upstream_response"):
+        await browser_fetch.fetch_page_content("https://example.com/page")
+    extract.assert_not_awaited()
+
+
 def test_blocked_initial_url_raises_policy(monkeypatch) -> None:
     async def blocking_resolver(url):
         return None, "private address"
@@ -117,6 +133,41 @@ def test_blocked_initial_url_raises_policy(monkeypatch) -> None:
     with pytest.raises(BrowserAcquisitionError) as exc:
         asyncio.run(browser_fetch.fetch_page_html("http://127.0.0.1:8080/x"))
     assert exc.value.code == "policy_blocked"
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(401, "policy_blocked"), (403, "policy_blocked"), (404, "invalid_upstream_response")],
+)
+async def test_browser_target_status_is_not_a_transient_failure(
+    monkeypatch, mock_public_dns, status, code
+):
+    from unittest.mock import AsyncMock, MagicMock
+    from souwen.common_runtime.provider_support import browser_pinning_proxy
+    from souwen.platform.provider_spi import (
+        ExecutionContext,
+        FetchTargetRequest,
+        ProviderError,
+        RequestContext,
+    )
+    from souwen.providers.runtime_clients.browser_executor import InProcessBrowserFetchExecutor
+
+    proxy = MagicMock(start=AsyncMock(), close=AsyncMock())
+    pool = MagicMock()
+    pool.page.return_value.__aenter__.return_value = _FakePage("not a document")
+    monkeypatch.setattr(browser_pinning_proxy, "PinnedLoopbackProxy", lambda **kwargs: proxy)
+    monkeypatch.setattr(browser_fetch, "_shared_pool", lambda: pool)
+    monkeypatch.setattr(_FakeResponse, "status", status)
+    executor = InProcessBrowserFetchExecutor(proxy_provider=lambda: None)
+    with pytest.raises(ProviderError) as caught:
+        await executor.fetch(
+            FetchTargetRequest(target="https://example.com/page"),
+            RequestContext(request_id="status"),
+            ExecutionContext.with_timeout(5),
+        )
+    assert caught.value.code.value == code
+    assert not caught.value.retryable and caught.value.provider_id == "builtin-fetch"
+    proxy.close.assert_awaited_once()
 
 
 def test_empty_content_maps_to_error(monkeypatch) -> None:

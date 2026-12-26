@@ -2,6 +2,7 @@
 import { SouWen, SouWenError, createFetchTransport } from 'souwen'
 import type { ApiFetch, ApiTransport, HtmlExtractor, SearchResult, SouWenOptions, SourceId } from 'souwen'
 import * as optional from 'souwen/optional'
+import type { DetailedFetchResult, DetailedSearchResult, SearchHit } from 'souwen'
 
 optional satisfies {
   createProxyTransport(url: string): Promise<{ apiTransport: ApiTransport, close(): Promise<void> }>
@@ -31,6 +32,10 @@ const pending: Promise<SearchResult> = client.search({
 })
 
 async function checkTypes(): Promise<void> {
+  const full: DetailedSearchResult = await client.search({ query: 'sample', providers: ['openalex'], detailed: true })
+  const hit: SearchHit | undefined = full.items[0]
+  const page: DetailedFetchResult = await client.fetch({ url: 'https://example.org/', detailed: true })
+  console.log(hit?.metadata.citationCount, full.stats.unique, page.meta.quality)
   const result = await pending
   const first = result.items[0]
   if (first !== undefined) {
@@ -49,6 +54,9 @@ async function checkTypes(): Promise<void> {
 
 function checkErrorNarrowing(error: unknown): string {
   if (error instanceof SouWenError) {
+    if (error.provider === 'builtin-fetch') return 'fetch'
+    const searchProvider: SourceId | undefined = error.provider
+    void searchProvider
     const code = error.code
     const retryAfter = error.retryAfterSeconds
     return `${code}:${retryAfter === undefined ? 'none' : Math.ceil(retryAfter)}`
