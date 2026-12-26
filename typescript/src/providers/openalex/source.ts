@@ -7,7 +7,7 @@ import {
   type ProviderItem,
   type SearchProviderDeclaration,
 } from '../provider.js'
-import { hasMarkup, plainText, truncate } from '../text.js'
+import { hasMarkup, languageTag, optionalText, plainText, publicationDate, truncate } from '../text.js'
 
 const MAX_PAGE = 200
 
@@ -102,11 +102,11 @@ function abstract(value: unknown): string {
   return plainText(text(words.map(({ word }) => word).join(' '), 20_000))
 }
 
-/** 未公开的字段仍参与 Python 客户端的 PaperResult 构造。 */
-function validateMetadata(work: Record<string, unknown>): void {
+/** 与 Python PaperResult 校验同一组字段，仅映射可公开的属性。 */
+function metadata(work: Record<string, unknown>): ProviderItem['metadata'] {
   if (work.type != null) text(work.type, 64)
-  integer(work.cited_by_count)
-  if (work.open_access !== undefined) requireRecord(work.open_access)
+  const citationCount = integer(work.cited_by_count)
+  const access = work.open_access === undefined ? undefined : requireRecord(work.open_access).is_oa
   const pdf = requireRecord(work.best_oa_location || {}).pdf_url
   if (pdf != null) text(pdf)
   const source = requireRecord(work.primary_location || {}).source
@@ -115,11 +115,21 @@ function validateMetadata(work: Record<string, unknown>): void {
   const { concepts = [] } = work
   if (!Array.isArray(concepts)) throw new InvalidUpstreamError('invalid OpenAlex concepts')
   for (const concept of concepts.slice(0, 5)) requireRecord(concept)
+  return {
+    citationCount, openAccess: typeof access === 'boolean' ? access : null,
+    journal: optionalText(journal, 512), resourceType: optionalText(work.type, 64),
+    language: languageTag(work.language),
+    publishedDate: publicationDate(work.publication_date),
+  }
 }
 
 function project(row: unknown, index: number): ProviderItem {
   const work = requireRecord(row)
-  validateMetadata(work)
+  const attributes = metadata(work)
+  const year = integer(work.publication_year, 9999)
+  if (attributes?.publishedDate && year !== null && Number(attributes.publishedDate.slice(0, 4)) !== year) {
+    attributes.publishedDate = null
+  }
   const title = plainText(text(work.display_name === undefined ? work.title : work.display_name, 2048))
   const doi = doiValue(work.doi)
   const url = sourceUrl(work.id)
@@ -136,7 +146,8 @@ function project(row: unknown, index: number): ProviderItem {
     provider: 'openalex',
     identifiers,
     authors: authors(work.authorships),
-    year: integer(work.publication_year, 9999),
+    year: year ?? (attributes?.publishedDate ? Number(attributes.publishedDate.slice(0, 4)) : null),
+    metadata: attributes,
   }
 }
 
@@ -146,8 +157,16 @@ export const openalexProvider: SearchProviderDeclaration = {
   defaultPriority: 2,
   optInOnly: false,
   reportsTotals: true,
-  buildRequest({ query, limit }) {
+  searchFilters: ['language', 'yearFrom', 'yearTo', 'openAccess', 'resourceType'],
+  buildRequest({ query, limit, language, yearFrom, yearTo, openAccess, resourceType }) {
     const params = new URLSearchParams({ search: query, page: '1', per_page: String(Math.min(limit, MAX_PAGE)) })
+    const filters = []
+    if (yearFrom !== undefined) filters.push('from_publication_date:' + String(yearFrom).padStart(4, '0') + '-01-01')
+    if (yearTo !== undefined) filters.push('to_publication_date:' + String(yearTo).padStart(4, '0') + '-12-31')
+    if (language) filters.push('language:' + language)
+    if (openAccess !== undefined) filters.push('is_oa:' + String(openAccess))
+    if (resourceType) filters.push('type:' + resourceType)
+    if (filters.length) params.set('filter', filters.join(','))
     return { url: `https://api.openalex.org/works?${params}`, headers: {}, mediaType: 'json' }
   },
   parseReply(reply) {

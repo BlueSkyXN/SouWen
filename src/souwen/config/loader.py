@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
@@ -306,14 +308,37 @@ def _load_dotenv_config(*, strict: bool = False) -> dict:
     return _load_env_mapping(dotenv_values(path), strict=strict)
 
 
+_client_config: ContextVar[SouWenConfig | None] = ContextVar("souwen_client_config", default=None)
+
+
+@contextmanager
+def client_config(config: SouWenConfig):
+    """只在当前 SDK 调用及其子任务内绑定实例配置，不改进程环境或默认缓存。"""
+    token = _client_config.set(config)
+    try:
+        yield
+    finally:
+        _client_config.reset(token)
+
+
 @lru_cache(maxsize=1)
-def get_config() -> SouWenConfig:
+def _cached_config() -> SouWenConfig:
     """缓存合并后的配置，来源优先级为环境变量、YAML、.env、默认值。
 
     环境变量名为 SOUWEN_<字段名大写>，WARP 同时兼容无前缀写法。
     变更后调用 reload_config() 刷新。
     """
     return load_config()
+
+
+def get_config() -> SouWenConfig:
+    scoped = _client_config.get()
+    return scoped if scoped is not None else _cached_config()
+
+
+get_config.cache_clear = _cached_config.cache_clear
+get_config.cache_info = _cached_config.cache_info
+get_config.cache_parameters = _cached_config.cache_parameters
 
 
 def load_config(*, strict: bool = False) -> SouWenConfig:

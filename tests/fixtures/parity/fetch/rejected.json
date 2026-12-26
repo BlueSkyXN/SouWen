@@ -1,0 +1,19 @@
+{
+  "case": "builtin-fetch-rejected-responses",
+  "synthetic": true,
+  "input": {"url": "https://example.org/document", "provider": "builtin-fetch"},
+  "cases": [
+    {"name": "206", "status": 206, "headers": {"Content-Range": "bytes 0-255/2048"}, "code": "invalid_upstream_response", "http": 502},
+    {"name": "206-without-range", "status": 206, "code": "invalid_upstream_response", "http": 502},
+    {"name": "200-with-range", "status": 200, "headers": {"Content-Range": "bytes 0-255/2048"}, "code": "invalid_upstream_response", "http": 502},
+    {"name": "no-content", "status": 204, "body": "", "code": "invalid_upstream_response", "http": 502},
+    {"name": "401", "status": 401, "code": "policy_blocked", "http": 403},
+    {"name": "403", "status": 403, "code": "policy_blocked", "http": 403},
+    {"name": "404", "status": 404, "code": "invalid_upstream_response", "http": 502},
+    {"name": "503", "status": 503, "code": "provider_unavailable", "retryable": true, "http": 502},
+    {"name": "pdf", "status": 200, "media": "application/pdf", "code": "unsupported_media_type", "http": 415},
+    {"name": "pdf-as-text", "status": 200, "body": "%PDF-1.4 document", "code": "unsupported_media_type", "http": 415},
+    {"name": "binary-as-text", "status": 200, "body": "data\u0000example", "code": "unsupported_media_type", "http": 415},
+    {"name": "blank", "status": 200, "body": "   ", "code": "invalid_upstream_response", "http": 502}
+  ]
+}

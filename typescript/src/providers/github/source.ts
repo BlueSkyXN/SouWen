@@ -8,7 +8,7 @@ import {
   type ProviderItem,
   type SearchProviderDeclaration,
 } from '../provider.js'
-import { plainText, truncate } from '../text.js'
+import { optionalText, plainText, truncate } from '../text.js'
 
 const EXPANSION = ' in:name,description,readme'
 const CJK = /[㐀-鿿]/
@@ -65,6 +65,17 @@ function project(row: unknown, rank: number): ProviderItem | null {
     identifiers: [{ scheme: 'github', value: key }],
     authors: [],
     year: null,
+    metadata: {
+      repository: {
+        stars: reportedCount(row.stargazers_count), forks: reportedCount(row.forks_count),
+        programmingLanguage: optionalText(row.language), updatedAt: optionalText(row.updated_at),
+        license: isRecord(row.license) ? optionalText(row.license.spdx_id) : null,
+        topics: Array.isArray(row.topics)
+          ? row.topics.slice(0, 100).map(item => optionalText(item)).filter((t): t is string => !!t)
+          : [],
+        archived: typeof row.archived === 'boolean' ? row.archived : null,
+      },
+    },
   }
 }
 
@@ -91,17 +102,20 @@ export const githubProvider: SearchProviderDeclaration = {
     const data = jsonObject(reply)
     if (!Array.isArray(data.items)) throw new InvalidUpstreamError('missing GitHub repository list')
     const total = data.incomplete_results === false ? reportedCount(data.total_count) : null
+    const incompleteResults = data.incomplete_results === true
     // 仅在首查原始数组为空时扩展普通多词查询，不因条目过滤或请求失败而补查。
     if (!data.items.length && plainMultiword(query) && !CJK.test(query)) {
-      return { items: [], total, totalRelation: null, followUp: request(query + EXPANSION, limit) }
+      return { items: [], total, totalRelation: null, incompleteResults, followUp: request(query + EXPANSION, limit) }
     }
     const items: ProviderItem[] = []
+    let droppedRecords = 0
     for (const row of data.items) {
       const item = project(row, items.length + 1)
       if (item) items.push(item)
+      else droppedRecords++
       if (items.length === limit) break
     }
     if (total !== null && total < items.length) throw new InvalidUpstreamError('invalid GitHub total')
-    return { items, total, totalRelation: null }
+    return { items, total, totalRelation: null, incompleteResults, droppedRecords }
   },
 }

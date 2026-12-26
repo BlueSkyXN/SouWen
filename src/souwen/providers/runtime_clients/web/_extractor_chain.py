@@ -93,6 +93,8 @@ def _normalize(extracted: dict[str, Any] | None) -> dict[str, Any]:
         "title": "",
         "author": None,
         "date": None,
+        "language": None,
+        "sitename": None,
         "description": "",
         "content_format": "text",
     }
@@ -101,6 +103,32 @@ def _normalize(extracted: dict[str, Any] | None) -> dict[str, Any]:
             if extracted.get(key):
                 base[key] = extracted[key]
     return base
+
+
+def with_page_metadata(html: str, extracted: dict[str, Any]) -> dict[str, Any]:
+    """从页头补齐显式标注的字段，兼容只提供正文的本地提取器。"""
+    from lxml import etree
+
+    result = dict(extracted)
+    try:
+        root = etree.HTML(html[:65_536], parser=etree.HTMLParser(no_network=True))
+    except (ValueError, etree.ParserError):
+        return result
+    if root is None:
+        return result
+
+    def fill(name: str, value: str | None, limit: int = 512) -> None:
+        if not result.get(name) and value and value.strip():
+            result[name] = value.strip()[:limit]
+
+    fill("language", root.get("lang"), 35)
+    fill("title", root.findtext("head/title"), 2048)
+    fields = {"author": "author", "og:site_name": "sitename", "article:published_time": "date"}
+    for tag in root.iterfind("head/meta"):
+        key = (tag.get("property") or tag.get("name") or "").lower()
+        if key in fields:
+            fill(fields[key], tag.get("content"))
+    return result
 
 
 async def extract_body(html: str, url: str) -> dict[str, Any]:

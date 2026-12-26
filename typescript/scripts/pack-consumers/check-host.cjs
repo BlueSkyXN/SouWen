@@ -1,8 +1,10 @@
 // 只用宿主提供的标准 Response 回放 P01，验证归档公开入口和实际请求参数。
 const assert = require('node:assert/strict')
-const { assertRequestMatches, loadParityCase } = require('./build/helpers.js')
+const { assertDetailedCase, assertRequestMatches, loadParityCase } = require('./build/helpers.js')
 
 module.exports = async function checkHost({ SouWen, SouWenError, createFetchTransport }, optional) {
+  await assertDetailedCase(SouWen)
+  console.log('detailed search parity: OK')
   // 导入独立入口无需安装增强库；只有调用所选工厂时才报告缺失能力。
   const unavailable = error => error instanceof SouWenError && error.code === 'unsupported_capability'
   assert.equal(typeof optional.createProxyTransport, 'function')

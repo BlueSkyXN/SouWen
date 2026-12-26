@@ -301,27 +301,19 @@ class FetchModuleService:
             builtin_error = ProviderError(
                 ProviderErrorCode.DEADLINE_EXCEEDED, provider_id=selection.provider_id
             )
-            builtin_result = _failed_result(
-                target_request, context, selection.provider_id, builtin_error
-            )
         except ProviderError as exc:
             builtin_error = exc
-            builtin_result = _failed_result(target_request, context, selection.provider_id, exc)
         except Exception:
             builtin_error = ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE)
-            builtin_result = _failed_result(
-                target_request,
-                context,
-                selection.provider_id,
-                builtin_error,
-            )
-
-        if builtin_result.status == "success" and is_interstitial(
-            builtin_result.content, builtin_result.title
+        if (
+            builtin_error is None
+            and builtin_result.status == "success"
+            and is_interstitial(builtin_result.content, builtin_result.title)
         ):
             builtin_error = ProviderError(
                 ProviderErrorCode.INVALID_UPSTREAM_RESPONSE, provider_id=selection.provider_id
             )
+        if builtin_error is not None:
             builtin_result = _failed_result(
                 target_request, context, selection.provider_id, builtin_error
             )
@@ -345,26 +337,26 @@ class FetchModuleService:
             browser_error = None
         except asyncio.TimeoutError:
             browser_error = ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED)
+        except ProviderError as exc:
+            browser_error = exc
+        except Exception:
+            browser_error = ProviderError(ProviderErrorCode.WORKER_UNAVAILABLE)
+        if browser_error is not None:
             browser_result = _failed_result(
                 target_request, context, selection.provider_id, browser_error
             )
-        except ProviderError as exc:
-            browser_error = exc
-            browser_result = _failed_result(
-                target_request,
-                context,
-                selection.provider_id,
-                exc,
-            )
-        except Exception:
-            browser_error = ProviderError(ProviderErrorCode.WORKER_UNAVAILABLE)
-            browser_result = _failed_result(
-                target_request,
-                context,
-                selection.provider_id,
-                browser_error,
-            )
         provenance = builtin_result.provenance + browser_result.provenance
+        # 浏览器不可用或未提取到正文时，保留原站已明确返回的无效响应。
+        if (
+            builtin_error is not None
+            and builtin_error.code is ProviderErrorCode.INVALID_UPSTREAM_RESPONSE
+            and browser_result.error is not None
+            and browser_result.error.retryable
+            and browser_result.error.code in {"provider_unavailable", "worker_unavailable"}
+        ):
+            return _TargetOutcome(
+                builtin_result.model_copy(update={"provenance": provenance}), builtin_error
+            )
         if builtin_result.status == "success" and (
             browser_result.status != "success"
             or _body_rank(builtin_result) > _body_rank(browser_result)

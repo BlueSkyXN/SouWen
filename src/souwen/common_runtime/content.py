@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+
+
+def is_full_response(status: int, headers: Iterable[str]) -> bool:
+    """正文读取没有发出范围请求，不能把返回的某段字节当成完整页面。"""
+    return status == 200 and not any(name.lower() == "content-range" for name in headers)
+
 
 # 只匹配页首提示，避免把正文讨论验证码、登录或 HTTP 错误的文章整篇丢弃。
 _NOTICE = re.compile(

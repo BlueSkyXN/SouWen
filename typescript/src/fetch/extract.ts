@@ -4,6 +4,13 @@ import type { HtmlExtractor } from '../types.js'
 import { publicUrl } from './target.js'
 
 type PageText = { title: string | null, content: string }
+type Article = PageText & {
+  format: 'text' | 'markdown' | null
+  language?: string
+  author?: string
+  siteName?: string
+  publishedDate?: string
+}
 const MAX_EXTRACTED_BYTES = 4 * 1024 * 1024
 
 function unreadable(): never {
@@ -129,10 +136,10 @@ export async function extract(
   signal: AbortSignal,
   checkTime: () => void,
   htmlExtractor?: HtmlExtractor,
-): Promise<PageText> {
+): Promise<Article> {
   if (!html) {
     checkPage(text, null)
-    return { title: null, content: text }
+    return { title: null, content: text, format: 'text' }
   }
   const { parse, defaultTreeAdapter } = await import('parse5')
   checkTime()
@@ -151,10 +158,19 @@ export async function extract(
     },
   })
   const parts = new Map<string, Tree.Element>()
+  const metadata: Pick<Article, 'author' | 'siteName' | 'publishedDate' | 'language'> = {}
   function find(node: Tree.ChildNode, depth: number): void {
     if (!('tagName' in node) || hidden(node)) return
     if (depth > 256) unreadable()
     if (node.tagName === 'input' && attribute(node, 'type')?.toLowerCase() === 'password') unreadable()
+    if (node.tagName === 'html') metadata.language = attribute(node, 'lang')?.trim().slice(0, 35) || undefined
+    if (node.tagName === 'meta') {
+      const key = (attribute(node, 'property') || attribute(node, 'name'))?.toLowerCase()
+      const value = attribute(node, 'content')?.trim().slice(0, 512) || undefined
+      if (key === 'author') metadata.author ??= value
+      if (key === 'og:site_name') metadata.siteName ??= value
+      if (key === 'article:published_time') metadata.publishedDate ??= value
+    }
     if (!parts.has(node.tagName)) parts.set(node.tagName, node)
     for (const child of node.childNodes) find(child, depth + 1)
   }
@@ -165,7 +181,8 @@ export async function extract(
   if (!root) unreadable()
   const fallback = { title, content: render(root, url) }
   checkHtmlContent(fallback)
-  if (!htmlExtractor) return fallback
+  if (!htmlExtractor) return { ...fallback, ...metadata, format: 'markdown' }
   checkTime()
-  return enhance(htmlExtractor, { html: text, url: url.href, signal }, fallback)
+  const page = await enhance(htmlExtractor, { html: text, url: url.href, signal }, fallback)
+  return { ...page, ...metadata, format: page === fallback ? 'markdown' : null }
 }

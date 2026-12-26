@@ -164,14 +164,13 @@ class HttpTransport:
             return delay if 0 <= delay < float("inf") else None
         except ValueError:
             pass
-        from email.utils import parsedate_to_datetime
+        from email.utils import mktime_tz, parsedate_to_datetime
 
         try:
             dt = parsedate_to_datetime(value)
-            import time
-
-            delay = dt.timestamp() - time.time()
-            return max(0, delay)
+            # HTTP 的 asctime 日期省略了 GMT。显式使用零偏移，避开运行主机的时区。
+            at = dt.timestamp() if dt.tzinfo is not None else mktime_tz((*dt.timetuple(), 0))
+            return max(0, at - time.time())
         except Exception:
             return None
 

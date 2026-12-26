@@ -1,9 +1,4 @@
-"""openalex（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""OpenAlex 检索、筛选和学术元数据。"""
 
 from __future__ import annotations
 
@@ -61,9 +56,6 @@ OPENALEX_PROVIDER_MANIFEST = search_manifest(
 )
 
 
-__all__ = ["OPENALEX_PROVIDER_MANIFEST"]
-
-
 OPENALEX_REST_SPEC = RestJsonProviderSpec(
     provider_id="openalex",
     adapter_id="openalex-search",
@@ -77,9 +69,6 @@ OPENALEX_REST_SPEC = RestJsonProviderSpec(
     ),
     configuration_keys=("enabled",),
 )
-
-__all__ = ["OPENALEX_REST_SPEC"]
-
 
 logger = logging.getLogger(__name__)
 
@@ -142,17 +131,7 @@ class OpenAlexClient:
 
     @staticmethod
     def _reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
-        """从倒排索引重建摘要文本。
-
-        OpenAlex 以 ``{word: [positions]}`` 的形式存储摘要，
-        需要按位置还原为连续文本。
-
-        Args:
-            inverted_index: OpenAlex 返回的 abstract_inverted_index。
-
-        Returns:
-            还原后的摘要纯文本；若输入为空则返回空字符串。
-        """
+        """按倒排索引中每个词的位置重建摘要，保留重复出现的词。"""
         if not inverted_index:
             return ""
         # 展开为 (position, word) 元组列表
@@ -166,17 +145,7 @@ class OpenAlexClient:
         return " ".join(w for _, w in position_word)
 
     def _parse_work(self, work: dict[str, Any]) -> PaperResult:
-        """将 OpenAlex Work 对象转换为 PaperResult。
-
-        Args:
-            work: OpenAlex API 返回的单条 work JSON。
-
-        Returns:
-            统一的 PaperResult 模型。
-
-        Raises:
-            ParseError: 关键字段缺失或格式异常。
-        """
+        """将 OpenAlex Work 转换为论文记录，无法解析时抛出 ParseError。"""
         try:
             # 提取作者列表及其所属机构
             authors: list[Author] = []
@@ -232,6 +201,8 @@ class OpenAlexClient:
                 journal=journal_name,
                 raw={
                     "type": work.get("type"),
+                    "language": work.get("language"),
+                    "publication_date": work.get("publication_date"),
                     "is_oa": work.get("open_access", {}).get("is_oa"),
                     # 取前 5 个主要研究概念
                     "concepts": [c.get("display_name") for c in work.get("concepts", [])[:5]],
@@ -252,18 +223,7 @@ class OpenAlexClient:
         page: int = 1,
         per_page: int = 10,
     ) -> SearchResponse:
-        """全文搜索论文。
-
-        Args:
-            query: 检索关键词。
-            filters: OpenAlex filter 参数，如 ``{"from_publication_date": "2023-01-01"}``。
-            sort: 排序字段，如 ``"cited_by_count:desc"``。
-            page: 页码（从 1 开始）。
-            per_page: 每页条数，上限 200。
-
-        Returns:
-            SearchResponse 包含结果列表及分页信息。
-        """
+        """按 OpenAlex filter 和排序参数检索，页码从 1 开始，每页最多 200 条。"""
         await self._limiter.acquire()
 
         params = self._common_params()
@@ -293,17 +253,7 @@ class OpenAlexClient:
         )
 
     async def get_by_doi(self, doi: str) -> PaperResult:
-        """通过 DOI 获取论文详情。
-
-        Args:
-            doi: 论文 DOI，例如 ``"10.1038/s41586-021-03819-2"``。
-
-        Returns:
-            PaperResult 模型。
-
-        Raises:
-            NotFoundError: DOI 不存在。
-        """
+        """按 DOI 读取论文，找不到时抛出 NotFoundError。"""
         await self._limiter.acquire()
         params = self._common_params()
 
@@ -314,17 +264,7 @@ class OpenAlexClient:
         return self._parse_work(resp.json())
 
     async def get_by_id(self, openalex_id: str) -> PaperResult:
-        """通过 OpenAlex ID 获取论文详情。
-
-        Args:
-            openalex_id: OpenAlex 标识，如 ``"W2741809807"`` 或完整 URL。
-
-        Returns:
-            PaperResult 模型。
-
-        Raises:
-            NotFoundError: ID 不存在。
-        """
+        """按 OpenAlex ID 或完整作品 URL 读取详情，找不到时抛出 NotFoundError。"""
         await self._limiter.acquire()
         params = self._common_params()
 
@@ -355,7 +295,7 @@ class OpenAlexClientProtocol(Protocol):
         page: int = 1,
         per_page: int = 10,
     ) -> Any:
-        """Return a existing ``SearchResponse`` compatible object."""
+        """按 OpenAlex filter 和排序参数检索，页码从 1 开始，每页最多 200 条。"""
 
 
 class OpenAlexSearchProvider(ClientSearchProvider):
@@ -432,6 +372,11 @@ def _to_search_item(paper: Any, *, rank: int) -> SearchItem:
     if not isinstance(raw, Mapping):
         raise ValueError("invalid existing paper attributes")
 
+    language = raw.get("language")
+    published = SearchAttributes.publication_precision(raw.get("publication_date"))
+    year = _optional_int(getattr(paper, "year", None))
+    if published and year is not None and int(published[:4]) != year:
+        published = None
     return SearchItem(
         id=item_id,
         title=title,
@@ -440,12 +385,15 @@ def _to_search_item(paper: Any, *, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider=_PROVIDER_ID, attempt=1, outcome="success"),),
         attributes=SearchAttributes(
-            year=_optional_int(getattr(paper, "year", None)),
+            year=int(published[:4]) if year is None and published else year,
             authors=_author_names(getattr(paper, "authors", None)),
             identifiers=tuple(identifiers),
             resource_type=_optional_text(raw.get("type")),
             open_access=raw.get("is_oa") if isinstance(raw.get("is_oa"), bool) else None,
             citation_count=_optional_nonnegative_int(getattr(paper, "citation_count", None)),
+            journal=getattr(paper, "journal", None),
+            published_date=published,
+            language=language if isinstance(language, str) and 2 <= len(language) <= 35 else None,
         ),
     )
 
@@ -540,8 +488,6 @@ _OPENALEX_BRIDGE_SPEC = ClientSearchSpec(
     "openalex", "paper", _bridge_invoke, _bridge_project, accepts_filters=True
 )
 
-__all__ = ["OpenAlexClientProtocol", "OpenAlexSearchProvider"]
-
 
 def build_provider(
     configuration: Mapping[str, object],
@@ -564,6 +510,7 @@ def resolve_configuration(config: SouWenConfig) -> dict[str, object]:
 
 MANIFEST = OPENALEX_PROVIDER_MANIFEST
 SPEC = OPENALEX_REST_SPEC
+SEARCH_FILTERS = ("language", "year_from", "year_to", "open_access", "resource_type")
 PROVIDER_TYPE = OpenAlexSearchProvider
 
 

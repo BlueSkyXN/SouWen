@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 from collections import Counter
 from dataclasses import asdict
@@ -14,9 +15,18 @@ from souwen.agent import AgentRuntime
 from souwen.common_runtime.egress.network import NetworkOptions
 from souwen.cli_output import emit, error, search_output, stat_line
 from souwen.config.loader import ConfigurationError, config_path, load_config
+from souwen.inputs import FetchInput, InputError, SearchInput, parse_input
 from souwen.modules.fetch.application.reader import format_fetch_error, format_fetch_page
 from souwen.modules.search.application.projection import format_search_error
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
+from souwen.results import (
+    ErrorInfo,
+    PageContent,
+    fetch_page,
+    fetch_result,
+    search_result,
+    search_run,
+)
 from souwen.stats import SourceStat
 
 
@@ -143,39 +153,41 @@ def _doctor(agent: AgentRuntime, cfg: config.SouWenConfig, as_json: bool) -> int
 
 
 async def _search(agent: AgentRuntime, args: argparse.Namespace) -> int:
-    providers = tuple(key.strip() for group in args.provider or [] for key in group.split(","))
-    if len(providers) > 10 or len(set(providers)) != len(providers):
-        raise ConfigurationError("最多指定 10 个互不重复的搜索源")
-    catalog = {item.id: item for item in agent.sources() if item.kind == "search"}
-    if any(key not in catalog for key in providers):
-        raise ConfigurationError("请用 souwen sources 核对搜索源 ID")
-    domain = args.domain or (catalog[providers[0]].domain if providers else "web")
-    if any(catalog[key].domain != domain for key in providers):
-        raise ConfigurationError("--provider 必须属于同一个搜索领域，请核对 --domain")
-    if not 1 <= args.limit <= 50:
-        raise ConfigurationError("--limit 应在 1 至 50 之间")
-    run = await agent.search_detailed(
-        args.query, domain=domain, limit=args.limit, providers=providers or None
+    request = parse_input(
+        SearchInput,
+        query=args.query,
+        limit=args.limit,
+        providers=tuple(key.strip() for group in args.provider or [] for key in group.split(","))
+        or None,
+        language=args.language,
+        year_from=args.year_from,
+        year_to=args.year_to,
+        open_access=args.open_access,
+        resource_type=args.resource_type,
+        **({"domain": args.domain} if args.domain is not None else {}),
     )
-    search_output(run, domain=domain, stats=args.stats, as_json=args.json)
+    if args.detailed:
+        emit((await search_result(agent, request)).model_dump(mode="json"), "", True)
+    else:
+        run = await search_run(agent, request)
+        search_output(run, domain=request.domain, stats=args.stats, as_json=args.json)
     return 0
 
 
 async def _fetch(agent: AgentRuntime, args: argparse.Namespace) -> int:
-    if args.start < 0 or not 1 <= args.max_chars <= 200_000:
-        raise ConfigurationError("--start 应为非负数，--max-chars 应在 1 至 200000 之间")
-    if args.provider is not None and not any(
-        item.id == args.provider and item.kind == "fetch" for item in agent.sources()
-    ):
-        raise ConfigurationError("请用 souwen sources 核对抓取源 ID")
+    request = parse_input(
+        FetchInput, url=args.url, start=args.start, max_chars=args.max_chars, provider=args.provider
+    )
     if args.output and args.output.exists():
         raise FileExistsError
-    page = await agent.fetch(
-        args.url, start=args.start, max_chars=args.max_chars, provider=args.provider
-    )
-    payload = asdict(page)
+    if args.detailed:
+        page = await fetch_result(agent, request)
+        payload = page.model_dump(mode="json")
+    else:
+        page = await fetch_page(agent, request)
+        payload = PageContent.from_page(page).model_dump(mode="json")
     if not args.output:
-        emit(payload, format_fetch_page(page), args.json)
+        emit(payload, "" if args.json else format_fetch_page(page), args.json)
         return 0
     with args.output.open("x", encoding="utf-8", newline="") as stream:
         stream.write(page.content)
@@ -257,6 +269,10 @@ async def _sources(agent: AgentRuntime, args: argparse.Namespace) -> int:
             line += "  支持" + "、".join(
                 "收录量" if mode == "corpus" else "命中量" for mode in item.stats_modes
             )
+        if item.search_filters:
+            line += "  可筛选 " + " ".join(
+                "--" + key.replace("_", "-") for key in item.search_filters
+            )
         rows.append(row)
         lines.append(line)
     emit({"sources": rows, "returned": len(rows)}, "\n".join(lines), args.json)
@@ -288,10 +304,18 @@ async def _local(args: argparse.Namespace, cfg: config.SouWenConfig) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    # 独立命令未配置日志时，避免 logging.lastResort 把重试警告写进 JSON 错误流。
+    sink = logging.NullHandler() if args.json else None
+    if sink is not None:
+        logging.getLogger("souwen").addHandler(sink)
     try:
         if args.command == "config":
             return _configuration(args)
-        if getattr(args, "domain", None) is not None and args.domain not in config.SEARCH_DOMAINS:
+        if (
+            args.command in {"sources", "stats"}
+            and args.domain is not None
+            and args.domain not in config.SEARCH_DOMAINS
+        ):
             raise ConfigurationError("可选领域为 " + ", ".join(config.SEARCH_DOMAINS))
         if args.command == "doctor":
             if args.live:
@@ -316,7 +340,9 @@ def run(args: argparse.Namespace) -> int:
             return 0
         return asyncio.run(_local(args, cfg))
     except ConfigurationError as exc:
-        return error(str(exc), 2, args.json)
+        return error(str(exc), 2, args.json, code="invalid_config")
+    except InputError as exc:
+        return error(str(exc), 2, args.json, code="invalid_request")
     except ProviderError as exc:
         formatter = format_fetch_error if args.command == "fetch" else format_search_error
         status = (
@@ -337,9 +363,17 @@ def run(args: argparse.Namespace) -> int:
             message,
             status,
             args.json,
-            code=exc.code.value,
-            provider=exc.provider_id,
-            failed=[item.model_dump() for item in exc.failures],
+            **ErrorInfo.from_error(exc).model_dump(
+                mode="json",
+                exclude=None
+                if getattr(args, "detailed", False)
+                else {"failed": {"__all__": {"retry_after_seconds"}}},
+            ),
         )
     except (ValueError, RuntimeError):
-        return error("配置或运行时无效，请核对配置文件、环境变量和源 ID", 2, args.json)
+        return error(
+            "配置或运行时无效，请核对配置文件、环境变量和源 ID", 2, args.json, code="invalid_config"
+        )
+    finally:
+        if sink is not None:
+            logging.getLogger("souwen").removeHandler(sink)

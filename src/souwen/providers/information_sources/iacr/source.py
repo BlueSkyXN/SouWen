@@ -1,9 +1,4 @@
-"""iacr（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""IACR ePrint 预印本检索。"""
 
 from __future__ import annotations
 
@@ -19,6 +14,7 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     ClientSearchProvider,
     ClientSearchSpec,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spi import (
@@ -37,48 +33,7 @@ from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-IACR_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "iacr",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "iacr-search",
-                "capability": "search",
-                "export": "IacrSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "iacr-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["eprint.iacr.org"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["iacr-provider-config-v1"],
-        },
-    }
-)
-
-__all__ = ["IACR_PROVIDER_MANIFEST"]
-
+IACR_PROVIDER_MANIFEST = provider_manifest("iacr", "IacrSearchProvider", ["eprint.iacr.org"])
 
 IACR_BRIDGE_SPEC = ClientSearchProviderSpec(
     provider_id="iacr",
@@ -93,9 +48,6 @@ IACR_BRIDGE_SPEC = ClientSearchProviderSpec(
     configuration_keys=("enabled",),
 )
 
-__all__ = ["IACR_BRIDGE_SPEC"]
-
-
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://eprint.iacr.org"
@@ -108,18 +60,7 @@ _AUTHOR_AND_RE = re.compile(r"\s+and\s+", re.IGNORECASE)
 
 
 class IacrClient:
-    """IACR ePrint 密码学预印本搜索客户端（实验性）。
-
-    特点:
-        - 无需 API Key，零配置即用
-        - 密码学 / 安全 / 理论领域的权威预印本来源
-        - 通过 HTML 抓取实现，**实验性**——页面结构变更时可能失效
-        - 不二次抓取详情页，所有字段从搜索结果块解析
-
-    Warning:
-        实验性数据源。IACR 调整页面 CSS / DOM 时本客户端可能停止工作，
-        请定期校验 selectors 与抽取逻辑。
-    """
+    """IACR ePrint 仅解析检索页，页面结构变化时应复核选择器和提取结果。"""
 
     def __init__(self) -> None:
         """初始化 IACR ePrint 搜索客户端。"""
@@ -176,14 +117,7 @@ class IacrClient:
 
     @classmethod
     def _parse_result_block(cls, block: Any) -> PaperResult | None:
-        """将单个搜索结果 HTML 块解析为 PaperResult。
-
-        Args:
-            block: BeautifulSoup Tag，对应一个 div.mb-4 结果容器。
-
-        Returns:
-            PaperResult；若关键字段（paper_id / title）缺失则返回 None。
-        """
+        """从结果块提取论文记录。"""
         try:
             paper_id = cls._extract_paper_id(block)
             if not paper_id:
@@ -262,19 +196,7 @@ class IacrClient:
         query: str,
         max_results: int = 10,
     ) -> SearchResponse:
-        """搜索 IACR ePrint 密码学预印本归档。
-
-        Note:
-            **实验性数据源**：本方法通过 HTML 抓取实现。
-            如果 IACR 调整页面结构（CSS class / DOM 层级），结果可能为空或异常。
-
-        Args:
-            query: 搜索关键词。
-            max_results: 最大返回结果数。
-
-        Returns:
-            SearchResponse 包含 PaperResult 列表。
-        """
+        """检索 IACR ePrint 预印本，不额外访问详情页。"""
         await self._limiter.acquire()
 
         encoded_query = quote(query, safe="")
@@ -415,8 +337,6 @@ def _text(value: Any) -> str:
 _BRIDGE_SPEC = ClientSearchSpec(_PROVIDER_ID, "paper", _invoke, _project)
 
 assert IACR_BRIDGE_SPEC.adapter_kind == "client_adapter"
-
-__all__ = ["IacrClientProtocol", "IacrSearchProvider"]
 
 
 def build_provider(

@@ -129,7 +129,7 @@ try {
   writeFileSync(join(consumerDir, 'package.json'), JSON.stringify(consumer))
   writeFileSync(join(consumerDir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages }))
   // 只复制测试工具和数据，保持 helpers.js 到样本的相对路径。两个消费者只从归档加载 SDK。
-  const fixtures = join('tests', 'fixtures', 'parity', 'search')
+  const fixtures = join('tests', 'fixtures', 'parity')
   cpSync(join(repoRoot, fixtures), join(workDir, fixtures), { recursive: true })
   mkdirSync(join(consumerDir, 'build'))
   cpSync(join(packageRoot, 'build', 'helpers.js'), join(consumerDir, 'build', 'helpers.js'))
@@ -174,6 +174,20 @@ try {
   } finally {
     renameSync(parked, parser)
   }
+
+  step('installed SDK checks publication dates, incomplete results and per-source failures')
+  cpSync(join(packageRoot, 'build', 'detailed.test.js'), join(consumerDir, 'build', 'detailed.test.js'))
+  const details = run('node', ['--test', '--test-reporter=tap', 'build/detailed.test.js'], { cwd: consumerDir })
+  assert.match(details.stdout, /^# pass [1-9]\d*$/m)
+
+  step('installed SDK replays shared fetch pages, response errors and rate limits')
+  cpSync(join(packageRoot, 'build', 'fetch.test.js'), join(consumerDir, 'build', 'fetch.test.js'))
+  const fetchCase = run('node', [
+    '--test', '--test-reporter=tap', '--test-name-pattern=^shared detailed fetch', 'build/fetch.test.js',
+  ], { cwd: consumerDir })
+  assert.match(fetchCase.stdout, /^ok \d+ - shared detailed fetch matches the Python SDK, CLI and HTTP page$/m)
+  assert.match(fetchCase.stdout, /^ok \d+ - shared detailed fetch rate limits retain the source and Retry-After$/m)
+  assert.match(fetchCase.stdout, /^ok \d+ - shared detailed fetch rejects partial pages and names the source of response errors$/m)
 
   step('TypeScript consumers resolve both declaration branches')
   const tsc = join(packageRoot, 'node_modules', '.bin', 'tsc')

@@ -48,6 +48,7 @@ def _result(**overrides: object) -> ResearchOutputResult:
         "title": "Climate data",
         "creators": [ResearchContributor(name="Ada Author")],
         "publication_year": 2024,
+        "publisher": "Research Archive",
         "resource_type_general": "Dataset",
         "resource_type": "Research dataset",
         "language": "en",
@@ -104,6 +105,7 @@ async def test_datacite_projects_only_safe_canonical_research_output_fields() ->
     assert str(item.url) == "https://doi.org/10.5281/zenodo.3723806"
     assert item.attributes is not None
     assert item.attributes.year == 2024
+    assert item.attributes.publisher == "Research Archive"
     assert item.attributes.authors == ("Ada Author",)
     assert item.attributes.resource_type == "Dataset"
     assert item.attributes.language == "en"

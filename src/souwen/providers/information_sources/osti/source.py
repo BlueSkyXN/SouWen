@@ -24,14 +24,19 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
-    SearchIdentifier,
     SearchItem,
     SearchMeta,
     SearchPage,
     SearchRequest,
 )
 from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_date,
+    paper_identifiers,
+)
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -292,9 +297,10 @@ def _item(value: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider=_PROVIDER_ID, attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=paper_date(value),
             year=year,
             authors=authors,
-            identifiers=(SearchIdentifier(scheme="osti", value=identifier),),
+            identifiers=paper_identifiers("osti", identifier, getattr(value, "doi", None)),
             resource_type=_optional_text(raw.get("product_type")),
         ),
     )

@@ -1,0 +1,22 @@
+{
+  "case": "builtin-fetch-rate-limit",
+  "synthetic": true,
+  "input": {"url": "https://example.org/article", "provider": "builtin-fetch"},
+  "now": "2025-01-01T00:00:00Z",
+  "error": {"code": "rate_limited", "provider": "builtin-fetch", "retryable": true, "failed": []},
+  "cases": [
+    {"header": "31", "seconds": 31},
+    {"header": "2.5", "seconds": 2.5},
+    {"header": "Wed, 01 Jan 2025 00:00:17 GMT", "seconds": 17},
+    {"header": "Wednesday, 01-Jan-25 00:00:17 GMT", "seconds": 17},
+    {"header": "Wed Jan  1 00:00:17 2025", "seconds": 17},
+    {"header": "0", "seconds": 0},
+    {"header": "Tue, 31 Dec 2024 23:59:59 GMT", "seconds": 0},
+    {"header": null, "seconds": null},
+    {"header": "later", "seconds": null},
+    {"header": "Sun, 30 Feb 2025 00:00:17 GMT", "seconds": null},
+    {"header": "2025-01-02 00:00:17", "seconds": null},
+    {"header": "-1", "seconds": null},
+    {"header": "Infinity", "seconds": null}
+  ]
+}

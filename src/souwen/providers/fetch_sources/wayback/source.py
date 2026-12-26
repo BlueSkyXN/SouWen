@@ -1,9 +1,4 @@
-"""wayback（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""Wayback 快照查询、读取和时间标注。"""
 
 from __future__ import annotations
 
@@ -19,6 +14,7 @@ from souwen.common_runtime.egress.httpx_network import network_options
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+from souwen.common_runtime.content import is_full_response
 from souwen.common_runtime.security import validate_fetch_url
 from souwen.common_runtime.transport import HttpTransport, RateLimitError
 from souwen.config import SouWenConfig
@@ -27,6 +23,7 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     ClientFetchProvider,
     ClientFetchSpec,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spi import (
@@ -48,50 +45,19 @@ from souwen.providers.runtime_clients.models import (
 from souwen.providers.runtime_clients.web._extractor_chain import (
     content_quality,
     recover_short_html,
+    with_page_metadata,
 )
 from souwen.providers.runtime_clients.web._html_extract import extract_from_html
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 from souwen.platform.provider_spi import FetchResult as ProviderFetchResult
 
-
-from souwen.platform.manifest_registry import ProviderManifest
-
-WAYBACK_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "wayback",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["fetch"],
-        "adapters": [
-            {
-                "id": "wayback-fetch",
-                "capability": "fetch",
-                "export": "WaybackFetchProvider",
-                "availability": "always",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "wayback-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["archive.org", "web.archive.org"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["wayback-provider-config-v1"],
-        },
-    }
+WAYBACK_PROVIDER_MANIFEST = provider_manifest(
+    "wayback",
+    "WaybackFetchProvider",
+    ["archive.org", "web.archive.org"],
+    capability="fetch",
+    availability="always",
 )
 
 
@@ -209,16 +175,7 @@ class WaybackClient(BaseScraper):
     async def _check_availability(
         self, url: str, timeout: float, timestamp: str | None = None
     ) -> dict[str, Any]:
-        """查询 archive.org 可用性 API（纯 JSON 接口，使用 httpx 直连）
-
-        Args:
-            url: 待查询的目标 URL
-            timeout: 单次请求超时
-            timestamp: 可选，指定查询最接近该时间的快照（YYYYMMDD 或 YYYYMMDDHHMMSS）
-
-        Returns:
-            archive.org/wayback/available 的 JSON 响应（解析后的 dict）
-        """
+        """按 YYYYMMDD 或 YYYYMMDDHHMMSS 查询最近快照，返回 Availability API 原始 JSON。"""
         params: dict[str, Any] = {"url": url}
         if timestamp:
             params["timestamp"] = timestamp
@@ -233,16 +190,7 @@ class WaybackClient(BaseScraper):
         timestamp: str | None = None,
         timeout: float = 30.0,
     ) -> WaybackAvailability:
-        """检查 URL 是否有 Wayback Machine 存档（公开 Availability API）
-
-        Args:
-            url: 目标 URL
-            timestamp: 可选，指定查询最接近该时间的快照（YYYYMMDD 或 YYYYMMDDHHMMSS）
-            timeout: 超时秒数
-
-        Returns:
-            WaybackAvailability 结构化可用性信息；任何异常都会被封装到 error 字段
-        """
+        """检查指定时间附近的存档可用性，异常记录在 error 中。"""
         try:
             avail_data = await self._check_availability(url, timeout=timeout, timestamp=timestamp)
             closest = (avail_data.get("archived_snapshots") or {}).get("closest") or {}
@@ -277,18 +225,7 @@ class WaybackClient(BaseScraper):
             )
 
     async def save_page(self, url: str, timeout: float = 60.0) -> WaybackSaveResult:
-        """触发 Wayback Machine 立即存档指定 URL（Save Page Now 基础版）
-
-        通过 Save Page Now 服务请求 Internet Archive 立即抓取并存档网页当前状态。
-        无需 API Key，但受 archive.org 全局限流约束。
-
-        Args:
-            url: 要存档的网页 URL
-            timeout: 超时秒数（存档可能需要较长时间，默认 60s）
-
-        Returns:
-            WaybackSaveResult 包含存档结果；任何异常都会被封装到 error 字段
-        """
+        """通过 Save Page Now 请求即时存档。受全局限流约束，失败时返回 error。"""
         from souwen.providers.runtime_clients.web.fetch import validate_fetch_url
 
         valid, reason = validate_fetch_url(url)
@@ -408,15 +345,7 @@ class WaybackClient(BaseScraper):
         return None
 
     async def fetch(self, url: str, timeout: float = 30.0) -> FetchResult:
-        """查询最新存档快照并抓取原始 HTML
-
-        Args:
-            url: 目标网页 URL
-            timeout: 超时秒数（应用于可用性 API 调用层）
-
-        Returns:
-            FetchResult 包含提取的内容与快照元数据
-        """
+        """查找最近的可读 HTML 快照，提取正文并保留快照地址和时间。"""
         from souwen.providers.runtime_clients.web.fetch import validate_fetch_url
 
         valid, reason = validate_fetch_url(url)
@@ -468,12 +397,13 @@ class WaybackClient(BaseScraper):
                 raise ValueError("存档地址不属于 Wayback")
             raw_snapshot_url = self._to_raw_snapshot_url(snapshot_url)
             snap_resp = await self._fetch(raw_snapshot_url)
-            html = snap_resp.text or ""
-
-            if snap_resp.status_code != 200:
+            if not is_full_response(snap_resp.status_code, snap_resp.headers):
                 raise ValueError("存档页面不可用")
+            html = snap_resp.text or ""
             stage = "extract"
-            extracted = recover_short_html(html, extract_from_html(html, url))
+            extracted = with_page_metadata(
+                html, recover_short_html(html, extract_from_html(html, url))
+            )
             content = extracted.get("content", "") or ""
             title = extracted.get("title", "") or ""
             content_format = extracted.get("content_format", "markdown") or "markdown"
@@ -498,6 +428,9 @@ class WaybackClient(BaseScraper):
                     "provider": "wayback",
                     "archive_url": snapshot_url,
                     "timestamp": timestamp,
+                    "article_date": extracted.get("date"),
+                    "language": extracted.get("language"),
+                    "sitename": extracted.get("sitename"),
                     "egress": getattr(snap_resp, "souwen_egress", None)
                     or (getattr(snap_resp, "extensions", None) or {}).get("souwen_egress"),
                 },
@@ -524,16 +457,7 @@ class WaybackClient(BaseScraper):
         max_concurrency: int = 2,
         timeout: float = 30.0,
     ) -> FetchResponse:
-        """批量抓取多个 URL（低并发 + 间隔以尊重 IA 限流 ~1 req/s）
-
-        Args:
-            urls: URL 列表
-            max_concurrency: 最大并发数（默认 2）
-            timeout: 每个 URL 超时
-
-        Returns:
-            FetchResponse 聚合结果
-        """
+        """低并发逐项读取快照，限制访问频率。timeout 按 URL 计。"""
         # Semaphore 控制并发；每次请求后 sleep 0.5s 以避免触发 Internet Archive 限流
         sem = asyncio.Semaphore(max_concurrency)
 
@@ -566,34 +490,7 @@ class WaybackClient(BaseScraper):
         collapse: str | None = None,
         timeout: float = 30.0,
     ) -> WaybackCDXResponse:
-        """查询 URL 的所有历史快照（CDX Server API）
-
-        Args:
-            url: 目标 URL（支持通配符 * 查询整个域名）
-            from_date: 起始日期（YYYYMMDD 或 YYYY-MM-DD 格式）
-            to_date: 结束日期（YYYYMMDD 或 YYYY-MM-DD 格式）
-            filter_status: 过滤状态码列表（如 [200, 301]）
-            filter_mime: 过滤 MIME 类型（如 "text/html"）
-            limit: 最大返回快照数量（默认无限制）
-            collapse: 去重字段（如 "timestamp:8" 按天去重，"digest" 按内容去重）
-            timeout: 请求超时秒数
-
-        Returns:
-            WaybackCDXResponse 包含快照列表和元数据
-
-        示例:
-            # 查询某个 URL 的所有快照
-            resp = await client.query_snapshots("example.com")
-
-            # 查询 2023 年的快照
-            resp = await client.query_snapshots("example.com", from_date="20230101", to_date="20231231")
-
-            # 只查询成功的 HTML 页面
-            resp = await client.query_snapshots("example.com", filter_status=[200], filter_mime="text/html")
-
-            # 按天去重，只返回每天第一个快照
-            resp = await client.query_snapshots("example.com", collapse="timestamp:8")
-        """
+        """按 URL 或通配符查询 CDX。日期支持 YYYYMMDD 或 YYYY-MM-DD，collapse 可用 timestamp:8 按天去重或 digest 按内容去重。"""
         try:
             # 构建 CDX API 请求参数
             params: dict[str, Any] = {
@@ -751,8 +648,19 @@ def _project(
     if title is not None and not isinstance(title, str):
         raise ValueError("invalid Wayback title")
     now = datetime.now(timezone.utc)
-    raw = getattr(receipt, "raw", None)
-    egress = raw.get("egress") if isinstance(raw, dict) else None
+    raw = receipt.raw if isinstance(getattr(receipt, "raw", None), dict) else {}
+    egress = raw.get("egress")
+    stamp = raw.get("timestamp")
+    archived_at = None
+    archive_url = None
+    if isinstance(stamp, str) and re.fullmatch(r"[0-9]{14}", stamp):
+        try:
+            archived_at = datetime.strptime(stamp, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+        expected = f"https://web.archive.org/web/{stamp}/{final}"
+        if archived_at and raw.get("archive_url") == expected:
+            archive_url = expected
     limit = request.content.max_code_points if request.content else None
     truncated = bool(limit and len(content) > limit)
     if truncated:
@@ -765,6 +673,17 @@ def _project(
         content=content,
         content_metadata=ContentMetadata(
             media_type="text/html",
+            format=getattr(receipt, "content_format", None),
+            author=getattr(receipt, "author", None),
+            language=raw.get("language") if isinstance(raw.get("language"), str) else None,
+            site_name=raw.get("sitename") if isinstance(raw.get("sitename"), str) else None,
+            # 旧客户端的 published_date 可能取自快照时间。二者不能混用。
+            published_date=raw.get("article_date")
+            if isinstance(raw.get("article_date"), str)
+            else None,
+            archive_url=archive_url,
+            archived=True,
+            archived_at=archived_at,
             retrieved_at=now,
             truncated=truncated,
             egress=egress if egress in ("direct", "impersonate", "proxy", "browser") else None,

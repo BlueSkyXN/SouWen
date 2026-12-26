@@ -18,6 +18,22 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 1. 从仓库根在 Python 开发环境运行 `python3 -m pytest tests/test_typescript_parity.py -q`。[参考测试](../tests/test_typescript_parity.py)从 `AgentRuntime.search_detailed` 进入，在 HTTPX 层返回合成响应，保留客户端请求构造、模型校验、投影、归并和计数。
 2. 在 `typescript/` 运行 `npm ci --ignore-scripts`、`npm run typecheck`、`npm test` 和 `npm run test:pack`。最后一步将真实归档独立安装，分别用 `require` 和静态 `import` 回放同一批样本。运行及声明文件均从安装包解析。
 3. [基准样本](../tests/fixtures/parity/search/crossref-paper.json)提供请求、响应和完整预期。[边界样本](../tests/fixtures/parity/search/crossref-cases.json)沿用基准请求和 HTTP 外层，逐项替换 `message` 和预期。其他来源和[多源样本](../tests/fixtures/parity/search/multi-cases.json)逐一列出所有 HTTP 交换。按来源和各自的请求顺序核对次数、方法、路径、参数、结果及错误。两端分别验证，不用一端的输出生成另一端的预期。
+4. `python3 -m pytest tests/test_sdk.py -q` 从 Python SDK、CLI 和 HTTP 三个入口分别回放[搜索样本](../tests/fixtures/parity/search/detailed.json)和[抓取样本](../tests/fixtures/parity/fetch/detailed.json)。Node 的源码及安装包测试使用相同样本。比较时只转换字段命名并单独检查耗时和实际取得时间，来源和值均保留。
+
+## 详细模式
+
+[共用输入和结果](../docs/search-fetch.md)以 Python 的 snake_case 为准，Node 的属性名和 `fieldSources` 中的字段名使用 camelCase。来源 ID、消息码、错误码保持一致。归并时保留首个有效值，其他来源只补缺失字段，保留零和布尔假值。不同来源的引用量分别存放。
+
+| 行为 | Python SDK、HTTP 和 CLI | Node.js SDK |
+|---|---|---|
+| 选择结果 | SDK 直接返回详细结果，HTTP 用 `detailed`，CLI 用 `--detailed` | `detailed: true` 选择详细返回类型。常规搜索仍要求领域且上限为 100 |
+| 搜索与筛选 | 详细模式 1–50 条。点名时推断领域，未点名默认 `web` | 同一上限，点名时可推断领域，未点名时必须指定已实现的领域 |
+| 统计 | 详细搜索提供逐源命中量和本次合并统计。CLI 和 Python 可另查收录量 | 详细搜索使用同一统计口径，未实现独立的全库统计调用 |
+| 抓取 | 可复用同一实例内的缓存，标注历史快照和上游截断 | 仅支持内置静态抓取，`meta.cached`、`meta.archived` 恒为假。超过响应大小限制会报错 |
+| 指定 `builtin-fetch` 的目标站响应 | 206、带 `Content-Range` 的 200、404 和空正文归为无效响应。401、403 归为策略拒绝，5xx 可重试 | 对照[同一组失败样本](../tests/fixtures/parity/fetch/rejected.json)检查错误码、来源和重试标记。下表中的搜索 API 状态处理只适用于搜索请求 |
+| 指定 `builtin-fetch` 的 429 | `provider` 标明抓取源，`retry_after_seconds` 取目标站的等待时间，未知时为 `None`。未给出正数等待时间时，抓取器可按原有策略在内部重试 | 同一[限流样本](../tests/fixtures/parity/fetch/rate-limited.json)，`retryAfterSeconds` 未知时为 `undefined`。不自动重试。通用错误的 `provider` 也可为 `'builtin-fetch'`，搜索输入仍只接受 `SourceId` |
+
+当前源码的普通模式和详细模式都会校验额外字段。用变量传递选项时，TypeScript 可能允许附加属性，例如 `requestId`。调用前请只取 SDK 支持的字段，其他上下文留在宿主。
 
 ## Crossref 的判断顺序
 

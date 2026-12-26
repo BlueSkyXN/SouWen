@@ -26,7 +26,6 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
-    SearchIdentifier,
     SearchItem,
     SearchMeta,
     SearchPage,
@@ -38,7 +37,12 @@ from souwen.providers.runtime_clients.metrics import (
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_identifiers,
+)
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -372,9 +376,10 @@ def _item(paper: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider="hal", attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            journal=getattr(paper, "journal", None),
             year=paper.year,
             authors=tuple(author.name for author in paper.authors),
-            identifiers=(SearchIdentifier(scheme="hal", value=identifier),),
+            identifiers=paper_identifiers("hal", identifier, getattr(paper, "doi", None)),
             resource_type=paper.raw.get("doc_type"),
         ),
     )

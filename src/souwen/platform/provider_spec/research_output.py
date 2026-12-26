@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,6 +21,7 @@ from souwen.platform.provider_spi import (
     SearchIdentifier,
     SearchItem,
     SearchMeta,
+    SearchMetadata,
     SearchPage,
     SearchRequest,
 )
@@ -86,6 +88,7 @@ def project_research_output_search_page(
 
     return SearchPage(
         items=tuple(_item(provider_id, value, rank) for rank, value in enumerate(results, 1)),
+        dropped_records=getattr(response, "dropped_records", 0),
         page=PageInfo(limit=limit, next_cursor=None, total=total),
         meta=SearchMeta(requested=(provider_id,), succeeded=(provider_id,)),
         context=context,
@@ -100,15 +103,20 @@ def _item(provider_id: str, value: Any, rank: int) -> SearchItem:
         raise ValueError("research-output record identifier is too long")
     title = _text(getattr(value, "title", None), "title")
     url = _http_url(getattr(value, "source_url", None))
+    year = _safe_year(getattr(value, "publication_year", None))
+    published = _issued_date(value, year)
 
     return SearchItem(
         id=f"{provider_id}:{identifier}",
         title=title,
         url=url,
+        snippet=_abstract(value),
         rank=rank,
         provenance=(Provenance(provider=provider_id, attempt=1, outcome="success"),),
         attributes=SearchAttributes(
-            year=_safe_year(getattr(value, "publication_year", None)),
+            year=int(published[:4]) if year is None and published else year,
+            published_date=published,
+            publisher=getattr(value, "publisher", None),
             authors=_safe_creator_names(getattr(value, "creators", ())),
             identifiers=_safe_identifiers(
                 provider_id, identifier, getattr(value, "identifiers", ())
@@ -122,6 +130,37 @@ def _item(provider_id: str, value: Any, rank: int) -> SearchItem:
             open_access=_explicit_open_access(getattr(value, "access", None)),
         ),
     )
+
+
+def _issued_date(record: Any, year: int | None) -> str | None:
+    """只取发布日，不用入库、上传或修改时间填补缺失日期。"""
+    for item in getattr(record, "dates", ()):
+        if (item.date_type or "").casefold() not in {"issued", "published"}:
+            continue
+        value = item.value.strip()
+        if "T" in value:
+            try:
+                value = datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
+            except ValueError:
+                continue
+        date = SearchMetadata.publication_precision(value)
+        if date and (year is None or year == int(date[:4])):
+            return date
+    return None
+
+
+def _abstract(record: Any) -> str | None:
+    for item in getattr(record, "descriptions", ()):
+        if (item.description_type or "").casefold() != "abstract":
+            continue
+        text = item.value.strip()
+        if "<" in text and ">" in text:
+            from bs4 import BeautifulSoup
+
+            text = BeautifulSoup(text, "html.parser").get_text(" ", strip=True)
+        if text:
+            return text[:20_000]
+    return None
 
 
 def _text(value: Any, field: str) -> str:

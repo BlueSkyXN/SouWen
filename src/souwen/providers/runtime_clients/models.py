@@ -2,33 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from souwen.platform.provider_spi import SearchIdentifier, SearchMetadata
+
 
 def _coerce_date(value):
-    """宽松日期归一化
-
-    将多种日期格式统一为 date 对象，或返回 None（无效值时）。
-
-    支持格式：
-        - None / 空字符串 → None
-        - datetime 对象 → date
-        - date 对象 → date（保持不变）
-        - ISO 日期字符串 (YYYY-MM-DD) → date
-        - ISO 时间戳 (YYYY-MM-DDTHH:MM:SS...) → 提取日期部分
-
-    Args:
-        value: 待转换的日期值
-
-    Returns:
-        date 对象或 None
-
-    Note:
-        无法解析的值返回 None，不抛异常（宽松验证）
-    """
+    """将 date、datetime 或 ISO 日期及时间戳转换成日期，缺失或无法解析时返回 None。"""
     if value in (None, ""):
         return None
     if isinstance(value, datetime):
@@ -49,13 +33,7 @@ def _coerce_date(value):
 
 
 class Author(BaseModel):
-    """作者信息
-
-    Attributes:
-        name: 作者姓名
-        affiliation: 所属机构（可选）
-        orcid: ORCID 标识符（可选）
-    """
+    """论文作者及可选的机构和 ORCID。"""
 
     name: str
     affiliation: str | None = None
@@ -63,27 +41,7 @@ class Author(BaseModel):
 
 
 class PaperResult(BaseModel):
-    """统一论文结果模型
-
-    所有论文数据源的结果都应归一化为此格式。支持部分字段缺失（None）。
-
-    Attributes:
-        source: registry adapter name
-        title: 论文标题
-        authors: 作者列表（Author 对象）
-        abstract: 摘要文本（可选）
-        doi: DOI 标识符（可选）
-        year: 发表年份（整数）
-        publication_date: 发表日期（ISO 日期对象）
-        journal: 期刊名称（可选）
-        venue: 会议/期刊场地（可选）
-        citation_count: 被引用次数（可选）
-        open_access_url: 开源获取 URL（可选）
-        pdf_url: PDF 链接（可选）
-        source_url: 原数据源的论文 URL
-        tldr: 论文 TL;DR 摘要（Semantic Scholar 特有）
-        raw: 原始 API 响应字段（用于调试）
-    """
+    """论文来源的解析结果。raw 留在适配器内，缺失的作者属性和计数可为空。"""
 
     model_config = ConfigDict(extra="forbid")
     source: str
@@ -102,11 +60,65 @@ class PaperResult(BaseModel):
     tldr: str | None = None  # Semantic Scholar TLDR
     raw: dict = Field(default_factory=dict)
 
-    @field_validator("publication_date", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _normalize_publication_date(cls, value):
-        """字段前处理：日期字段宽松归一化"""
-        return _coerce_date(value)
+    def _normalize_publication_date(cls, data):
+        """旧客户端只读取完整日期。年月和年份按 Crossref 的约定留给搜索投影。"""
+        if not isinstance(data, dict) or "publication_date" not in data:
+            return data
+        value = data["publication_date"]
+        result = {**data, "publication_date": _coerce_date(value)}
+        raw = data.get("raw", {})
+        if isinstance(raw, dict) and isinstance(value, str) and len(value.strip()) in (4, 7):
+            partial = SearchMetadata.publication_precision(value.strip())
+            if partial:
+                result["raw"] = {**raw, "publication_date_raw": partial}
+        return result
+
+
+def paper_date(paper: Any) -> date | str | None:
+    return getattr(paper, "publication_date", None) or getattr(paper, "raw", {}).get(
+        "publication_date_raw"
+    )
+
+
+def publication_parts(year: int | None, month: object, day: object = None) -> str | None:
+    """按上游实际提供的连续日期分量生成年、年月或年月日。"""
+    if not year:
+        return None
+    result = f"{year:04d}"
+    part = str(month or "").strip().lower()
+    months = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+    if part in months:
+        part = str(months.index(part) + 1)
+    if not re.fullmatch(r"[0-9]{1,2}", part):
+        return result
+    result += "-" + part.zfill(2)
+    part = str(day or "").strip()
+    if re.fullmatch(r"[0-9]{1,2}", part):
+        result += "-" + part.zfill(2)
+    return result
+
+
+def paper_doi(doi: object, *, max_length: int = 512) -> str | None:
+    """识别裸 DOI、doi: 和 DOI 解析器链接，保留编号的原始大小写。"""
+    if isinstance(doi, str):
+        match = re.fullmatch(
+            r"(?:doi:\s*|https?://(?:dx\.)?doi\.org/)?(10\.[0-9]{4,9}/[^\s\x00-\x1f\x7f]+)",
+            doi.strip(),
+            re.I,
+        )
+        if match and len(match[1]) <= max_length:
+            return match[1]
+    return None
+
+
+def paper_identifiers(scheme: str, value: str, doi: object) -> tuple[SearchIdentifier, ...]:
+    """保留原站主键。只有可识别的可选 DOI 才参与跨源去重。"""
+    native = SearchIdentifier(scheme=scheme, value=value)
+    if identifier := paper_doi(doi):
+        return native, SearchIdentifier(scheme="doi", value=identifier)
+    return (native,)
 
 
 ResourceAccessStatus = Literal[
@@ -359,38 +371,14 @@ class BookResult(BaseModel):
 
 
 class Applicant(BaseModel):
-    """专利申请人/权利人
-
-    Attributes:
-        name: 申请人/权利人名称
-        country: 所属国家代码或名称（可选）
-    """
+    """专利申请人或权利人。"""
 
     name: str
     country: str | None = None
 
 
 class PatentResult(BaseModel):
-    """统一专利结果模型
-
-    所有专利数据源的结果都应归一化为此格式。支持部分字段缺失。
-
-    Attributes:
-        source: registry adapter name
-        title: 专利名称/标题
-        patent_id: 公开号或申请号
-        application_number: 申请号（若与 patent_id 不同）
-        publication_date: 公布/发布日期（ISO 日期对象）
-        filing_date: 申请日期（ISO 日期对象）
-        applicants: 申请人/权利人列表（Applicant 对象）
-        inventors: 发明人列表（名称字符串）
-        abstract: 摘要文本（可选）
-        claims: 权利要求书（可选）
-        ipc_codes: IPC 分类码列表（国际专利分类）
-        cpc_codes: CPC 分类码列表（合作专利分类）
-        family_id: 专利族 ID（可选）
-        legal_status: 法律状态（如"授权"、"放弃"等）
-    """
+    """专利来源的解析结果。公开号与申请号、申请日与公布日分别保留。"""
 
     model_config = ConfigDict(extra="forbid")
     source: str
@@ -418,12 +406,7 @@ class PatentResult(BaseModel):
 
 
 class WebSearchResult(BaseModel):
-    """统一网页搜索结果模型
-
-    统一的网页搜索结果数据模型。
-    三个搜索引擎（DuckDuckGo、Yahoo、Brave）的结果
-    都归一化为此统一模型。
-    """
+    """网页搜索记录。只有经过筛选的 metadata 可以进入统一结果。"""
 
     source: str
     title: str
@@ -431,6 +414,7 @@ class WebSearchResult(BaseModel):
     snippet: str = ""
     engine: str  # 引擎标识: duckduckgo / yahoo / brave
     raw: dict = Field(default_factory=dict)
+    metadata: SearchMetadata | None = None
 
 
 class SearchResponse(BaseModel):
@@ -441,6 +425,8 @@ class SearchResponse(BaseModel):
     source: str
     total_results: int | None = None
     total_relation: Literal["eq", "gte", "estimate"] = "eq"
+    incomplete_results: bool = Field(default=False, exclude=True)
+    dropped_records: int = Field(default=0, ge=0, exclude=True)
     results: (
         list[PaperResult]
         | list[PatentResult]

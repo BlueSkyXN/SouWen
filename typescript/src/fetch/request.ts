@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { TextDecoder } from 'node:util'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import { SouWenError } from '../errors.js'
+import { parseRetryAfter } from '../transport/headers.js'
 import { publicUrl, resolveTarget } from './target.js'
 
 const MAX_BYTES = 4 * 1024 * 1024
@@ -132,18 +133,27 @@ export async function download(
         url = publicUrl(location, url)
         continue
       }
-      if (status === 429) throw new SouWenError('rate_limited', 'Please try this site again later.')
+      if (status === 429) {
+        const values = response.headersDistinct['retry-after']
+        throw new SouWenError('rate_limited', 'Please try this site again later.', {
+          provider: 'builtin-fetch',
+          retryAfterSeconds: values?.length === 1 ? parseRetryAfter(values[0], Date.now()) : undefined,
+        })
+      }
       if (status === 401 || status === 403) {
         throw new SouWenError('policy_blocked', 'Choose a page that does not require authentication.')
       }
-      if (status !== 200 || header(response, 'content-range')) invalid()
+      if (status >= 500 && status < 600) {
+        throw new SouWenError('provider_unavailable', 'This site is temporarily unavailable.')
+      }
+      if (status !== 200 || response.headersDistinct['content-range'] !== undefined) invalid()
       const contentType = header(response, 'content-type')
       const media = contentType.split(';')[0]!.trim().toLowerCase()
       if (media !== 'text/plain' && media !== 'text/html') unsupported()
-      const charset = /;\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType)?.[1] ?? 'utf-8'
+      const charset = /;\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType)?.[1]?.toLowerCase() ?? null
       let textDecoder: TextDecoder
       try {
-        textDecoder = new TextDecoder(charset, { fatal: true })
+        textDecoder = new TextDecoder(charset ?? 'utf-8', { fatal: true })
       } catch {
         unsupported()
       }
@@ -156,7 +166,7 @@ export async function download(
         invalid()
       }
       if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text) || text.startsWith('%PDF-')) unsupported()
-      return { url, text, html: media === 'text/html' }
+      return { url, text, html: media === 'text/html', media, charset }
     } finally {
       response.destroy()
     }

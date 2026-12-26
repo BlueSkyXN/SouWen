@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import dns from 'node:dns/promises'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,7 +11,7 @@ import { test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
 import { SouWen, SouWenError, type FetchInput, type HtmlExtractor, type SouWenOptions } from 'souwen'
-import { assertRejectsCode, jsonReply } from './helpers.js'
+import { assertRejectsCode, jsonReply, wireKeys } from './helpers.js'
 
 const url = 'https://example.org/article'
 const address = '1.1.1.1'
@@ -244,6 +244,81 @@ test('invalid fetch arguments and a pre-aborted caller never initiate DNS', asyn
   await assertRejectsCode(client.fetch({ url, signal: AbortSignal.abort() }), 'cancelled')
   assert.equal(lookup.mock.callCount(), 0)
   assert.equal(calls.length, 0)
+})
+
+test('shared detailed fetch matches the Python SDK, CLI and HTTP page', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'detailed.json')
+  const fixture = JSON.parse(readFileSync(path, 'utf8'))
+  const { max_chars: maxChars, ...input } = fixture.input
+  const { client, calls } = offline(t, [reply(fixture.response.body, fixture.response.content_type)])
+  const page = await client.fetch({ ...input, maxChars, detailed: true })
+  const { retrievedAt, ...meta } = page.meta
+  const { durationMs, ...stats } = page.stats
+  assert.equal(calls.length, 1)
+  assert.ok(Number.isFinite(Date.parse(retrievedAt)))
+  assert.ok(Number.isInteger(durationMs) && durationMs >= 0)
+  assert.deepEqual(wireKeys({ ...page, stats, meta }), fixture.expected)
+})
+
+test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rate-limited.json')
+  const fixture = JSON.parse(readFileSync(path, 'utf8'))
+  t.mock.method(Date, 'now', () => Date.parse(fixture.now))
+  const replies = fixture.cases.map(({ header }: { header: string | null }) =>
+    reply('ignored', 'text/plain', header === null ? [] : ['Retry-After: ' + header], 429))
+  const { client, calls } = offline(t, [...replies, ...replies])
+  const esm = await import('souwen')
+  for (const reader of [client, new esm.SouWen({ allowPublicFetch: true })]) {
+    for (const { header, seconds } of fixture.cases) {
+      const error = await assertRejectsCode(reader.fetch({ ...fixture.input, detailed: true }), fixture.error.code)
+      assert.deepEqual({
+        code: error.code, provider: error.provider, retryable: error.retryable, failed: error.failures,
+        retry_after_seconds: error.retryAfterSeconds ?? null,
+      }, { ...fixture.error, retry_after_seconds: seconds }, String(header))
+    }
+  }
+  assert.equal(calls.length, 2 * fixture.cases.length)
+})
+
+test('shared detailed fetch rejects partial pages and names the source of response errors', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rejected.json')
+  const fixture = JSON.parse(readFileSync(path, 'utf8'))
+  const replies = fixture.cases.map((c: { body?: string, media?: string, headers?: Record<string, string>, status: number }) =>
+    reply(c.body ?? 'X'.repeat(256), c.media ?? 'text/plain',
+      Object.entries(c.headers ?? {}).map(([name, value]) => name + ': ' + value), c.status))
+  const { client, calls } = offline(t, replies)
+  for (const c of fixture.cases) {
+    const error = await assertRejectsCode(client.fetch({ ...fixture.input, detailed: true }), c.code, c.name)
+    assert.equal(error.provider, 'builtin-fetch', c.name)
+    assert.equal(error.retryable, c.retryable ?? false, c.name)
+    assert.equal(error.retryAfterSeconds, undefined, c.name)
+  }
+  assert.equal(calls.length, fixture.cases.length)
+})
+
+test('detailed reads distinguish page length from source quality and count Unicode code points', async (t) => {
+  const html = '<html lang="zh"><head><meta name="author" content="Ada"><meta property="og:site_name" content="Test">' +
+    '<meta property="article:published_time" content="2025-04-01"></head><body>甲😀' + '乙'.repeat(198) + '</body></html>'
+  const { client, lookup } = offline(t, [reply(html, 'text/html; charset=UTF-8'), reply('甲😀乙')])
+  await assertRejectsCode(client.fetch({ url, maxChars: 200001, detailed: true }), 'invalid_request')
+  await assertRejectsCode(client.fetch({ url, detailed: true, language: 'en' } as FetchInput), 'invalid_request')
+  assert.equal(lookup.mock.callCount(), 0)
+  const page = await client.fetch({ url, provider: 'builtin-fetch', detailed: true, maxChars: 2 })
+  assert.deepEqual([page.totalChars, page.stats.returnedChars, page.content, page.nextStart], [200, 2, '甲😀', 2])
+  assert.equal(page.meta.quality, 'high')
+  assert.equal(page.meta.cached, false)
+  assert.ok(!page.truncated && !page.meta.partial && !page.meta.archived)
+  assert.equal(page.meta.author, 'Ada')
+  assert.equal(page.meta.language, 'zh')
+  assert.equal(page.meta.siteName, 'Test')
+  assert.equal(page.meta.publishedDate, '2025-04-01')
+  assert.equal(page.meta.mediaType, 'text/html')
+  assert.deepEqual(page.messages.map(m => m.code), ['more_content'])
+  const short = await client.fetch({ url, detailed: true, start: 2 })
+  assert.equal(short.stats.returnedChars, 1)
+  assert.equal(short.meta.charset, null)
+  assert.ok(short.meta.partial && short.meta.quality === 'low')
+  assert.deepEqual(short.messages.map(m => m.code), ['low_quality'])
 })
 
 test('P12 Unicode offsets are independent of UTF-16 and no body is shared across calls', async (t) => {

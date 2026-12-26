@@ -1,5 +1,5 @@
 import type { ProviderItem, ProviderPage } from '../providers/provider.js'
-import type { SourceId } from '../types.js'
+import type { SearchMetadata, SourceId } from '../types.js'
 
 /**
  * 合并与排序，对照 `src/souwen/modules/search/application/orchestration.py` 的
@@ -9,7 +9,7 @@ import type { SourceId } from '../types.js'
 
 const RRF_K = 60
 
-/** 合并后的条目：保留首条记录的展示字段，补充标识符与去重后的来源。 */
+/** 主记录优先。只有缺失字段可以由其他来源补齐。 */
 export interface MergedItem {
   id: string
   title: string
@@ -20,6 +20,10 @@ export interface MergedItem {
   identifiers: { scheme: string, value: string }[]
   authors: string[]
   year: number | null
+  legacyYear?: number
+  metadata: SearchMetadata
+  fieldSources: Record<string, SourceId>
+  citationCounts: Partial<Record<SourceId, number>>
 }
 
 export interface MergePage {
@@ -29,6 +33,7 @@ export interface MergePage {
 
 interface Aggregate {
   item: ProviderItem
+  duplicates: ProviderItem[]
   score: number
   priority: number
   localRank: number
@@ -88,7 +93,7 @@ function normalizedTitleYear(item: ProviderItem): string {
   return `${JSON.stringify(title)}\u0000${item.year === null ? 'null' : String(item.year)}`
 }
 
-export function mergeProviderPages(pages: readonly MergePage[]): MergedItem[] {
+function aggregatePages(pages: readonly MergePage[]): Aggregate[] {
   const aggregates: Aggregate[] = []
   for (const { priority, page } of pages) {
     for (const [position, item] of page.items.entries()) {
@@ -104,6 +109,7 @@ export function mergeProviderPages(pages: readonly MergePage[]): MergedItem[] {
       if (aggregate === undefined) {
         aggregates.push({
           item,
+          duplicates: [],
           score: contribution,
           priority,
           localRank,
@@ -125,6 +131,7 @@ export function mergeProviderPages(pages: readonly MergePage[]): MergedItem[] {
         }
       }
       aggregate.item = { ...aggregate.item, identifiers: mergedIdentifiers }
+      aggregate.duplicates.push(item)
       aggregate.score += contribution
       aggregate.priority = Math.min(aggregate.priority, priority)
       aggregate.localRank = Math.min(aggregate.localRank, localRank)
@@ -133,6 +140,64 @@ export function mergeProviderPages(pages: readonly MergePage[]): MergedItem[] {
       }
     }
   }
+  return aggregates
+}
+
+export function uniqueCount(pages: readonly MergePage[]): number {
+  return aggregatePages(pages).length
+}
+
+function complete({ item, providers, duplicates }: Aggregate, index: number): MergedItem {
+  let { snippet, url, year, authors } = item
+  const fieldSources: Record<string, SourceId> = {}
+  const citationCounts: Partial<Record<SourceId, number>> = {}
+  const metadata: SearchMetadata = {
+    resourceType: null, language: null, citationCount: null, openAccess: null, journal: null,
+    publisher: null, publishedDate: null, repository: null, ...item.metadata,
+  }
+  if (metadata.citationCount != null) citationCounts[item.provider] = metadata.citationCount
+  // 标识符参与去重，其余字段在合并完成后再补，避免作者、年份影响后续匹配。
+  for (const other of duplicates) {
+    const provider = other.provider
+    if (!snippet.trim() && other.snippet.trim()) {
+      snippet = other.snippet
+      fieldSources.snippet = provider
+    }
+    if (url === null && other.url !== null) {
+      url = other.url
+      fieldSources.url = provider
+    }
+    if (!authors.length && other.authors.length) {
+      authors = other.authors
+      fieldSources.authors = provider
+    }
+    const proposedYear = year ?? other.year
+    const published = metadata.publishedDate ?? other.metadata?.publishedDate
+    const conflict = proposedYear !== null && published && Number(published.slice(0, 4)) !== proposedYear
+    if (year === null && other.year !== null && !conflict) {
+      year = other.year
+      fieldSources.year = provider
+    }
+    const count = other.metadata?.citationCount
+    if (count != null) citationCounts[provider] ??= count
+    function fill<K extends keyof SearchMetadata>(key: K): void {
+      if (key === 'publishedDate' && conflict) return
+      const value = other.metadata?.[key]
+      if ((metadata[key] == null || metadata[key] === '') && value != null && value !== '') {
+        metadata[key] = value
+        fieldSources[key] = provider
+      }
+    }
+    for (const key of Object.keys(metadata) as (keyof SearchMetadata)[]) fill(key)
+  }
+  return {
+    id: item.id, title: item.title, identifiers: item.identifiers, rank: index + 1,
+    url, snippet, year, legacyYear: item.legacyYear, authors, providers, metadata, fieldSources, citationCounts,
+  }
+}
+
+export function mergeProviderPages(pages: readonly MergePage[]): MergedItem[] {
+  const aggregates = aggregatePages(pages)
   aggregates.sort((left, right) => {
     if (left.score !== right.score) return right.score - left.score
     if (left.priority !== right.priority) return left.priority - right.priority
@@ -142,15 +207,5 @@ export function mergeProviderPages(pages: readonly MergePage[]): MergedItem[] {
     }
     return 0
   })
-  return aggregates.map((aggregate, index) => ({
-    id: aggregate.item.id,
-    title: aggregate.item.title,
-    url: aggregate.item.url,
-    snippet: aggregate.item.snippet,
-    rank: index + 1,
-    providers: aggregate.providers,
-    identifiers: aggregate.item.identifiers,
-    authors: aggregate.item.authors,
-    year: aggregate.item.year,
-  }))
+  return aggregates.map(complete)
 }

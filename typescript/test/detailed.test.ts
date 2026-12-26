@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { SouWen, type SearchInput } from 'souwen'
+import { assertRejectsCode, fixtureTransport, jsonReply, loadSearchCases } from './helpers.js'
+
+test('filters are validated before dispatch and map to the selected source', async () => {
+  const urls: URL[] = []
+  const client = new SouWen({ apiTransport: async ({ url }) => {
+    urls.push(new URL(url))
+    return jsonReply({ results: [], meta: { count: 0 } })
+  } })
+  const input = { domain: 'paper', providers: ['openalex'], query: ' optics ', detailed: true } as const
+  assert.ok(client.capabilities.searchFilters.openalex?.includes('language'))
+  for (const bad of [
+    { yearFrom: 2025, yearTo: 2020 }, { language: 'English' }, { openAccess: 1 },
+    { providers: ['openalex', 'crossref'], language: 'en' }, { language: 'en', providers: undefined },
+    { yearFrom: 0 }, { resourceType: 'article,is_oa:true' }, { detailed: 'true' },
+    { limit: 51 }, { cursor: 'unimplemented' },
+  ]) await assertRejectsCode(client.search({ ...input, ...bad } as SearchInput), 'invalid_request')
+  assert.equal(urls.length, 0)
+  const result = await client.search({
+    ...input, language: 'EN', yearFrom: 2020, yearTo: 2025, openAccess: false, resourceType: 'article',
+  })
+  assert.equal(urls.length, 1)
+  assert.equal(urls[0]!.searchParams.get('filter'),
+    'from_publication_date:2020-01-01,to_publication_date:2025-12-31,language:en,is_oa:false,type:article')
+  assert.equal(result.counts[0]?.matched, 0)
+  assert.equal(result.stats.returned, 0)
+  assert.deepEqual(result.messages.map(m => m.code), ['no_results'])
+})
+
+test('per-source cooldown keeps failure data without another network attempt', async () => {
+  const client = new SouWen({
+    apiTransport: async ({ provider }) => provider === 'openalex'
+      ? jsonReply({ results: [{ id: 'https://openalex.org/W1', title: 'Example' }] })
+      : jsonReply({}, 429, { 'retry-after': '60' }),
+  })
+  const input = { query: 'test', providers: ['crossref', 'openalex'], detailed: true } as const
+  const first = await client.search(input)
+  assert.deepEqual(first.meta.attempted, input.providers)
+  assert.deepEqual(first.meta.failed, [{ provider: 'crossref', code: 'rate_limited', retryAfterSeconds: 60 }])
+  const second = await client.search(input)
+  assert.deepEqual(second.meta.attempted, ['openalex'])
+  assert.ok(second.meta.failed[0]!.retryAfterSeconds! > 0)
+  assert.deepEqual(second.messages.map(m => m.code), ['partial_results'])
+  assert.deepEqual(second.meta.skipped, [])
+})
+
+test('mixed failures preserve the rate-limited source delay in detailed mode only', async () => {
+  const fixture = loadSearchCases().find(c => c.case === 'P07-mixed-failures-normalize-invalid-response')!
+  const { transport } = fixtureTransport(fixture)
+  const client = new SouWen({ apiTransport: transport })
+  const error = await assertRejectsCode(client.search({ ...fixture.input, detailed: true }), 'provider_unavailable')
+  assert.equal(error.retryAfterSeconds, undefined)
+  assert.deepEqual(error.failures, [
+    { provider: 'crossref', code: 'provider_unavailable' },
+    { provider: 'openalex', code: 'rate_limited', retryAfterSeconds: 25 },
+  ])
+})
+
+test('incomplete upstream data and dropped rows are not confirmed empty pages', async () => {
+  for (const [provider, body, code] of [
+    ['github', { items: [], total_count: 12, incomplete_results: true }, 'incomplete_results'],
+    ['github', { items: [{ full_name: 'invalid', html_url: 'relative' }], total_count: 1, incomplete_results: false }, 'records_dropped'],
+    ['crossref', { message: { 'total-results': 1, items: [{ title: ['Bad'], DOI: '10.1234/b', author: null }] } }, 'records_dropped'],
+  ] as const) {
+    const client = new SouWen({ apiTransport: async () => jsonReply(body) })
+    const data = await client.search({ query: 'study', providers: [provider], detailed: true })
+    assert.equal(data.meta.partial, false)
+    assert.deepEqual(data.meta.failed, [])
+    assert.equal(data.stats.returned, 0)
+    assert.deepEqual(data.messages.map(m => m.code), [code])
+    assert.equal(data.messages[0]!.level, 'warning')
+    assert.ok(data.messages[0]!.message.includes(provider))
+  }
+})
+
+test('repository metadata only contains public allowlisted fields', async () => {
+  const repo = {
+    full_name: 'a/b', html_url: 'https://example.org/a/b', description: 'Example',
+    stargazers_count: 0, language: 'Python', archived: false, forks_count: 7,
+    topics: ['sample'], license: { spdx_id: 'MIT', note: 'private-field' }, extra: 'private-field',
+  }
+  const client = new SouWen({ apiTransport: async () => jsonReply({ items: [{}, repo, repo], incomplete_results: true }) })
+  const data = await client.search({ query: 'test', providers: ['github'], limit: 1, detailed: true })
+  assert.equal(data.meta.domain, 'code')
+  assert.equal(data.counts[0]?.matched, null)
+  assert.deepEqual(data.messages.map(message => message.code), ['incomplete_results', 'records_dropped'])
+  assert.match(data.messages[1]!.message, /1 条/)
+  const info = data.items[0]!.metadata
+  assert.equal(info.language, null)
+  assert.deepEqual(info.repository, {
+    programmingLanguage: 'Python', stars: 0, forks: 7, topics: ['sample'], license: 'MIT', updatedAt: null, archived: false,
+  })
+  assert.ok(!JSON.stringify(data).includes('private-field'))
+})
+
+test('creation year never overrides an explicit publication date in either provider order', async () => {
+  for (const withYear of [false, true]) {
+    for (const providers of [['crossref', 'openalex'], ['openalex', 'crossref']] as const) {
+      const client = new SouWen({
+        apiTransport: async ({ provider }) => provider === 'crossref'
+          ? jsonReply({ message: { items: [{ DOI: '10.1234/test', title: ['Study'], created: { 'date-parts': [[2026]] } }] } })
+          : jsonReply({ results: [{ id: 'https://openalex.org/W1', doi: '10.1234/test', title: 'Same record',
+            publication_date: '2019-10', ...(withYear ? { publication_year: 2019 } : {}) }] }),
+      })
+      const result = await client.search({ query: 'study', providers, detailed: true })
+      assert.equal(result.stats.duplicates, 1)
+      const hit = result.items[0]!
+      assert.equal(hit.year, 2019)
+      assert.equal(hit.metadata.publishedDate, '2019-10')
+      assert.deepEqual(hit.fieldSources, providers[0] === 'openalex' ? {} : { year: 'openalex', publishedDate: 'openalex' })
+    }
+  }
+})
+
+test('conflicting dates do not override the primary publication year', async () => {
+  for (const date of [null, '2019-10']) {
+    const first = { doi: '10.1234/abc', id: 'https://openalex.org/W1', title: 'First', publication_year: 2018, publication_date: date }
+    const second = { DOI: '10.1234/abc', title: ['Second'], published: { 'date-parts': [[2019, 10]] } }
+    const client = new SouWen({
+      apiTransport: async ({ provider }) => provider === 'openalex'
+        ? jsonReply({ results: [first] }) : jsonReply({ message: { items: [second] } }),
+    })
+    const hit = (await client.search({ query: 'study', providers: ['openalex', 'crossref'], detailed: true })).items[0]!
+    assert.equal(hit.year, 2018)
+    assert.equal(hit.metadata.publishedDate, null)
+    assert.ok(!('publishedDate' in hit.fieldSources))
+  }
+})
+
+test('publication dates preserve precision and exclude invalid and record creation dates', async () => {
+  const client = new SouWen({
+    apiTransport: async ({ provider }) => provider === 'crossref'
+      ? jsonReply({ message: { items: [
+        { DOI: '10.1234/a', title: ['Created'], issued: null, created: { 'date-parts': [[2000, 5]] } },
+        { DOI: '10.1234/b', title: ['Invalid'], 'published-print': { 'date-parts': [[2025, 2, 29]] } },
+        { DOI: '10.1234/c', title: ['Year'], 'published-online': { 'date-parts': [[2023]] } },
+        { DOI: '10.1234/d', title: ['Published'], published: { 'date-parts': [[2019, 10]] },
+          issued: { 'date-parts': [[2020]] }, created: { 'date-parts': [[2026]] } },
+        { DOI: '10.1234/e', title: ['Issued'], published: null, issued: { 'date-parts': [[2018, 3, 7]] } },
+        { DOI: '10.1234/f', title: ['Recovered'], 'published-print': { 'date-parts': [[2025, 2, 29]] },
+          'published-online': { 'date-parts': [[2025, 2, 28]] } },
+        { DOI: '10.1234/g', title: ['Undated'], issued: null },
+      ] } })
+      : jsonReply({ results: [{ id: 'https://openalex.org/W99', title: 'Month', publication_date: '2025-07' }] }),
+  })
+  const data = await client.search({ query: 'test', providers: ['crossref', 'openalex'], detailed: true })
+  assert.deepEqual(Object.fromEntries(data.items.map(hit => [hit.title, hit.metadata.publishedDate])), {
+    Created: null, Invalid: null, Year: '2023', Month: '2025-07', Published: '2019-10', Issued: '2018-03-07',
+    Recovered: '2025-02-28', Undated: null,
+  })
+  assert.equal(data.items.find(item => item.title === 'Created')?.year, null)
+  assert.equal(data.items.find(item => item.title === 'Undated')?.year, null)
+  const compact = await client.search({ query: 'test', domain: 'paper', providers: ['crossref'] })
+  assert.equal(compact.items.find(item => item.title === 'Created')?.year, 2000)
+  assert.ok(data.counts.every(row => row.matched === null && row.status === 'unknown'))
+  assert.deepEqual(data.messages, [])
+})

@@ -1,9 +1,4 @@
-"""patentsview（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""PatentsView 专利检索，默认关闭。"""
 
 from __future__ import annotations
 
@@ -24,6 +19,7 @@ from souwen.platform.provider_spec import (
     RestJsonProviderSpec,
     ClientSearchProvider,
     ClientSearchSpec,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import AuthDeclaration
 from souwen.platform.provider_spi import (
@@ -42,50 +38,14 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-PATENTSVIEW_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "patentsview",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "patentsview-search",
-                "capability": "search",
-                "export": "PatentsViewSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "patentsview-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled", "max_retries", "timeout_seconds"],
-        },
-        "secrets": {"references": ["PATENTSVIEW_API_KEY"]},
-        "network": {
-            "egress_hosts": ["search.patentsview.org"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": True, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["patentsview-provider-config-v1"],
-        },
-        # 免费 Key 源：默认关闭，配置 key 后启用（PRD 4.2）。
-        "enabled_by_default": False,
-    }
+PATENTSVIEW_PROVIDER_MANIFEST = provider_manifest(
+    "patentsview",
+    "PatentsViewSearchProvider",
+    ["search.patentsview.org"],
+    config_keys=("max_retries", "timeout_seconds"),
+    required_secrets=("PATENTSVIEW_API_KEY",),
+    enabled_by_default=False,
 )
-
-
-__all__ = ["PATENTSVIEW_PROVIDER_MANIFEST"]
 
 
 PATENTSVIEW_REST_SPEC = RestJsonProviderSpec(
@@ -102,9 +62,6 @@ PATENTSVIEW_REST_SPEC = RestJsonProviderSpec(
     ),
     configuration_keys=("enabled", "max_retries", "timeout_seconds"),
 )
-
-__all__ = ["PATENTSVIEW_REST_SPEC"]
-
 
 logger = logging.getLogger(__name__)
 
@@ -125,14 +82,7 @@ _DEFAULT_PATENT_FIELDS = [
 
 
 class PatentsViewClient:
-    """PatentsView API 客户端
-
-    访问 PatentsView Search API。当前 API 要求通过 ``X-Api-Key`` 提供凭据。
-
-    Attributes:
-        BASE_URL: PatentsView API 基础地址
-        RATE_LIMIT: 45 次/分钟 → 0.75 次/秒
-    """
+    """以 X-Api-Key 访问 PatentsView Search API。"""
 
     BASE_URL = "https://search.patentsview.org/api/v1"
     RATE_LIMIT = 0.75  # 45 req/min
@@ -190,19 +140,7 @@ class PatentsViewClient:
         page: int = 1,
         sort: list[dict[str, str]] | None = None,
     ) -> SearchResponse:
-        """执行专利搜索
-
-        Args:
-            query: PatentsView JSON 查询过滤器，例如
-                   ``{"_contains": {"patent_title": "neural network"}}``
-            fields: 需返回的字段列表，默认使用 ``_DEFAULT_PATENT_FIELDS``
-            per_page: 每页结果数
-            page: 页码（从 1 开始）
-            sort: 排序规则列表，例如 ``[{"patent_date": "desc"}]``
-
-        Returns:
-            SearchResponse 封装的搜索结果
-        """
+        """使用 PatentsView JSON 过滤器、字段列表及排序规则检索，页码从 1 开始。"""
         payload: dict[str, Any] = {
             "q": query,
             "f": fields or _DEFAULT_PATENT_FIELDS,
@@ -233,17 +171,7 @@ class PatentsViewClient:
         )
 
     async def get_patent(self, patent_id: str) -> PatentResult:
-        """根据专利号获取详情
-
-        Args:
-            patent_id: USPTO 专利号，例如 ``"11234567"``
-
-        Returns:
-            PatentResult 模型
-
-        Raises:
-            NotFoundError: 未找到该专利
-        """
+        """按 USPTO 专利号查询详情，未找到时抛出 NotFoundError。"""
         # 使用精确匹配查询单个专利
         query = {"_equals": {"patent_id": patent_id}}
         payload = {
@@ -266,15 +194,7 @@ class PatentsViewClient:
         org_name: str,
         per_page: int = 10,
     ) -> SearchResponse:
-        """按受让人/申请人组织名检索
-
-        Args:
-            org_name: 组织名称
-            per_page: 每页结果数
-
-        Returns:
-            SearchResponse 封装的搜索结果
-        """
+        """按受让人或申请人组织名检索。"""
         # 使用 _contains 进行模糊匹配组织名
         query = {"_contains": {"assignees.assignee_organization": org_name}}
         return await self.search(query, per_page=per_page)
@@ -284,15 +204,7 @@ class PatentsViewClient:
         inventor_name: str,
         per_page: int = 10,
     ) -> SearchResponse:
-        """按发明人姓名检索
-
-        Args:
-            inventor_name: 发明人姓名
-            per_page: 每页结果数
-
-        Returns:
-            SearchResponse 封装的搜索结果
-        """
+        """按发明人姓名检索。"""
         # 使用 _or 同时匹配名和姓
         query = {
             "_or": [
@@ -383,7 +295,7 @@ class PatentsViewClientProtocol(Protocol):
         page: int = 1,
         sort: list[dict[str, str]] | None = None,
     ) -> Any:
-        """Return a normalized existing ``SearchResponse`` compatible object."""
+        """使用 PatentsView JSON 过滤器、字段列表及排序规则检索，页码从 1 开始。"""
 
     async def close(self) -> None:
         """Close the explicitly injected transport."""
@@ -444,6 +356,7 @@ def _to_search_item(patent: Any, *, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider=_PROVIDER_ID, attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=raw.get("patent_date"),
             year=_optional_year(year),
             identifiers=(SearchIdentifier(scheme="patentsview", value=patent_id),),
             resource_type="patent",
@@ -511,8 +424,6 @@ def _bridge_project(response: Any, limit: int, context: RequestContext) -> Searc
 _PATENTSVIEW_BRIDGE_SPEC = ClientSearchSpec(
     "patentsview", "patent", _bridge_invoke, _bridge_project
 )
-
-__all__ = ["PatentsViewClientProtocol", "PatentsViewSearchProvider"]
 
 
 def build_provider(

@@ -17,6 +17,7 @@
 ## 目录
 
 - [CLI 和 Skill 快速开始](#cli-和-skill-快速开始)
+- [搜索与抓取的输入、结果和统计](docs/search-fetch.md)
 - [简介](#简介)
 - [接入 MCP](#接入-mcp)
 - [HTTP API](#http-api)
@@ -50,6 +51,8 @@ souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
 执行 `souwen skill install`，把随包的 [SouWen Skill](src/souwen/skills/souwen/SKILL.md) 安装到 `~/.agents/skills/souwen`，再让宿主重新加载 Skill。其他宿主可用 `souwen skill install --dir DIR` 指定 skills 父目录。预览时加 `--dry-run`。Skill 直接调用本地 CLI，无需启动服务。
 
 `stats` 查询原站收录量，添加 `--query` 查询关键词命中量。`search --stats` 复用同一次检索，给出各源命中量和本页条数。IETF 的 RFC、草案和修订事件分开列示。各来源的[统计能力](docs/data-sources.md)和覆盖范围有差异，分源报告。
+
+当前源码可用 `souwen search "optics" --provider crossref,openalex --limit 2 --detailed` 查看命中量、重复记录数、受上限影响的条数和附加消息。`fetch --detailed` 会标注提取质量、历史快照和续读位置。这些功能尚未包含在 v3.4.0 发布包中，试用方式见[搜索与抓取详解](docs/search-fetch.md)。
 
 [内置来源说明](docs/source-guide.md)按领域列出免费免 Key 的来源、免费凭据申请方式和中国大陆雷电网桥的实测结果。[命令行指南](docs/cli.md)说明缓存、配置优先级、JSON 字段和失败处理。
 
@@ -144,13 +147,34 @@ printf 'Authorization: Bearer %s\n' "${SOUWEN_USER_PASSWORD:?请先设置服务�
 
 请求中加 `"diagnostics": true`，可用 `provider_outcomes` 查看各源合并前的返回条数或 `rate_limited` 等错误码。默认响应省略这个字段。
 
+当前源码中的 `POST /search` 和 `POST /fetch` 可传 `"detailed": true`，与 Python SDK 和 CLI 详细 JSON 共用结果模型。搜索时 `detailed` 和 `diagnostics` 二选一。调用 `GET /sources?detailed=true` 可查看每个来源支持的统计和筛选条件。
+
 将论文的 `/abs/` 或 `/html/` 链接交给 `POST /fetch`。全文提取依赖 arXiv 提供的 HTML 版本，内置抓取器不解析 PDF。
 
 `max_chars` 每次最多可设为 20 万。把 `next_start` 作为下一次的 `start`，直到它为 `null`。`total_chars` 是已取得的正文长度，上限为 100 万字符。若原文还有未取得的部分，响应额外包含 `"truncated": true`。当 `sources` 包含 `wayback` 时，正文来自历史快照。
 
 ## Python
 
-安装 [Python 库](#安装与部署)后，将以下代码保存为 `example.py`，执行 `python example.py`。两个异步函数都返回适合直接显示的文本。需要结构化结果时，可以使用 CLI 的 `--json` 或 HTTP API。
+需要结构化结果时，从当前源码安装后使用[异步客户端](docs/search-fetch.md#从一次检索开始)。它在进程内执行搜索和抓取，可复用连接与正文缓存。
+
+```python
+import asyncio
+
+from souwen import SouWen
+
+
+async def main():
+    async with SouWen() as client:
+        result = await client.search("optics", providers=["crossref", "openalex"], limit=2)
+        print(result.stats, result.messages)
+        for hit in result.items:
+            print(hit.title, hit.sources, hit.metadata.journal)
+
+
+asyncio.run(main())
+```
+
+需要直接显示的文本时，安装 [Python 库](#安装与部署)后仍可使用以下两个异步函数，v3.4.0 也支持这组调用。
 
 ```python
 import asyncio
