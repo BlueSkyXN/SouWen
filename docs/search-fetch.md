@@ -167,7 +167,7 @@ async def read_pages(client, url):
 
 指定 `builtin-fetch` 时，目标站的 401、403 归为 `policy_blocked`，404、局部响应和空正文归为 `invalid_upstream_response`，不支持的 PDF 和二进制内容归为 `unsupported_media_type`。这些错误不建议原样重试。目标站的 5xx 归为可重试的 `provider_unavailable`。可对照[抓取失败样本及服务响应状态](../tests/fixtures/parity/fetch/rejected.json)。
 
-指定 `builtin-fetch` 抓取网页时，目标站返回的 `Retry-After` 可以是秒数或 HTTP 日期。已到期的日期和明确给出的零秒都返回 `0`。缺失或无法解析时，Python 和 JSON 返回 `null`，Node 的 `retryAfterSeconds` 为 `undefined`。HTTP 响应头沿用向上取整、最少 1 秒的规则，响应体保留原等待秒数。可查看[各入口共用的限流样本](../tests/fixtures/parity/fetch/rate-limited.json)。
+指定 `builtin-fetch` 抓取网页时，目标站返回的 `Retry-After` 可以是秒数或 HTTP 日期。已到期的日期和明确给出的零秒都按 `0` 秒处理。普通和详细 HTTP 429 响应都将可用的等待秒数向上取整，至少为 `1`，写入 `Retry-After` 响应头。目标站未提供有效等待时间时，两种模式均省略该头。可查看[各入口共用的限流样本](../tests/fixtures/parity/fetch/rate-limited.json)。
 
 ## 兼容边界
 
@@ -180,4 +180,4 @@ Python 包根的 `search()` 和 `fetch()` 仍返回文本。CLI 默认文本和 
 
 详细模式始终要求规范类型。`detailed` 开关和新增筛选在两种模式下都严格校验。例如普通 HTTP 可以同时使用 `"limit":"2"` 和 `"open_access":false`，但 `"open_access":"false"` 或拼错的年份字段会在查询前报错。Node 要求原生数字和布尔值，使用 `openAccess`、`yearFrom` 等拼写。CLI 按参数声明转换，参数错误退出码为 2。Node 普通搜索上限仍为 100，详细模式与其他入口一致。
 
-Node 的 `error.provider` 保持搜索源类型 `SourceId | undefined`。查看抓取错误来源请用 `error.fetchProvider`。例如内置抓取器遇到目标站 429 时，Node 的 `fetchProvider` 和 Python、HTTP、CLI 的 `provider` 均为 `builtin-fetch`。
+Node 的 `error.provider` 保持搜索源类型 `SourceId | undefined`。内置抓取器遇到目标站 429 时，Node 的 `error.fetchProvider`、Python SDK 和 CLI JSON 的 `provider` 为 `builtin-fetch`。普通 HTTP 响应仅在 `detail` 中标明来源（`builtin-fetch: rate_limited`），没有独立的 `provider` 和 `retry_after_seconds` 字段。详细 HTTP 响应另含 `provider` 和原始等待秒数 `retry_after_seconds`，例如等待 2.5 秒时响应头为 `3`，响应体保留 `2.5`。等待时间未知时，Python SDK 返回 `None`，CLI JSON 和详细 HTTP 返回 `null`，Node 的 `retryAfterSeconds` 为 `undefined`。

@@ -192,7 +192,7 @@ async def test_shared_plain_text_charsets(case, mock_public_dns, httpx_mock):
         assert last.next_start is None and last.meta.cached
 
 
-@pytest.mark.parametrize("entry", ["sdk", "cli", "json", "http"])
+@pytest.mark.parametrize("entry", ["sdk", "cli", "json", "http", "compact-http"])
 @pytest.mark.parametrize("case", LIMITED["cases"], ids=lambda c: str(c["header"]))
 def test_shared_fetch_rate_limit(entry, case, monkeypatch, http, capsys, mock_public_dns):
     from souwen.common_runtime.provider_support.scraper import base
@@ -230,17 +230,21 @@ def test_shared_fetch_rate_limit(entry, case, monkeypatch, http, capsys, mock_pu
         assert not logger.handlers
         data = json.loads(streams.err)
     else:
-        response = http.post("/fetch", json={**request, "detailed": True})
+        response = http.post("/fetch", json={**request, "detailed": entry == "http"})
         assert response.status_code == 429
         assert response.headers.get("retry-after") == (
             str(max(1, math.ceil(seconds))) if seconds is not None else None
         )
         data = response.json()
+    if seconds is not None and seconds > 0:
+        assert send.await_count == 1
+    if entry == "compact-http":
+        assert data["detail"] == "builtin-fetch: rate_limited"
+        assert "provider" not in data and "retry_after_seconds" not in data
+        return
     if entry != "sdk":
         assert data.pop("detail" if entry == "http" else "error")
     assert data == {**LIMITED["error"], "retry_after_seconds": seconds}
-    if seconds is not None and seconds > 0:
-        assert send.await_count == 1
 
 
 @pytest.mark.parametrize("entry", ["sdk", "cli", "http"])
@@ -499,6 +503,23 @@ def test_compact_http_legacy_fetch_preserves_page(http, httpx_mock, mock_public_
     assert response.status_code == 200 and response.headers["x-request-id"] != "body-id"
     assert response.json()["content"] == "bc" and response.json()["next_start"] == 3
     assert "body-id" not in str(httpx_mock.get_request().headers) + response.text
+
+
+@pytest.mark.parametrize(
+    "path, base, invalid",
+    [
+        ("/search", {"query": "q"}, {"limit": "abc", "diagnostics": "maybe"}),
+        ("/fetch", {"url": URL}, {"start": "oops", "max_chars": "oops"}),
+    ],
+)
+def test_http_conversion_errors_identify_each_field(http, httpx_mock, path, base, invalid):
+    for bad in [{key: value} for key, value in invalid.items()] + [invalid]:
+        response = http.post(path, json={**base, **bad})
+        assert response.status_code == 422
+        assert {tuple(e["loc"]) for e in response.json()["detail"]} == {
+            ("body", key) for key in bad
+        }
+    assert not httpx_mock.get_requests()
 
 
 def test_invalid_inputs_rejected_before_execution(http, capsys, monkeypatch):

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -28,17 +28,17 @@ _PROVIDER_ERROR_STATUS = {
     ProviderErrorCode.PAYLOAD_TOO_LARGE: 413,
     ProviderErrorCode.UNSUPPORTED_MEDIA_TYPE: 415,
 }
-_INT, _BOOL = TypeAdapter(int), TypeAdapter(bool)
+_TRY_INT = TypeAdapter(Annotated[int | str, Field(union_mode="left_to_right")])
+_TRY_BOOL = TypeAdapter(Annotated[bool | str, Field(union_mode="left_to_right")])
 
 
 def _compact_input(cls, data: Any) -> Any:
-    if not isinstance(data, dict) or data.get("detailed", False) is not False:
-        return data
-    values = {k: v for k, v in data.items() if k != "requestId"}
-    for key in ("limit", "max_chars", "start", "diagnostics"):
-        if key in cls.model_fields and isinstance(value := values.get(key), str):
-            values[key] = (_BOOL if key == "diagnostics" else _INT).validate_python(value)
-    return values
+    if isinstance(data, dict) and data.get("detailed", False) is False:
+        data = {k: v for k, v in data.items() if k != "requestId"}
+        for key in ("limit", "max_chars", "start", "diagnostics"):
+            if key in cls.model_fields and isinstance(value := data.get(key), str):
+                data[key] = (_TRY_BOOL if key == "diagnostics" else _TRY_INT).validate_python(value)
+    return data
 
 
 class SearchPayload(SearchInput):
