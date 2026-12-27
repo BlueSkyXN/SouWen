@@ -1,7 +1,8 @@
 import type { ErrorCode, Failure, FetchInput, SourceId } from './types.js'
 
 export interface SouWenErrorOptions {
-  provider?: SourceId | NonNullable<FetchInput['provider']>
+  provider?: SourceId
+  fetchProvider?: NonNullable<FetchInput['provider']>
   retryAfterSeconds?: number
   failures?: readonly Failure[]
   cause?: unknown
@@ -13,7 +14,8 @@ export interface SouWenErrorOptions {
  */
 export class SouWenError extends Error {
   readonly code: ErrorCode
-  readonly provider: SouWenErrorOptions['provider']
+  readonly provider: SourceId | undefined
+  readonly fetchProvider?: FetchInput['provider']
   readonly retryAfterSeconds: number | undefined
   readonly failures: readonly Failure[]
   readonly retryable: boolean
@@ -23,6 +25,7 @@ export class SouWenError extends Error {
     this.name = 'SouWenError'
     this.code = code
     this.provider = options.provider
+    this.fetchProvider = options.fetchProvider
     this.retryAfterSeconds = options.retryAfterSeconds
     this.failures = options.failures ?? []
     this.retryable = ['deadline_exceeded', 'provider_timeout', 'rate_limited', 'provider_unavailable'].includes(code)

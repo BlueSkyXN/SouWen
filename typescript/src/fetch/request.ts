@@ -138,7 +138,6 @@ export async function download(
       if (status === 429) {
         const values = response.headersDistinct['retry-after']
         throw new SouWenError('rate_limited', 'Please try this site again later.', {
-          provider: 'builtin-fetch',
           retryAfterSeconds: values?.length === 1 ? parseRetryAfter(values[0], Date.now()) : undefined,
         })
       }

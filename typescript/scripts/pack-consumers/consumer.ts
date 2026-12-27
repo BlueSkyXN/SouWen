@@ -24,12 +24,14 @@ const options: SouWenOptions = {
 const client: SouWen = new SouWen(options)
 
 const sourceIds: readonly SourceId[] = client.capabilities.search
-const pending: Promise<SearchResult> = client.search({
+const hostInput = {
   domain: 'paper',
   query: 'retrieval augmented generation',
   providers: ['crossref'],
   limit: 5,
-})
+  requestId: 'host-only',
+} as const
+const pending: Promise<SearchResult> = client.search(hostInput)
 
 async function checkTypes(): Promise<void> {
   const full: DetailedSearchResult = await client.search({ query: 'sample', providers: ['openalex'], detailed: true })
@@ -54,8 +56,8 @@ async function checkTypes(): Promise<void> {
 
 function checkErrorNarrowing(error: unknown): string {
   if (error instanceof SouWenError) {
-    if (error.provider === 'builtin-fetch') return 'fetch'
     const searchProvider: SourceId | undefined = error.provider
+    if (error.fetchProvider === 'builtin-fetch') return 'fetch'
     void searchProvider
     const code = error.code
     const retryAfter = error.retryAfterSeconds

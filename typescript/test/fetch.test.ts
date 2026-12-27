@@ -347,24 +347,43 @@ test('shared detailed fetch keeps explicit UTF-16 markers without changing compa
   assert.equal((await client.fetch({ url, detailed: true })).content, '\ufeff甲😀乙')
 })
 
+test('shared detailed fetch rejects context while compact fetch ignores only requestId', async (t) => {
+  const { client, calls, lookup } = offline(t, [reply('abcd'), reply('abcd')])
+  const input = { url, requestId: 'context-only', start: 1, maxChars: 2 }
+  for (const bad of [{ detailed: true }, { detailed: 'true' }, { detaled: false }, { maxChar: 2 }, { start: '1' }]) {
+    await assertRejectsCode(client.fetch({ ...input, ...bad } as FetchInput), 'invalid_request')
+  }
+  assert.equal(lookup.mock.callCount(), 0)
+  for (const reader of [client, new (await import('souwen')).SouWen({ allowPublicFetch: true })]) {
+    const page = await reader.fetch(input)
+    assert.equal(page.content, 'bc')
+    assert.ok(!('requestId' in page))
+  }
+  assert.equal(calls.length, 2)
+  for (const call of calls) assert.doesNotMatch(call.request, /context-only|requestId/)
+})
+
 test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {
   const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rate-limited.json')
   const fixture = JSON.parse(readFileSync(path, 'utf8'))
   t.mock.method(Date, 'now', () => Date.parse(fixture.now))
   const replies = fixture.cases.map(({ header }: { header: string | null }) =>
     reply('ignored', 'text/plain', header === null ? [] : ['Retry-After: ' + header], 429))
-  const { client, calls } = offline(t, [...replies, ...replies])
+  const { client, calls } = offline(t, [...replies, ...replies, ...replies, ...replies])
   const esm = await import('souwen')
   for (const reader of [client, new esm.SouWen({ allowPublicFetch: true })]) {
-    for (const { header, seconds } of fixture.cases) {
-      const error = await assertRejectsCode(reader.fetch({ ...fixture.input, detailed: true }), fixture.error.code)
-      assert.deepEqual({
-        code: error.code, provider: error.provider, retryable: error.retryable, failed: error.failures,
-        retry_after_seconds: error.retryAfterSeconds ?? null,
-      }, { ...fixture.error, retry_after_seconds: seconds }, String(header))
+    for (const detailed of [false, true]) {
+      for (const { header, seconds } of fixture.cases) {
+        const error = await assertRejectsCode(reader.fetch({ ...fixture.input, detailed }), fixture.error.code)
+        assert.equal(error.provider, undefined)
+        assert.deepEqual({
+          code: error.code, provider: error.fetchProvider, retryable: error.retryable, failed: error.failures,
+          retry_after_seconds: error.retryAfterSeconds ?? null,
+        }, { ...fixture.error, retry_after_seconds: seconds }, String(header))
+      }
     }
   }
-  assert.equal(calls.length, 2 * fixture.cases.length)
+  assert.equal(calls.length, 4 * fixture.cases.length)
 })
 
 test('shared detailed fetch rejects partial pages and names the source of response errors', async (t) => {
@@ -376,7 +395,8 @@ test('shared detailed fetch rejects partial pages and names the source of respon
   const { client, calls } = offline(t, replies)
   for (const c of fixture.cases) {
     const error = await assertRejectsCode(client.fetch({ ...fixture.input, detailed: true }), c.code, c.name)
-    assert.equal(error.provider, 'builtin-fetch', c.name)
+    assert.equal(error.provider, undefined, c.name)
+    assert.equal(error.fetchProvider, 'builtin-fetch', c.name)
     assert.equal(error.retryable, c.retryable ?? false, c.name)
     assert.equal(error.retryAfterSeconds, undefined, c.name)
   }

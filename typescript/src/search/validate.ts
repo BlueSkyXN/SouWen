@@ -65,11 +65,13 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
     throw invalidRequest('search input must be an object')
   }
   const raw = input as Record<string, unknown>
-  if (Object.keys(raw).some(key => !INPUT_KEYS.has(key))) throw invalidRequest('unknown search option')
   if (raw.detailed !== undefined && typeof raw.detailed !== 'boolean') {
     throw invalidRequest('detailed must be boolean')
   }
   const detailed = raw.detailed === true
+  if (Object.keys(raw).some(key => !INPUT_KEYS.has(key) && (detailed || key !== 'requestId'))) {
+    throw invalidRequest('unknown search option')
+  }
 
   // 详细模式可从点名源推断领域。没有实现通用网页搜索时不能替调用者改为论文搜索。
   let domain = raw['domain']

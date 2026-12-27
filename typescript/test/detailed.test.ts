@@ -3,6 +3,36 @@ import { test } from 'node:test'
 import { SouWen, type SearchInput } from 'souwen'
 import { assertRejectsCode, fixtureTransport, jsonReply, loadSearchCases } from './helpers.js'
 
+test('compact search ignores requestId without dropping filters or spelling errors', async () => {
+  const urls: URL[] = []
+  const client = new SouWen({ apiTransport: async ({ url }) => {
+    urls.push(new URL(url))
+    return jsonReply({ results: [] })
+  } })
+  const input = { domain: 'paper', providers: ['openalex'], query: 'optics', requestId: 'ctx', openAccess: false } as const
+  for (const bad of [
+    { detailed: true }, { detailed: 'false' }, { detaled: true }, { open_access: false },
+    { yearForm: 2020 }, { yearFrom: '2020' }, { openAccess: 'false' }, { limit: '2' },
+  ]) await assertRejectsCode(client.search({ ...input, ...bad } as SearchInput), 'invalid_request')
+  assert.equal(urls.length, 0)
+  const result = await client.search({ ...input, yearFrom: 2020 })
+  assert.equal(urls.length, 1)
+  assert.equal(urls[0]!.searchParams.get('filter'), 'from_publication_date:2020-01-01,is_oa:false')
+  assert.ok(!urls[0]!.href.includes('ctx') && !('requestId' in result))
+})
+
+test('search errors keep the search provider in both modes', async () => {
+  for (const detailed of [false, true]) {
+    const client = new SouWen({ apiTransport: async () => jsonReply({}, 429, { 'retry-after': '7' }) })
+    const error = await assertRejectsCode(client.search({
+      domain: 'paper', providers: ['crossref'], query: 'optics', detailed,
+    }), 'rate_limited')
+    assert.equal(error.provider, 'crossref')
+    assert.equal(error.fetchProvider, undefined)
+    assert.equal(error.retryAfterSeconds, 7)
+  }
+})
+
 test('filters are validated before dispatch and map to the selected source', async () => {
   const urls: URL[] = []
   const client = new SouWen({ apiTransport: async ({ url }) => {

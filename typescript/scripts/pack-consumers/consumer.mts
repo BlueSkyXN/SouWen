@@ -1,7 +1,7 @@
 // 类型消费者（import 条件）：验证 ESM 声明分支可解析。
 // `SouWen` 既是可 new 的构造函数，也是实例类型别名。
 import { SouWen, SouWenError, createFetchTransport } from 'souwen'
-import type { DetailedFetchResult, DetailedSearchInput, DetailedSearchResult } from 'souwen'
+import type { DetailedFetchResult, DetailedSearchInput, DetailedSearchResult, SourceId } from 'souwen'
 import type { ApiFetch, ApiReply, ApiTransport, ExtractedArticle, HtmlExtractor, SearchInput, SearchResult } from 'souwen'
 import { createProxyTransport, createImpitTransport, createImpersTransport, createHtmlExtractor } from 'souwen/optional'
 
@@ -22,7 +22,7 @@ let client: SouWen = new SouWen({
 })
 
 const transport: ApiTransport = async (request) => {
-  const probe: string = request.provider
+  const probe: SourceId = request.provider
   const bounded: number = request.maxBytes
   void probe
   void bounded
@@ -51,12 +51,13 @@ void pageDetails
 
 function checkError(error: unknown): string {
   if (error instanceof SouWenError) {
-    return `${error.code}:${error.failures.length}`
+    const source: SourceId | undefined = error.provider
+    return `${error.code}:${source ?? error.fetchProvider}:${error.failures.length}`
   }
   return 'unknown'
 }
 
 void result
-void checkError(new SouWenError('rate_limited', 'unused', { provider: 'builtin-fetch', retryAfterSeconds: 1 }))
+void checkError(new SouWenError('rate_limited', 'unused', { fetchProvider: 'builtin-fetch', retryAfterSeconds: 1 }))
 void checkError(new SouWenError('invalid_request', 'unused'))
 console.log('consumer.mts type-checked')

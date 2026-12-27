@@ -4,6 +4,8 @@ import { extract } from './extract.js'
 import { download } from './request.js'
 import { publicUrl } from './target.js'
 
+const INPUT_KEYS = new Set(['url', 'start', 'maxChars', 'signal', 'provider', 'detailed'])
+
 function invalid(): never {
   throw new SouWenError('invalid_request', 'Check the URL, start, maxChars and cancellation signal.')
 }
@@ -45,8 +47,8 @@ export async function fetchPublicPage(
 ): Promise<FetchPage> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
   const { url, start = 0, maxChars = 20_000, signal: caller, detailed = false } = input
-  if (Object.keys(input).some(key => !['url', 'start', 'maxChars', 'signal', 'provider', 'detailed'].includes(key))) invalid()
   if (typeof detailed !== 'boolean' || (input.provider !== undefined && input.provider !== 'builtin-fetch')) invalid()
+  if (Object.keys(input).some(key => !INPUT_KEYS.has(key) && (detailed || key !== 'requestId'))) invalid()
   if (typeof url !== 'string' || !url.trim() || !Number.isSafeInteger(start) || start < 0
     || !Number.isSafeInteger(maxChars) || maxChars < 1
     || (caller !== undefined && !(caller instanceof AbortSignal))) invalid()
@@ -126,12 +128,11 @@ export async function fetchPublicPage(
   } catch (error) {
     checkTime()
     if (error instanceof SouWenError) {
-      if (error.provider !== undefined) throw error
       throw new SouWenError(error.code, error.message, {
-        provider: 'builtin-fetch', retryAfterSeconds: error.retryAfterSeconds,
+        fetchProvider: 'builtin-fetch', retryAfterSeconds: error.retryAfterSeconds,
       })
     }
-    throw new SouWenError('provider_unavailable', 'Unable to read this site. Try again later.', { provider: 'builtin-fetch' })
+    throw new SouWenError('provider_unavailable', 'Unable to read this site. Try again later.', { fetchProvider: 'builtin-fetch' })
   } finally {
     clearTimeout(timer!)
     signal.removeEventListener('abort', onAbort)

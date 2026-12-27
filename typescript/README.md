@@ -57,7 +57,7 @@ CommonJS 写法为 `const { SouWen, SouWenError } = require('souwen')`。两个�
 - 常规模式下 `domain` 必填。`query` 在去除首尾空白前最多 4096 个 Unicode 码点。`limit` 默认为 8，取值 1–100。显式来源需非空、无重复、与领域一致。未知来源在请求前整体拒绝。
 - `items` 是合并后的结果。`counts` 按成功来源给出合并前的 `returned` 和上游命中量 `matched`。零表示来源报告零命中，`null` 表示缺少可信命中量。各源命中量不能相加作为去重总数。
 - 部分来源失败时读取 `meta.failed`。全败会抛出 `SouWenError`，按 `code` 分类，必要时检查 `failures`。遇到 `rate_limited` 可读取 `retryAfterSeconds`，复用实例以遵守冷却时间。
-- 网页抓取遇到 429 时，`error.provider` 为 `'builtin-fetch'`。等待时间为 `0` 表示已到重试时间，`undefined` 表示没有可用的等待时间。若要将 `error.provider` 用作搜索源，先排除 `undefined` 和 `'builtin-fetch'`。搜索源类型 `SourceId` 保持原有范围。
+- 搜索错误的 `error.provider` 保持 `SourceId | undefined`。当前源码构建的 SDK 用 `error.fetchProvider` 单独标明抓取来源。网页抓取遇到 429 时，`error.fetchProvider` 为 `'builtin-fetch'`，`error.provider` 为 `undefined`。等待时间为 `0` 表示已到重试时间，`undefined` 表示没有可用的等待时间。
 - 标题、作者、摘要和网页正文都来自外部。显示时使用文本节点或框架的文本插值，不要直接写入 `innerHTML`。
 
 ## 结构化统计和附加信息
@@ -80,6 +80,8 @@ for (const hit of result.items) {
 `stats.received` 是各来源本页解析出的条数之和。`duplicates` 是合并掉的重复数，`unique` 是去重后条数，`omitted` 是超出交付上限的条数，`returned` 是实际返回的条数。另查 `counts` 中各来源报告的命中量。收到 `more_matches` 表示来源报告的命中量超过了本页条数，收到 `result_limit` 表示本次已取得的去重记录还有一部分超出返回上限。
 
 查看 `client.capabilities.searchFilters` 获取支持的条件。当前可以给 `providers: ['openalex']` 添加 `language: 'en'`、`yearFrom: 2020`、`yearTo: 2025`、`openAccess: false` 或 `resourceType: 'article'`。需要显式指定支持全部条件的来源。未知选项或无法兑现的筛选会在请求前报错。
+
+普通搜索和抓取允许通过变量夹带 `requestId`，运行时忽略该字段。详细模式拒绝它。请把请求上下文留在宿主，直接写对象字面量时仍只传已声明的选项。两种模式都要求数字、布尔值使用原生类型，筛选字段使用 camelCase。
 
 在已开启网页读取的实例上使用 `fetch({ url, detailed: true, maxChars: 1000 })`。详细模式的 `maxChars` 范围为 1–200,000。`meta` 包含网页可提供的语言、作者、站点和日期，`stats.returnedChars` 按 Unicode 码点统计本页长度。质量根据整份正文判断，续读查看 `nextStart`。处理附加消息时使用 `messages[].code`。
 

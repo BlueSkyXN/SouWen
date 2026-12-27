@@ -42,6 +42,7 @@ from souwen.platform.provider_spi import (
 )
 from souwen.runtime import build_target_runtime
 from souwen.server.agent_api import create_agent_api_router
+from souwen.server.middleware import RequestIDMiddleware
 
 FIXTURE = Path(__file__).parent / "fixtures/parity/search/detailed.json"
 LIMITED = json.loads((FIXTURE.parents[1] / "fetch/rate-limited.json").read_text(encoding="utf-8"))
@@ -65,6 +66,7 @@ def http():
     cfg = get_config()
     runtime = AgentRuntime(build_target_runtime(cfg), cfg)
     app = FastAPI()
+    app.add_middleware(RequestIDMiddleware)
     app.include_router(
         create_agent_api_router(runtime, require_user=lambda: None, rate_limit=lambda: None)
     )
@@ -454,6 +456,51 @@ def test_filters_reach_supported_provider(entry, httpx_mock, http, capsys):
     }
 
 
+@pytest.mark.parametrize(
+    "diagnostics, enabled",
+    [("true", True), ("false", False), ("YES", True), ("no", False), ("1", True), ("0", False)],
+)
+def test_compact_http_legacy_search_preserves_filters(http, httpx_mock, diagnostics, enabled):
+    httpx_mock.add_response(json={"results": []})
+    response = http.post(
+        "/search",
+        headers={"X-Request-ID": "header-id"},
+        json={
+            "query": "q",
+            "providers": ["openalex"],
+            "requestId": "body-id",
+            "limit": "2.0",
+            "diagnostics": diagnostics,
+            "year_from": 2020,
+            "open_access": False,
+        },
+    )
+    assert response.status_code == 200 and response.headers["x-request-id"] == "header-id"
+    assert ("provider_outcomes" in response.json()) == enabled
+    request = httpx_mock.get_request()
+    assert request.url.params["per_page"] == "2"
+    assert request.url.params["filter"] == "from_publication_date:2020-01-01,is_oa:false"
+    assert "body-id" not in str(request.url) + str(request.headers) + response.text
+
+
+def test_compact_http_legacy_fetch_preserves_page(http, httpx_mock, mock_public_dns):
+    httpx_mock.add_response(content=b"abcd", headers={"content-type": "text/plain"})
+    response = http.post(
+        "/fetch",
+        json={
+            "url": URL,
+            "provider": "builtin-fetch",
+            "requestId": "body-id",
+            "detailed": False,
+            "start": " 1 ",
+            "max_chars": "+2",
+        },
+    )
+    assert response.status_code == 200 and response.headers["x-request-id"] != "body-id"
+    assert response.json()["content"] == "bc" and response.json()["next_start"] == 3
+    assert "body-id" not in str(httpx_mock.get_request().headers) + response.text
+
+
 def test_invalid_inputs_rejected_before_execution(http, capsys, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("unexpected provider call")
@@ -465,7 +512,22 @@ def test_invalid_inputs_rejected_before_execution(http, capsys, monkeypatch):
         {"providers": ["missing"]},
         {"limit": 51},
         {"limit": True},
-        {"limit": "8"},
+        {"limit": "8", "detailed": True},
+        {"limit": "51"},
+        {"limit": "1.5"},
+        {"limit": 1.0},
+        {"diagnostics": 1},
+        {"diagnostics": "maybe"},
+        {"diagnostics": "yes", "detailed": True},
+        {"diagnostics": "false", "detailed": True},
+        {"detailed": "false"},
+        {"detailed": 0},
+        {"detailed": True, "requestId": "ctx"},
+        {"detaled": True, "requestId": "ctx"},
+        {"providers": ["openalex"], "year_from": "2020", "limit": "2"},
+        {"providers": ["openalex"], "open_access": "false", "requestId": "ctx"},
+        {"providers": ["openalex"], "open_access": False, "year_form": 2020, "requestId": "ctx"},
+        {"providers": ["openalex"], "openAccess": False},
         {"providers": ["openalex"], "year_from": 2025, "year_to": 2020},
         {"providers": ["openalex"], "resource_type": "article,is_oa:true"},
         {"language": "en"},
@@ -478,6 +540,13 @@ def test_invalid_inputs_rejected_before_execution(http, capsys, monkeypatch):
         assert http.post("/search", json={"query": "q", **bad}).status_code == 422
     for bad in (
         {"start": -1},
+        {"start": "1", "detailed": True},
+        {"max_chars": "2", "detailed": True},
+        {"max_chars": "200001"},
+        {"start": "9007199254740992"},
+        {"detailed": "true"},
+        {"detailed": True, "requestId": "ctx"},
+        {"requestId": "ctx", "max_char": "2"},
         {"max_chars": True},
         {"max_chars": 200001},
         {"language": "en"},

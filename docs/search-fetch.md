@@ -173,4 +173,11 @@ async def read_pages(client, url):
 
 Python 包根的 `search()` 和 `fetch()` 仍返回文本。CLI 默认文本和 `--json`、HTTP 默认紧凑响应及 Node 默认返回结构继续可用。HTTP 搜索的 `diagnostics` 与 `detailed` 二选一。详细模式直接带逐源统计，CLI 无需再加 `--stats`。MCP 继续使用原有两个工具。
 
-升级前请核对请求中的多余字段、空检索词、重复来源、跨领域选源、数值和布尔值类型。HTTP 和 SDK 会拒绝不支持的选项。HTTP 的 JSON 数字和布尔值按真实类型传入。CLI 按参数声明转换，参数错误退出码为 2。Node 旧模式的搜索上限仍为 100，详细模式与其他入口一致。
+新代码请按 OpenAPI 传 JSON 数字和布尔值。普通模式指省略 `detailed` 或传布尔值 `false`。相较 v3.4.0，以下旧写法仍可使用：
+
+- 普通 HTTP 的 `limit`、`start`、`max_chars` 沿用旧版对整数字符串的解析，例如 `"2"`、`" 2 "`、`"2.0"`，转换后仍检查范围。搜索的 `diagnostics` 接受 `"true"/"false"`、`"yes"/"no"`、`"on"/"off"`、`"1"/"0"`、`"t"/"f"` 和 `"y"/"n"`，字母不区分大小写。仅兼容字符串写法，整数位置不接受 JSON 浮点数或布尔值，布尔位置不接受 JSON 数字。
+- 普通 HTTP 请求体和 Node 选项中的 `requestId` 会被忽略。HTTP 追踪请用 `X-Request-ID` 请求头。详细模式拒绝正文或选项中的 `requestId`。两种模式都拒绝其他未知字段。
+
+详细模式始终要求规范类型。`detailed` 开关和新增筛选在两种模式下都严格校验。例如普通 HTTP 可以同时使用 `"limit":"2"` 和 `"open_access":false`，但 `"open_access":"false"` 或拼错的年份字段会在查询前报错。Node 要求原生数字和布尔值，使用 `openAccess`、`yearFrom` 等拼写。CLI 按参数声明转换，参数错误退出码为 2。Node 普通搜索上限仍为 100，详细模式与其他入口一致。
+
+Node 的 `error.provider` 保持搜索源类型 `SourceId | undefined`。查看抓取错误来源请用 `error.fetchProvider`。例如内置抓取器遇到目标站 429 时，Node 的 `fetchProvider` 和 Python、HTTP、CLI 的 `provider` 均为 `builtin-fetch`。

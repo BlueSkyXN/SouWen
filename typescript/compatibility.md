@@ -31,9 +31,9 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 | 统计 | 详细搜索提供逐源命中量和本次合并统计。CLI 和 Python 可另查收录量 | 详细搜索使用同一统计口径，未实现独立的全库统计调用 |
 | 抓取 | 可复用同一实例内的缓存，标注历史快照和上游截断 | 仅支持内置静态抓取，`meta.cached`、`meta.archived` 恒为假。超过响应大小限制会报错 |
 | 指定 `builtin-fetch` 的目标站响应 | 206、带 `Content-Range` 的 200、404 和空正文归为无效响应。401、403 归为策略拒绝，5xx 可重试 | 对照[同一组失败样本](../tests/fixtures/parity/fetch/rejected.json)检查错误码、来源和重试标记。下表中的搜索 API 状态处理只适用于搜索请求 |
-| 指定 `builtin-fetch` 的 429 | `provider` 标明抓取源，`retry_after_seconds` 取目标站的等待时间，未知时为 `None`。未给出正数等待时间时，抓取器可按原有策略在内部重试 | 同一[限流样本](../tests/fixtures/parity/fetch/rate-limited.json)，`retryAfterSeconds` 未知时为 `undefined`。不自动重试。通用错误的 `provider` 也可为 `'builtin-fetch'`，搜索输入仍只接受 `SourceId` |
+| 指定 `builtin-fetch` 的 429 | `provider` 标明抓取源，`retry_after_seconds` 取目标站的等待时间，未知时为 `None`。未给出正数等待时间时，抓取器可按原有策略在内部重试 | 同一[限流样本](../tests/fixtures/parity/fetch/rate-limited.json)，`fetchProvider` 为 `'builtin-fetch'`，`provider` 为 `undefined`。搜索错误的 `provider` 仍为 `SourceId \| undefined`。`retryAfterSeconds` 未知时为 `undefined`。不自动重试 |
 
-当前源码的普通模式和详细模式都会校验额外字段。用变量传递选项时，TypeScript 可能允许附加属性，例如 `requestId`。调用前请只取 SDK 支持的字段，其他上下文留在宿主。
+普通搜索和抓取沿用 v3.4.0 对变量中 `requestId` 的处理，运行时忽略它。详细模式拒绝该字段。其他未知选项在两种模式下均报 `invalid_request`。例如误把 HTTP 的 `open_access` 传给 Node 时，请改用 `openAccess`，避免丢失筛选条件。Node 不转换数字或布尔字符串。参见[普通 HTTP 输入兼容范围](../docs/search-fetch.md#兼容边界)。
 
 ## Crossref 的判断顺序
 

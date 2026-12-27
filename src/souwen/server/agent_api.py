@@ -7,23 +7,15 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, StrictBool, TypeAdapter, model_validator
 from typing_extensions import NotRequired, TypedDict
 
 from souwen.agent import AgentRuntime, AgentSourceStatus
 from souwen.inputs import FetchInput, SearchInput
 from souwen.modules.search.application.projection import project_search_page
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
-from souwen.results import (
-    ErrorInfo,
-    FetchResult,
-    PageContent,
-    SearchResult,
-    fetch_page,
-    fetch_result,
-    search_result,
-    search_run,
-)
+from souwen.results import ErrorInfo, FetchResult, PageContent, SearchResult
+from souwen.results import fetch_page, fetch_result, search_result, search_run
 from souwen.server.auth import check_target_user_auth
 from souwen.server.limiter import rate_limit_target_data
 from souwen.server.schemas import ErrorResponse
@@ -36,13 +28,23 @@ _PROVIDER_ERROR_STATUS = {
     ProviderErrorCode.PAYLOAD_TOO_LARGE: 413,
     ProviderErrorCode.UNSUPPORTED_MEDIA_TYPE: 415,
 }
+_INT, _BOOL = TypeAdapter(int), TypeAdapter(bool)
+
+
+def _compact_input(cls, data: Any) -> Any:
+    if not isinstance(data, dict) or data.get("detailed", False) is not False:
+        return data
+    values = {k: v for k, v in data.items() if k != "requestId"}
+    for key in ("limit", "max_chars", "start", "diagnostics"):
+        if key in cls.model_fields and isinstance(value := values.get(key), str):
+            values[key] = (_BOOL if key == "diagnostics" else _INT).validate_python(value)
+    return values
 
 
 class SearchPayload(SearchInput):
+    _compat = model_validator(mode="before")(_compact_input)
     diagnostics: StrictBool = Field(False, description="为紧凑结果增加逐源条数或错误码。")
-    detailed: StrictBool = Field(
-        False, description="返回记录、执行状态、逐源计数、归并统计和消息。与 diagnostics 二选一。"
-    )
+    detailed: StrictBool = Field(False, description="返回详细结果，与 diagnostics 二选一。")
 
     @model_validator(mode="after")
     def check_output(self) -> SearchPayload:
@@ -52,6 +54,7 @@ class SearchPayload(SearchInput):
 
 
 class FetchPayload(FetchInput):
+    _compat = model_validator(mode="before")(_compact_input)
     detailed: StrictBool = Field(False, description="同时返回提取质量、正文来源、缓存状态和消息。")
 
 
@@ -155,7 +158,7 @@ def create_agent_api_router(
         responses=_error_schemas(search=True),
     )
     async def search(payload: SearchPayload):
-        """默认紧凑输出。detailed 包含去重前后条数、逐源命中量、失败与未完成的候选。"""
+        """紧凑模式兼容 limit、diagnostics 的旧字符串写法并忽略 requestId。detailed 包含去重前后条数、逐源命中量、失败与未完成的候选。"""
         details: dict[str, int | str] = {}
         try:
             if payload.detailed:
@@ -210,7 +213,7 @@ def create_agent_api_router(
         responses=_error_schemas(),
     )
     async def fetch(payload: FetchPayload):
-        """读取一页正文。detailed 还说明提取质量、存档时间和截断原因。"""
+        """紧凑模式兼容 start、max_chars 的旧字符串写法并忽略 requestId。detailed 还说明提取质量、存档时间和截断原因。"""
         try:
             if payload.detailed:
                 return await fetch_result(runtime, payload)
