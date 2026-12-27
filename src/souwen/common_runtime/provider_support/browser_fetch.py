@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
-from souwen.common_runtime.content import is_full_response
+from souwen.common_runtime.content import is_full_response, parse_content_type
 from souwen.common_runtime.security import resolve_fetch_target_async
 
 logger = logging.getLogger("souwen.common_runtime.provider_support.browser_fetch")
@@ -264,19 +264,12 @@ async def fetch_page_content(
                 raise BrowserAcquisitionError("empty_content")
             truncated = len(content) > max_code_points
             normalized = content[:max_code_points]
-            raw_content_type = headers.get("content-type", "text/html")
-            media_type, _, parameters = raw_content_type.partition(";")
-            charset = None
-            for parameter in parameters.split(";"):
-                key, separator, value = parameter.strip().partition("=")
-                if separator and key.lower() == "charset":
-                    charset = value.strip().strip('"') or None
-                    break
+            media_type, charset = parse_content_type(headers.get("content-type"))
             return BrowserPageOutcome(
                 final_url=str(page.url),
                 title=(await page.title()).strip() or None,
                 content=normalized,
-                media_type=media_type.strip().lower() or "text/html",
+                media_type=media_type or "text/html",
                 charset=charset,
                 truncated=truncated,
             )

@@ -108,6 +108,17 @@ def test_fetch_page_content_extracts_text_and_metadata(monkeypatch) -> None:
     assert outcome.charset == "utf-8"
 
 
+@pytest.mark.parametrize("suffix, expected", [("", None), ("; charset=UTF-8", "utf-8")])
+async def test_browser_charset_ignores_quoted_filename(monkeypatch, suffix, expected):
+    from unittest.mock import AsyncMock
+
+    _patch_page(monkeypatch, _FakePage("readable body text " * 20))
+    headers = {"content-type": 'text/html; name="notes; charset=gbk"' + suffix}
+    monkeypatch.setattr(_FakeResponse, "all_headers", AsyncMock(return_value=headers))
+    result = await browser_fetch.fetch_page_content("https://example.com/page")
+    assert result.charset == expected
+
+
 @pytest.mark.parametrize("status", [200, 206])
 async def test_browser_fallback_rejects_partial_content_before_reading(monkeypatch, status):
     from unittest.mock import AsyncMock

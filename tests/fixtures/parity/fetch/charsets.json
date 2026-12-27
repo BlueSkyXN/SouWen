@@ -4,5 +4,12 @@
   {"charset": "UTF-16BE", "hex": "feff7532d83dde00000d000a4e59", "text": "\ufeff甲😀\r\n乙"},
   {"charset": "UTF-16LE", "hex": "fffe32753dd800de0d000a00594e", "text": "\ufeff甲😀\r\n乙"},
   {"charset": "GB18030", "hex": "bcd79534b2350d0ad2d29439fc36b1fb0ab6a10dceb2", "text": "甲𠮷\r\n乙😀丙\n丁\r尾"},
-  {"charset": "GBK", "content_type": "text/plain; Charset = \"GBK\"", "hex": "d6d0cec40d0ad7d6b7fb", "text": "中文\r\n字符"}
+  {"charset": "GBK", "content_type": "text/plain; Charset = \"GBK\"", "hex": "d6d0cec40d0ad7d6b7fb", "text": "中文\r\n字符"},
+  {"charset": "UTF-8", "content_type": "text/plain; charset=UTF-8; name=\"notes; charset = GBK\"", "hex": "e794b2f09f9880e4b9990d0ae69cab", "text": "甲😀乙\r\n末"},
+  {"charset": null, "content_type": "text/plain; name=\"notes; charset = GBK\"", "hex": "e794b2f09f9880e4b9990d0ae69cab", "text": "甲😀乙\r\n末"},
+  {"charset": "UTF-8", "content_type": "text/plain; name=\"notes; charset = GBK\"; charset=UTF-8", "hex": "e794b2f09f9880e4b9990d0ae69cab", "text": "甲😀乙\r\n末"},
+  {"charset": "GBK", "content_type": "text/plain; name=\"x; charset=UTF-8\"; Charset = \"GBK\"", "hex": "d6d0cec40d0ac4a9d7d6", "text": "中文\r\n末字"},
+  {"charset": "UTF-8", "content_type": "text/plain; name=\"part\\\"; charset=GBK\"; charset=\"UTF-8\"", "hex": "e794b2f09f9880e4b9990d0ae69cab", "text": "甲😀乙\r\n末"},
+  {"charset": null, "content_type": "text/plain; name=\"part\\\"; charset=GBK\"; version=\"a;b\"", "hex": "e794b2f09f9880e4b9990d0ae69cab", "text": "甲😀乙\r\n末"},
+  {"charset": "GBK", "content_type": "text/plain; name=\"notes\\\\\"; charset=GBK", "hex": "d6d0cec40d0ac4a9d7d6", "text": "中文\r\n末字"}
 ]

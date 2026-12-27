@@ -171,16 +171,18 @@ def test_shared_detailed_fetch(entry, http, capsys, mock_public_dns, monkeypatch
     assert stable(data) == case["expected"]
 
 
-@pytest.mark.parametrize("case", CHARSETS, ids=lambda c: c["charset"] + "-" + c["hex"][:4])
+@pytest.mark.parametrize(
+    "case", CHARSETS, ids=lambda c: c.get("content_type") or c["charset"] + "-" + c["hex"][:4]
+)
 async def test_shared_plain_text_charsets(case, mock_public_dns, httpx_mock):
-    media = case.get("content_type", "text/plain; charset=" + case["charset"])
+    media = case.get("content_type") or f"text/plain; charset={case['charset']}"
     httpx_mock.add_response(
         headers={"content-type": media},
         content=bytes.fromhex(case["hex"]),
     )
     async with SouWen() as client:
         first = await client.fetch(URL, provider="builtin-fetch", max_chars=3)
-        assert first.meta.charset == case["charset"].lower()
+        assert first.meta.charset == (case["charset"].lower() if case["charset"] else None)
         assert first.content == case["text"][:3] and first.next_start == 3
         assert first.total_chars == len(case["text"])
         last = await client.fetch(URL, provider="builtin-fetch", start=first.next_start)

@@ -322,7 +322,7 @@ test('shared detailed fetch leaves legacy decoding, HTML and media checks intact
 
 test('shared detailed fetch uses the declared byte order before counting code points', async (t) => {
   const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'charsets.json')
-  const cases: { charset: string, content_type?: string, hex: string, text: string }[] = JSON.parse(readFileSync(path, 'utf8'))
+  const cases: { charset: string | null, content_type?: string, hex: string, text: string }[] = JSON.parse(readFileSync(path, 'utf8'))
   const replies = cases.flatMap(({ charset, content_type, hex }) => {
     const response = reply(Buffer.from(hex, 'hex'), content_type ?? 'text/plain; charset=' + charset)
     return [response, response]
@@ -330,8 +330,8 @@ test('shared detailed fetch uses the declared byte order before counting code po
   const { client } = offline(t, replies)
   for (const { charset, text } of cases) {
     const first = await client.fetch({ url, detailed: true, maxChars: 3 })
-    assert.equal(first.meta.charset, charset.toLowerCase())
-    assert.equal(first.content, Array.from(text).slice(0, 3).join(''), charset)
+    assert.equal(first.meta.charset, charset?.toLowerCase() ?? null)
+    assert.equal(first.content, Array.from(text).slice(0, 3).join(''), charset ?? 'no charset')
     assert.equal(first.totalChars, Array.from(text).length)
     assert.equal(first.nextStart, 3)
     const last = await client.fetch({ url, detailed: true, start: first.nextStart })

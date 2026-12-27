@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from importlib.util import find_spec
+from codecs import lookup
 from collections.abc import Mapping
+from contextlib import suppress
+from importlib.util import find_spec
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from souwen.common_runtime.content import is_full_response
+import httpx
+
+from souwen.common_runtime.content import is_full_response, parse_content_type
 from souwen.common_runtime.security import resolve_fetch_target_async
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
 from souwen.common_runtime.transport.errors import RateLimitError
@@ -30,19 +34,6 @@ _ROBOTS_USER_AGENT = "SouWen/1.0 (+https://github.com/BlueSkyXN/SouWen)"
 _CJK_PATTERN = r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\u31f0-\u31ff\uac00-\ud7af]"
 _TARGET_JSON_MEDIA_TYPES = frozenset({"application/json"})
 _TARGET_XML_MEDIA_TYPES = frozenset({"application/xml", "text/xml"})
-
-
-def _target_media_type(value: str | None) -> tuple[str, str | None]:
-    """Parse a bounded response content type for the canonical Fetch contract."""
-    raw_value = value if isinstance(value, str) else ""
-    parts = [part.strip() for part in raw_value.split(";")]
-    media_type = parts[0].lower()
-    charset = None
-    for part in parts[1:]:
-        name, separator, parameter = part.partition("=")
-        if separator and name.strip().lower() == "charset":
-            charset = parameter.strip().strip('"') or None
-    return media_type, charset
 
 
 def _target_media_type_allowed(media_type: str) -> bool:
@@ -457,7 +448,8 @@ class BuiltinFetcherClient(BaseScraper):
                         oversized=True,
                     )
 
-            media_type, charset = _target_media_type(resp.headers.get("content-type"))
+            content_type = resp.headers.get("content-type", "")
+            media_type, charset = parse_content_type(content_type)
             if enforce_target_contract and not _target_media_type_allowed(media_type):
                 return reject(
                     "unsupported_media_type",
@@ -477,6 +469,11 @@ class BuiltinFetcherClient(BaseScraper):
                     oversized=True,
                 )
 
+            # HTTPX 可能把成对反斜杠后的结束引号当成转义引号，漏读后面的真实声明。
+            if enforce_target_contract and "\\" in content_type:
+                if isinstance(resp, httpx.Response) and charset != resp.charset_encoding:
+                    with suppress(LookupError):
+                        resp.encoding = lookup(charset or "utf-8").name
             html = resp.text
 
             # 大小保护二：实际正文长度（防御 Content-Length 缺失或撒谎）

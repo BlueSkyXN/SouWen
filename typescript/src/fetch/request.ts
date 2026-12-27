@@ -4,7 +4,7 @@ import { connect, isIP } from 'node:net'
 import { connect as connectTLS, checkServerIdentity } from 'node:tls'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { TextDecoder } from 'node:util'
+import { MIMEType, TextDecoder } from 'node:util'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import { SouWenError } from '../errors.js'
 import { parseRetryAfter } from '../transport/headers.js'
@@ -152,7 +152,11 @@ export async function download(
       const contentType = header(response, 'content-type')
       const media = contentType.split(';')[0]!.trim().toLowerCase()
       if (media !== 'text/plain' && media !== 'text/html') unsupported()
-      const charset = /;\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType)?.[1]?.toLowerCase() ?? null
+      // MIMEType 识别引号内的分号和转义引号。先兼容已有的参数等号两侧空白。
+      const declared = detailed && contentType.includes('"')
+        ? new MIMEType(contentType.replace(/;\s*([^;="\s]+)\s*=\s*/g, ';$1=')).params.get('charset')
+        : /;\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType)?.[1]
+      const charset = declared?.toLowerCase() || null
       let textDecoder: TextDecoder
       try {
         textDecoder = new TextDecoder(charset ?? 'utf-8', { fatal: true })

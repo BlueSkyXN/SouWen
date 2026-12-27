@@ -4,6 +4,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from email.policy import default as email_policy
+
+
+def parse_content_type(value: str | None) -> tuple[str, str | None]:
+    """按带引号的参数边界读取 charset，保留缺失或无效的媒体类型供调用方判断。"""
+    raw = value if isinstance(value, str) else ""
+    charset = email_policy.header_factory("Content-Type", raw).params.get("charset")
+    return raw.partition(";")[0].strip().lower(), charset.lower() if charset else None
 
 
 def is_full_response(status: int, headers: Iterable[str]) -> bool:
