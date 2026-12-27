@@ -14,6 +14,7 @@
     {"name": "pdf", "status": 200, "media": "application/pdf", "code": "unsupported_media_type", "http": 415},
     {"name": "pdf-as-text", "status": 200, "body": "%PDF-1.4 document", "code": "unsupported_media_type", "http": 415},
     {"name": "binary-as-text", "status": 200, "body": "data\u0000example", "code": "unsupported_media_type", "http": 415},
-    {"name": "blank", "status": 200, "body": "   ", "code": "invalid_upstream_response", "http": 502}
+    {"name": "blank", "status": 200, "body": "   ", "code": "invalid_upstream_response", "http": 502},
+    {"name": "blank-next-line", "status": 200, "body": "\u0085 \r\n\u0085", "code": "invalid_upstream_response", "http": 502}
   ]
 }

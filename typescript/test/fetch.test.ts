@@ -275,6 +275,17 @@ test('shared detailed fetch trims only outer plain text whitespace before paging
   assert.equal((await client.fetch({ url, start: compact.nextStart! })).content, '甲😀乙\n')
 })
 
+test('shared detailed fetch keeps internal Unicode line breaks and preserves compact offsets', async (t) => {
+  const body = '\u0085甲\u0085😀乙\u0085'
+  const { client } = offline(t, [reply(body), reply(body), reply(body)])
+  const options = { url, detailed: true, maxChars: 2 } as const
+  const first = await client.fetch(options)
+  assert.deepEqual([first.content, first.totalChars, first.nextStart], ['甲\u0085', 4, 2])
+  const last = await client.fetch({ ...options, start: first.nextStart! })
+  assert.deepEqual([last.content, last.nextStart], ['😀乙', null])
+  assert.equal((await client.fetch({ url })).content, body)
+})
+
 test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {
   const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rate-limited.json')
   const fixture = JSON.parse(readFileSync(path, 'utf8'))

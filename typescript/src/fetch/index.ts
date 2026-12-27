@@ -8,6 +8,16 @@ function invalid(): never {
   throw new SouWenError('invalid_request', 'Check the URL, start, maxChars and cancellation signal.')
 }
 
+// JS 的 trim() 会留下 Python 视为空白的 U+0085（NEXT LINE）。只扫描两端，保留正文内部的换行。
+function trimPlainText(text: string): string {
+  const space = /[\s\u0085]/u
+  let start = 0
+  let end = text.length
+  while (start < end && space.test(text[start]!)) start++
+  while (end > start && space.test(text[end - 1]!)) end--
+  return text.slice(start, end)
+}
+
 /** 按 Unicode 码点计数，只保留本页的 UTF-16 起止位置。 */
 function paginate(content: string, offset: number, limit: number) {
   let totalChars = 0
@@ -78,7 +88,7 @@ export async function fetchPublicPage(
     checkTime()
     const retrievedAt = new Date().toISOString()
     // 详细模式与 Python 按去掉首尾空白后的纯文本续读，普通模式保留原始偏移。
-    if (detailed && !response.html) response.text = response.text.trim()
+    if (detailed && !response.html) response.text = trimPlainText(response.text)
     const article = await Promise.race([
       extract(response, signal, checkTime, htmlExtractor),
       aborted,
