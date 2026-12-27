@@ -120,6 +120,7 @@ async function readBody(response: IncomingMessage, signal: AbortSignal): Promise
 
 export async function download(
   initial: URL, signal: AbortSignal, checkTime: () => void, dnsServers?: readonly string[],
+  detailed = false,
 ) {
   let url = initial
   for (let hops = 0; ; hops++) {
@@ -160,17 +161,26 @@ export async function download(
       }
       const bytes = await readBody(response, signal)
       checkTime()
+      const detailedText = detailed && media === 'text/plain'
+      const bigEndianMark = bytes[0] === 0xfe && bytes[1] === 0xff
       let text: string
       try {
+        // TextDecoder 默认把 UTF-16 当作小端。未指定字节序时，让大端标记决定解码方式。
+        if (detailedText && charset === 'utf-16' && bigEndianMark) {
+          textDecoder = new TextDecoder('utf-16be', { fatal: true })
+        }
         text = textDecoder.decode(bytes)
       } catch {
         invalid()
       }
       if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text) || text.startsWith('%PDF-')) unsupported()
-      // TextDecoder 已去掉开头的 UTF-8 BOM。保留这个信息，媒体校验和普通模式仍使用原解码结果。
-      const utf8Bom = media === 'text/plain' && textDecoder.encoding === 'utf-8'
-        && bytes.subarray(0, UTF8_BOM.length).equals(UTF8_BOM)
-      return { url, text, html: media === 'text/html', media, charset, utf8Bom }
+      // 通用 UTF-16 用 BOM 标识字节序。UTF-8 和明确指定字节序的 UTF-16 按 Python 把它计入正文。
+      if (detailedText && (
+        (textDecoder.encoding === 'utf-8' && bytes.subarray(0, UTF8_BOM.length).equals(UTF8_BOM))
+        || (charset === 'utf-16be' && bigEndianMark)
+        || (charset === 'utf-16le' && bytes[0] === 0xff && bytes[1] === 0xfe)
+      )) text = '\ufeff' + text
+      return { url, text, html: media === 'text/html', media, charset }
     } finally {
       response.destroy()
     }

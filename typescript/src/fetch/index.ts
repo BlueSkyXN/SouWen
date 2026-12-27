@@ -84,13 +84,11 @@ export async function fetchPublicPage(
   })
   schedule()
   try {
-    const response = await Promise.race([download(initial, signal, checkTime, dnsServers), aborted])
+    const response = await Promise.race([download(initial, signal, checkTime, dnsServers, detailed), aborted])
     checkTime()
     const retrievedAt = new Date().toISOString()
     const normalizedPlainText = detailed && !response.html
-    if (normalizedPlainText) {
-      response.text = trimPlainText(response.utf8Bom ? '\ufeff' + response.text : response.text)
-    }
+    if (normalizedPlainText) response.text = trimPlainText(response.text)
     const article = await Promise.race([
       extract(response, signal, checkTime, htmlExtractor, normalizedPlainText),
       aborted,

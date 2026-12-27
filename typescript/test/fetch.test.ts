@@ -320,6 +320,33 @@ test('shared detailed fetch leaves legacy decoding, HTML and media checks intact
   await assertRejectsCode(client.fetch({ url, detailed: true }), 'unsupported_media_type')
 })
 
+test('shared detailed fetch uses the declared byte order before counting code points', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'charsets.json')
+  const cases: { charset: string, content_type?: string, hex: string, text: string }[] = JSON.parse(readFileSync(path, 'utf8'))
+  const replies = cases.flatMap(({ charset, content_type, hex }) => {
+    const response = reply(Buffer.from(hex, 'hex'), content_type ?? 'text/plain; charset=' + charset)
+    return [response, response]
+  })
+  const { client } = offline(t, replies)
+  for (const { charset, text } of cases) {
+    const first = await client.fetch({ url, detailed: true, maxChars: 3 })
+    assert.equal(first.meta.charset, charset.toLowerCase())
+    assert.equal(first.content, Array.from(text).slice(0, 3).join(''), charset)
+    assert.equal(first.totalChars, Array.from(text).length)
+    assert.equal(first.nextStart, 3)
+    const last = await client.fetch({ url, detailed: true, start: first.nextStart })
+    assert.equal(first.content + last.content, text)
+    assert.equal(last.nextStart, null)
+  }
+})
+
+test('shared detailed fetch keeps explicit UTF-16 markers without changing compact mode', async (t) => {
+  const body = reply(Buffer.from('\ufeff甲😀乙', 'utf16le'), 'text/plain; charset=utf-16le')
+  const { client } = offline(t, [body, body])
+  assert.equal((await client.fetch({ url })).content, '甲😀乙')
+  assert.equal((await client.fetch({ url, detailed: true })).content, '\ufeff甲😀乙')
+})
+
 test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {
   const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rate-limited.json')
   const fixture = JSON.parse(readFileSync(path, 'utf8'))

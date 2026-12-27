@@ -46,6 +46,7 @@ from souwen.server.agent_api import create_agent_api_router
 FIXTURE = Path(__file__).parent / "fixtures/parity/search/detailed.json"
 LIMITED = json.loads((FIXTURE.parents[1] / "fetch/rate-limited.json").read_text(encoding="utf-8"))
 REJECTED = json.loads((FIXTURE.parents[1] / "fetch/rejected.json").read_text(encoding="utf-8"))
+CHARSETS = json.loads((FIXTURE.parents[1] / "fetch/charsets.json").read_text(encoding="utf-8"))
 URL = "https://example.org/article"
 
 
@@ -168,6 +169,23 @@ def test_shared_detailed_fetch(entry, http, capsys, mock_public_dns, monkeypatch
     retrieved = data["meta"].pop("retrieved_at")
     assert datetime.fromisoformat(retrieved.replace("Z", "+00:00")).tzinfo is not None
     assert stable(data) == case["expected"]
+
+
+@pytest.mark.parametrize("case", CHARSETS, ids=lambda c: c["charset"] + "-" + c["hex"][:4])
+async def test_shared_plain_text_charsets(case, mock_public_dns, httpx_mock):
+    media = case.get("content_type", "text/plain; charset=" + case["charset"])
+    httpx_mock.add_response(
+        headers={"content-type": media},
+        content=bytes.fromhex(case["hex"]),
+    )
+    async with SouWen() as client:
+        first = await client.fetch(URL, provider="builtin-fetch", max_chars=3)
+        assert first.meta.charset == case["charset"].lower()
+        assert first.content == case["text"][:3] and first.next_start == 3
+        assert first.total_chars == len(case["text"])
+        last = await client.fetch(URL, provider="builtin-fetch", start=first.next_start)
+        assert first.content + last.content == case["text"]
+        assert last.next_start is None and last.meta.cached
 
 
 @pytest.mark.parametrize("entry", ["sdk", "cli", "json", "http"])

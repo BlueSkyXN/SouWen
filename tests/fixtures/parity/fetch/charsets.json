@@ -1,0 +1,8 @@
+[
+  {"charset": "UTF-16", "hex": "feff7532d83dde00000d000a4e59", "text": "甲😀\r\n乙"},
+  {"charset": "UTF-16", "hex": "fffe32753dd800de0d000a00594e", "text": "甲😀\r\n乙"},
+  {"charset": "UTF-16BE", "hex": "feff7532d83dde00000d000a4e59", "text": "\ufeff甲😀\r\n乙"},
+  {"charset": "UTF-16LE", "hex": "fffe32753dd800de0d000a00594e", "text": "\ufeff甲😀\r\n乙"},
+  {"charset": "GB18030", "hex": "bcd79534b2350d0ad2d29439fc36b1fb0ab6a10dceb2", "text": "甲𠮷\r\n乙😀丙\n丁\r尾"},
+  {"charset": "GBK", "content_type": "text/plain; Charset = \"GBK\"", "hex": "d6d0cec40d0ad7d6b7fb", "text": "中文\r\n字符"}
+]

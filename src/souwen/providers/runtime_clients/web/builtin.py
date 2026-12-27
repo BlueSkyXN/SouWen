@@ -39,8 +39,9 @@ def _target_media_type(value: str | None) -> tuple[str, str | None]:
     media_type = parts[0].lower()
     charset = None
     for part in parts[1:]:
-        if part.lower().startswith("charset="):
-            charset = part.split("=", 1)[1].strip().strip('"') or None
+        name, separator, parameter = part.partition("=")
+        if separator and name.strip().lower() == "charset":
+            charset = parameter.strip().strip('"') or None
     return media_type, charset
 
 
