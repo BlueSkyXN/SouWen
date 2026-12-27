@@ -11,6 +11,7 @@ import { parseRetryAfter } from '../transport/headers.js'
 import { publicUrl, resolveTarget } from './target.js'
 
 const MAX_BYTES = 4 * 1024 * 1024
+const UTF8_BOM = Buffer.from('\ufeff')
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
 function invalid(): never {
@@ -166,7 +167,10 @@ export async function download(
         invalid()
       }
       if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text) || text.startsWith('%PDF-')) unsupported()
-      return { url, text, html: media === 'text/html', media, charset }
+      // TextDecoder 已去掉开头的 UTF-8 BOM。保留这个信息，媒体校验和普通模式仍使用原解码结果。
+      const utf8Bom = media === 'text/plain' && textDecoder.encoding === 'utf-8'
+        && bytes.subarray(0, UTF8_BOM.length).equals(UTF8_BOM)
+      return { url, text, html: media === 'text/html', media, charset, utf8Bom }
     } finally {
       response.destroy()
     }

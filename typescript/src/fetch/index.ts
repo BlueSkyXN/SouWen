@@ -8,9 +8,9 @@ function invalid(): never {
   throw new SouWenError('invalid_request', 'Check the URL, start, maxChars and cancellation signal.')
 }
 
-// JS 的 trim() 会留下 Python 视为空白的 U+0085（NEXT LINE）。只扫描两端，保留正文内部的换行。
+// 对已通过控制字符检查的纯文本，按 Python 的空白规则去掉两端的 U+0085 等字符，保留 U+FEFF。
 function trimPlainText(text: string): string {
-  const space = /[\s\u0085]/u
+  const space = /\p{White_Space}/u
   let start = 0
   let end = text.length
   while (start < end && space.test(text[start]!)) start++
@@ -87,10 +87,12 @@ export async function fetchPublicPage(
     const response = await Promise.race([download(initial, signal, checkTime, dnsServers), aborted])
     checkTime()
     const retrievedAt = new Date().toISOString()
-    // 详细模式与 Python 按去掉首尾空白后的纯文本续读，普通模式保留原始偏移。
-    if (detailed && !response.html) response.text = trimPlainText(response.text)
+    const normalizedPlainText = detailed && !response.html
+    if (normalizedPlainText) {
+      response.text = trimPlainText(response.utf8Bom ? '\ufeff' + response.text : response.text)
+    }
     const article = await Promise.race([
-      extract(response, signal, checkTime, htmlExtractor),
+      extract(response, signal, checkTime, htmlExtractor, normalizedPlainText),
       aborted,
     ])
     checkTime()
@@ -101,7 +103,7 @@ export async function fetchPublicPage(
     checkTime()
     if (!detailed) return page
     const messages: Message[] = []
-    const low = Array.from(content.trim().slice(0, 400)).length < 200
+    const low = response.html ? Array.from(content.trim().slice(0, 400)).length < 200 : page.totalChars < 200
     if (low) messages.push({ code: 'low_quality', level: 'warning', message: '提取的正文较短，请核对原网页。' })
     if (page.nextStart !== null) {
       messages.push({ code: 'more_content', level: 'info', message: '正文还有下一页，请将续读位置作为下一次的 start。' })

@@ -286,6 +286,40 @@ test('shared detailed fetch keeps internal Unicode line breaks and preserves com
   assert.equal((await client.fetch({ url })).content, body)
 })
 
+test('shared detailed fetch counts U+FEFF at either edge and inside UTF-8 text', async (t) => {
+  const cases = [
+    ['\ufeff甲😀乙', '\ufeff甲😀乙'],
+    ['甲😀乙\ufeff', '甲😀乙\ufeff'],
+    [' \ufeff甲😀乙\ufeff ', '\ufeff甲😀乙\ufeff'],
+    ['甲\ufeff😀乙', '甲\ufeff😀乙'],
+    ['\ufeff\ufeff甲', '\ufeff\ufeff甲'],
+    ['\ufeff', '\ufeff'],
+  ] as const
+  const { client } = offline(t, cases.flatMap(([body]) => [reply(body), reply(body)]))
+  for (const [body, expected] of cases) {
+    const points = Array.from(expected)
+    const first = await client.fetch({ url, detailed: true, maxChars: 2 })
+    assert.equal(first.content, points.slice(0, 2).join(''), body)
+    assert.equal(first.totalChars, points.length)
+    assert.equal(first.nextStart, points.length > 2 ? 2 : null)
+    const rest = await client.fetch({ url, detailed: true, start: first.nextStart ?? first.totalChars })
+    assert.equal(first.content + rest.content, expected)
+    assert.equal(rest.nextStart, null)
+  }
+})
+
+test('shared detailed fetch leaves legacy decoding, HTML and media checks intact', async (t) => {
+  const { client } = offline(t, [
+    reply('\ufeff甲😀乙\ufeff'), reply('\ufeff'), reply('\ufeff<p>甲😀乙</p>', 'text/html'),
+    reply('\ufeff%PDF-1.4'), reply('\ufeff甲\u001f乙'),
+  ])
+  assert.equal((await client.fetch({ url })).content, '甲😀乙\ufeff')
+  await assertRejectsCode(client.fetch({ url }), 'invalid_upstream_response')
+  assert.equal((await client.fetch({ url, detailed: true })).content, '甲😀乙')
+  await assertRejectsCode(client.fetch({ url, detailed: true }), 'unsupported_media_type')
+  await assertRejectsCode(client.fetch({ url, detailed: true }), 'unsupported_media_type')
+})
+
 test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {
   const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rate-limited.json')
   const fixture = JSON.parse(readFileSync(path, 'utf8'))

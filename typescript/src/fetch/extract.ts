@@ -34,8 +34,11 @@ function explainsHeading(content: string, heading: string): boolean {
   return paragraphs.size >= 2 && [...paragraphs].some((line) => line.includes(term))
 }
 
-function checkPage(content: string, title: string | null): void {
-  if (!content.trim() || /^show more posts from @?[\w.]{1,30}$/i.test(content.trim())) unreadable()
+function checkPage(content: string, title: string | null, normalizedPlainText = false): void {
+  const trimmed = content.trim()
+  // 详细纯文本已按分页规则去掉首尾空白。再次 trim 会把仅含 U+FEFF 的正文判空。
+  const empty = normalizedPlainText ? content.length === 0 : trimmed.length === 0
+  if (empty || /^show more posts from @?[\w.]{1,30}$/i.test(trimmed)) unreadable()
   for (const value of [title, content]) {
     const head = value?.slice(0, 600).replace(/^[\s#*]+/, '').trim()
     if (!head) continue
@@ -43,7 +46,7 @@ function checkPage(content: string, title: string | null): void {
     const match = /^(?:403 forbidden|404 not found|access denied|captcha)\b/i.exec(head)
     if (!match) continue
     const suffix = head.slice(match[0].length).split('\n')[0]!.replace(/^[ #*.:!–—-]+|[ #*.:!–—-]+$/g, '')
-    if (content.trim().length < 200 || suffix.startsWith('|') || blockDetail.test(head)
+    if (trimmed.length < 200 || suffix.startsWith('|') || blockDetail.test(head)
       || blockDetail.test(content.slice(0, 600)) || (!suffix && !explainsHeading(content, match[0]))) unreadable()
   }
 }
@@ -136,9 +139,10 @@ export async function extract(
   signal: AbortSignal,
   checkTime: () => void,
   htmlExtractor?: HtmlExtractor,
+  normalizedPlainText = false,
 ): Promise<Article> {
   if (!html) {
-    checkPage(text, null)
+    checkPage(text, null, normalizedPlainText)
     return { title: null, content: text, format: 'text' }
   }
   const { parse, defaultTreeAdapter } = await import('parse5')

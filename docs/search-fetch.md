@@ -127,7 +127,7 @@ OpenAIRE 的 `id` 可使用小写 DOI，`identifiers` 另保留原站编号和 D
 
 传入公开 HTTP(S) 地址 `url`，可指定一个抓取源 `provider`。从 `start=0` 开始，`max_chars` 默认 20,000，详细模式允许 1–200,000。CLI 对应 `--provider`、`--start` 和 `--max-chars`。位置和长度按 Unicode 码点计，包含非 BMP 字符时请直接使用 `next_start`。
 
-`builtin-fetch` 在详细模式下先去掉纯文本正文的首尾空白，再计算总长度和分页位置。Node 普通模式保留原始首尾空白，续读时请沿用同一模式。
+`builtin-fetch` 在详细模式下先去掉纯文本正文的首尾空白，再计算总长度和分页位置。UTF-8 纯文本中的 `U+FEFF` 计入正文，包括文件开头的字节顺序标记（BOM）。Node 普通模式保留原有解码方式和首尾空白，续读时请沿用同一模式。
 
 ```python
 async def read_pages(client, url):
