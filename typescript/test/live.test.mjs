@@ -6,7 +6,7 @@ import { SouWen } from '../dist/esm.mjs'
 
 const samples = JSON.parse(readFileSync(new URL('../../scripts/census/queries.json', import.meta.url), 'utf8'))
 const { capabilities } = new SouWen({
-  allowPublicFetch: true,
+  allowPublicFetch: true, additionalReaders: ['arxiv_fulltext', 'jina_reader', 'wayback'],
 })
 
 test('manual probes reuse the frozen queries and require useful single-source responses', async () => {
@@ -27,7 +27,7 @@ test('manual probes reuse the frozen queries and require useful single-source re
     const { domain, probes } = samples.sources[id]
     return [domain, (probes ?? samples.domains[domain])[0], [id], samples.search_page_limit]
   }))
-  assert.deepEqual(rows.map(r => r.outcome), Array(33).fill('PASS'))
+  assert.deepEqual(rows.map(r => r.outcome), Array(36).fill('PASS'))
 })
 
 test('one failure cannot hide later failures or expose their original messages', async () => {
@@ -40,7 +40,7 @@ test('one failure cannot hide later failures or expose their original messages',
     },
     async fetch() { return { sources: ['builtin-fetch'], content: 'short' } },
   }, samples)
-  assert.deepEqual(rows.map(r => r.reason), ['rate_limited', 'request_failed', ...Array(31).fill('incomplete_result')])
+  assert.deepEqual(rows.map(r => r.reason), ['rate_limited', 'request_failed', ...Array(34).fill('incomplete_result')])
   assert.ok(rows.every(r => r.outcome === 'FAIL'))
   assert.doesNotMatch(JSON.stringify(rows), /private/)
 })

@@ -24,6 +24,7 @@ export type {
   ExtractedArticle,
   Failure,
   FetchInput,
+  FetchProvider,
   FetchPage,
   HtmlExtractor,
   Message,

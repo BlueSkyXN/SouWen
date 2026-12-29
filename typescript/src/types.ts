@@ -153,11 +153,13 @@ export interface DetailedSearchResult extends SearchResult {
   messages: Message[]
 }
 
+export type FetchProvider = 'builtin-fetch' | 'arxiv_fulltext' | 'jina_reader' | 'wayback'
+
 export interface FetchInput {
   url: string
   maxChars?: number
   start?: number
-  provider?: 'builtin-fetch'
+  provider?: FetchProvider
   detailed?: boolean
   signal?: AbortSignal
 }
@@ -177,9 +179,9 @@ export interface DetailedFetchResult extends FetchPage {
     publishedDate: string | null
     language: string | null
     siteName: string | null
-    archived: false
-    archivedAt: null
-    archiveUrl: null
+    archived: boolean
+    archivedAt: string | null
+    archiveUrl: string | null
   }
   stats: { returnedChars: number, durationMs: number }
   messages: Message[]
@@ -244,6 +246,8 @@ export interface SouWenOptions {
   sourceTransports?: Partial<Record<ConfiguredSource, ApiTransport>>
   /** 显式允许通过独立直连读取公开静态网页和纯文本。默认关闭。 */
   allowPublicFetch?: boolean
+  /** 额外授权的正文来源。Jina 和 Wayback 会接收目标网址，必须逐次点名。 */
+  additionalReaders?: readonly Exclude<FetchProvider, 'builtin-fetch'>[]
   /** 仅用于公开网页读取的可信 DNS 服务器 IP。省略时使用系统解析。 */
   fetchDnsServers?: readonly string[]
   /** 只处理 HTML，不改变网络传输，也不会自动启用网页读取。 */

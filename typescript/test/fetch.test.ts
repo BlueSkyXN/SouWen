@@ -33,7 +33,7 @@ const redirect = (target: string) => reply('', 'text/plain', ['Location: ' + tar
 function offline(
   t: TestContext,
   replies: (Buffer | null)[] = [],
-  options: Pick<SouWenOptions, 'htmlExtractor' | 'timeoutMs' | 'fetchDnsServers'> = {},
+  options: Pick<SouWenOptions, 'htmlExtractor' | 'timeoutMs' | 'fetchDnsServers' | 'additionalReaders'> = {},
 ) {
   const fallback = t.mock.method(net.Socket.prototype, 'connect', () => {
     throw new Error('unexpected socket attempt')
@@ -63,6 +63,103 @@ function offline(
   t.after(() => { assert.equal(api.mock.callCount(), 0) })
   return { client, calls, lookup }
 }
+
+test('special readers need separate authorization', async t => {
+  const { client, calls, lookup } = offline(t)
+  for (const provider of ['arxiv_fulltext', 'jina_reader', 'wayback'] as const) {
+    await assertRejectsCode(client.fetch({ provider, url }), 'unsupported_capability')
+  }
+  assert.throws(() => new SouWen({ additionalReaders: ['wayback'] }), { code: 'invalid_request' })
+  assert.throws(() => new SouWen({ allowPublicFetch: true, additionalReaders: ['unknown'] as never }), { code: 'invalid_request' })
+  assert.equal(lookup.mock.callCount(), 0)
+  assert.equal(calls.length, 0)
+})
+
+test('special readers are never an automatic fallback and honour cancellation before dispatch', async t => {
+  const { client, calls, lookup } = offline(t, [reply('', 'text/plain', [], 503)], {
+    additionalReaders: ['arxiv_fulltext', 'jina_reader', 'wayback'],
+  })
+  const cancelled = await assertRejectsCode(client.fetch({ url, provider: 'wayback', signal: AbortSignal.abort() }), 'cancelled')
+  assert.equal(cancelled.fetchProvider, undefined)
+  const error = await assertRejectsCode(client.fetch({ url }), 'provider_unavailable')
+  assert.equal(error.fetchProvider, 'builtin-fetch')
+  assert.deepEqual(lookup.mock.calls.map(c => c.arguments[0]), ['example.org'])
+  assert.equal(calls.length, 1)
+})
+
+test('special readers accept only canonical arXiv paths and keep their version', async t => {
+  const html = '<title>Optics</title><article><p>Example article body with several complete sentences. '
+    + 'Optical data. '.repeat(40) + '</p></article>'
+  const { client, calls } = offline(t, [reply(html, 'text/html')], { additionalReaders: ['arxiv_fulltext'] })
+  const provider = 'arxiv_fulltext'
+  for (const target of [url, 'http://arxiv.org/abs/2101.01234', 'https://arxiv.org/abs/2101.01234?x=1',
+    'https://arxiv.org/abs/2101.01234#section', 'https://arxiv.org:443/abs/2101.01234',
+    'https://arxiv.org/other/../abs/2101.01234',
+    'https://arxiv.org/pdf/2101.01234', 'https://arxiv.org/abs/not-a-paper']) {
+    await assertRejectsCode(client.fetch({ provider, url: target }), 'policy_blocked')
+  }
+  const result = await client.fetch({ provider, url: 'https://arxiv.org/abs/2101.01234v2', detailed: true })
+  assert.deepEqual(result.sources, [provider])
+  assert.equal(result.url, 'https://arxiv.org/html/2101.01234v2')
+  assert.equal(result.title, 'Optics')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0]!.request, /^GET \/html\/2101\.01234v2 HTTP/)
+})
+
+test('special readers check every original DNS answer before contacting third parties', async t => {
+  const { client, calls, lookup } = offline(t, [], { additionalReaders: ['jina_reader', 'wayback'] })
+  lookup.mock.mockImplementation(async () => answers(address, '127.0.0.1'))
+  for (const provider of ['jina_reader', 'wayback'] as const) {
+    await assertRejectsCode(client.fetch({ url, provider }), 'policy_blocked')
+    await assertRejectsCode(client.fetch({ url: 'https://127.0.0.1/', provider }), 'policy_blocked')
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('special readers retain Jina Markdown, use the selected provider on failure and paginate by code point', async t => {
+  const response = JSON.stringify({ code: 200, data: { title: 'Example', content: '甲😀乙', url } })
+  const { client, calls, lookup } = offline(t, [
+    reply(response, 'application/json'), redirect('https://example.org/other'),
+    reply('{"data":{"url":"https://localhost/","content":"Example"}}', 'application/json'),
+    reply('{"data":{"title":"Verify you are human","content":"Please wait"}}', 'application/json'),
+  ], { additionalReaders: ['jina_reader'] })
+  const provider = 'jina_reader'
+  const result = await client.fetch({ url, provider, detailed: true, maxChars: 2 })
+  assert.equal(result.content, '甲😀')
+  assert.equal(result.nextStart, 2)
+  assert.equal(result.meta.format, 'markdown')
+  assert.equal(result.title, 'Example')
+  assert.deepEqual(lookup.mock.calls.map(c => c.arguments[0]), ['example.org', 'r.jina.ai'])
+  assert.match(calls[0]!.request, /^GET \/https:\/\/example\.org\/article HTTP/)
+  const err = await assertRejectsCode(client.fetch({ url, provider }), 'invalid_upstream_response')
+  assert.equal(err.fetchProvider, provider)
+  await assertRejectsCode(client.fetch({ url, provider }), 'policy_blocked')
+  await assertRejectsCode(client.fetch({ url, provider }), 'invalid_upstream_response')
+  assert.equal(calls.length, 4)
+})
+
+test('special readers use only an existing Wayback snapshot and retain its time and original URL', async t => {
+  const snapshot = (timestamp: string) => reply(JSON.stringify({
+    archived_snapshots: { closest: { timestamp, available: true, status: '200', url: 'https://other.example/' } },
+  }), 'application/json')
+  const { client, calls } = offline(t, [
+    snapshot('20240229123456'), reply('archived content'), snapshot('20230229123456'),
+    reply('{"archived_snapshots":{}}', 'application/json'),
+  ], { additionalReaders: ['wayback'] })
+  const provider = 'wayback'
+  const result = await client.fetch({ url, provider, detailed: true })
+  assert.equal(result.url, url)
+  assert.equal(result.meta.archived, true)
+  assert.equal(result.meta.archivedAt, '2024-02-29T12:34:56.000Z')
+  assert.equal(result.meta.archiveUrl, 'https://web.archive.org/web/20240229123456/' + url)
+  assert.ok(result.messages.some(m => m.code === 'archive_snapshot'))
+  assert.match(calls[0]!.request, /^GET \/wayback\/available\?url=https%3A%2F%2Fexample.org%2Farticle HTTP/)
+  assert.match(calls[1]!.request, /^GET \/web\/20240229123456id_\/https:\/\/example.org\/article HTTP/)
+  assert.equal(calls[1]!.options.servername, 'web.archive.org')
+  await assertRejectsCode(client.fetch({ url, provider }), 'invalid_upstream_response')
+  await assertRejectsCode(client.fetch({ url, provider }), 'provider_unavailable')
+  assert.equal(calls.length, 4)
+})
 
 test('P13 pins the real socket to a checked IP and preserves Host, TLS and redirect isolation', async (t) => {
   const { client, calls, lookup } = offline(t, [

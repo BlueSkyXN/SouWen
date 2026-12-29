@@ -182,7 +182,7 @@ if __name__ == "__main__":
 
 ## Node.js and TypeScript
 
-The [Node.js SDK](typescript/README.md) runs in a Node.js 22+ server process without Python or a separate service. The [v3.4.0 archive](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) supports Crossref, OpenAlex, IETF and GitHub. Build the current source to use 37 search providers across nine domains. Of these, 32 work without configuration and five require a dedicated transport supplied by the host. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
+The [Node.js SDK](typescript/README.md) runs in a Node.js 22+ server process without Python or a separate service. The [v3.4.0 archive](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) supports Crossref, OpenAlex, IETF and GitHub. Build the current source to use 37 search providers across nine domains. Of these, 32 work without configuration and five require a dedicated transport supplied by the host. Page reading is off by default. You can enable the built-in reader and opt into arXiv full text, Jina Reader and Wayback snapshots. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
 
 ## Install & deploy
 

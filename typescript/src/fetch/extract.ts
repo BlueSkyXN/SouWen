@@ -136,15 +136,16 @@ async function enhance(
 }
 
 export async function extract(
-  { text, html, url }: { text: string, html: boolean, url: URL },
+  { text, html, url, readerTitle }: { text: string, html: boolean, url: URL, readerTitle?: string },
   signal: AbortSignal,
   checkTime: () => void,
   htmlExtractor?: HtmlExtractor,
   normalizedPlainText = false,
 ): Promise<Article> {
   if (!html) {
-    checkPage(text, null, normalizedPlainText)
-    return { title: null, content: text, format: 'text' }
+    const title = readerTitle || null
+    checkPage(text, title, normalizedPlainText)
+    return { title, content: text, format: 'text' }
   }
   const document = await parseHtml(text, checkTime)
   const parts = new Map<string, Tree.Element>()

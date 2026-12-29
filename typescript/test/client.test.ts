@@ -41,7 +41,7 @@ test('capabilities lists implemented sources and keeps fetch closed', () => {
 test('published capability notes match the installed registry for both actions', () => {
   const notes = readFileSync(join(__dirname, '..', 'compatibility.md'), 'utf8')
   const disabled = async () => assert.fail('capability checks must not make requests')
-  const client = new SouWen({ allowPublicFetch: true, sourceTransports: {
+  const client = new SouWen({ allowPublicFetch: true, additionalReaders: ['arxiv_fulltext', 'jina_reader', 'wayback'], sourceTransports: {
     epo_ops: disabled, patentsview: disabled, searxng: disabled, uspto_odp: disabled, youtube: disabled,
   } })
   for (const action of ['search', 'fetch'] as const) {

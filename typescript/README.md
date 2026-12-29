@@ -57,7 +57,7 @@ CommonJS 写法为 `const { SouWen, SouWenError } = require('souwen')`。两个�
 - 常规模式下 `domain` 必填。`query` 在去除首尾空白前最多 4096 个 Unicode 码点。`limit` 默认为 8，取值 1–100。显式来源需非空、无重复、与领域一致。未知来源在请求前整体拒绝。
 - `items` 是合并后的结果。`counts` 按成功来源给出合并前的 `returned` 和上游命中量 `matched`。零表示来源报告零命中，`null` 表示缺少可信命中量。各源命中量不能相加作为去重总数。
 - 部分来源失败时读取 `meta.failed`。全败会抛出 `SouWenError`，按 `code` 分类，必要时检查 `failures`。遇到 `rate_limited` 可读取 `retryAfterSeconds`，复用实例以遵守冷却时间。
-- 搜索错误的 `error.provider` 保持 `SourceId | undefined`。当前源码构建的 SDK 用 `error.fetchProvider` 单独标明抓取来源。网页抓取遇到 429 时，`error.fetchProvider` 为 `'builtin-fetch'`，`error.provider` 为 `undefined`。等待时间为 `0` 表示已到重试时间，`undefined` 表示没有可用的等待时间。
+- 搜索错误的 `error.provider` 保持 `SourceId | undefined`。当前源码构建的 SDK 用 `error.fetchProvider` 单独标明抓取来源。网页抓取遇到 429 时，`error.fetchProvider` 标明本次使用的阅读器，`error.provider` 为 `undefined`。等待时间为 `0` 表示已到重试时间，`undefined` 表示没有可用的等待时间。
 - 标题、作者、摘要和网页正文都来自外部。显示时使用文本节点或框架的文本插值，不要直接写入 `innerHTML`。
 
 ## 选择来源
@@ -143,9 +143,26 @@ if (page.nextStart !== null) {
 }
 ```
 
-仅支持默认端口的 HTTP(S) 公开纯文本和静态 HTML。每跳校验全部地址，连接固定到已检查的 IP，最多 3 次重定向。传输和解压后的字节数分别限制为 4 MiB。不执行页面脚本，不接管登录、验证码、浏览器渲染或 PDF。正文为空、页面不可读或命中验证页时返回错误。
+内置阅读器仅支持默认端口的 HTTP(S) 公开纯文本和静态 HTML。每跳校验全部地址，连接固定到已检查的 IP，最多 3 次重定向。传输和解压后的字节数分别限制为 4 MiB。不执行页面脚本，不接管登录、验证码、浏览器渲染或 PDF。正文为空、页面不可读或命中验证页时返回错误。
 
 分页按 Unicode 码点。默认读取 20000 个码点，`nextStart: null` 表示末页。`truncated` 表示内容本身有截断，分页时是否还有下页以 `nextStart` 为准。每次调用重新读取，原网页变更可能使续页位置变化。
+
+### 按需启用专项阅读器
+
+`allowPublicFetch: true` 默认只启用 `builtin-fetch`。使用其他阅读器时，在实例的 `additionalReaders` 中授权，并在每次调用中指定 `provider`。省略 `provider` 始终使用内置阅读器。
+
+```ts
+const reader = new SouWen({ allowPublicFetch: true, additionalReaders: ['arxiv_fulltext'] })
+const page = await reader.fetch({
+  provider: 'arxiv_fulltext', url: 'https://arxiv.org/abs/1706.03762', detailed: true,
+})
+```
+
+- `arxiv_fulltext` 仅接受 arxiv.org 的 HTTPS 摘要或 HTML 文章地址，读取相应版本的 HTML。没有 HTML 时不下载 PDF。
+- `jina_reader` 将包括查询串在内的公开网址发送给 Jina Reader，返回 Markdown。请勿传入带签名、私密参数或内部标识的网址。
+- `wayback` 将公开网址发送给 Internet Archive，只读取已有快照。详细结果用 `meta.archivedAt` 和 `meta.archiveUrl` 表示快照时间和地址。
+
+专项阅读器拒绝跳转。SDK 分别校验目标地址和阅读服务的地址，直接连接使用经过检查的 IP。第三方如何获取原文由其自身网络策略决定。续读时请保留相同的 `provider` 和原始 `url`。若宿主不允许外发目标网址，保持 Jina 和 Wayback 关闭。
 
 ### 在 Fake-IP 网络中读取网页
 
@@ -223,4 +240,4 @@ npm run test:pack
 
 CI 在 Node 22、24、26 上分别验包，比较包内文件名和内容，再用 Node 22 的归档验证默认安装与 Linux 可选插件。插件只装在独立测试项目中。PR 会演练组装发行附件，版本标签触发的流程直接复用同一次 CI 中的 Node 22 归档。
 
-需要检查公开来源时，在 GitHub Actions 的 CI 工作流中选择 Run workflow，勾选 `sdk_live`。它用仓库的固定样本测试 32 个免配置搜索源与内置网页阅读器，按来源记录结果、错误分类和耗时。普通 PR 和标签构建默认跳过这组 SDK 外网请求。
+需要检查公开来源时，在 GitHub Actions 的 CI 工作流中选择 Run workflow，勾选 `sdk_live`。它用仓库的固定样本测试 32 个免配置搜索源与四个阅读器（含 Jina 和 Wayback），按来源记录结果、错误分类和耗时。普通 PR 和标签构建默认跳过这组 SDK 外网请求。

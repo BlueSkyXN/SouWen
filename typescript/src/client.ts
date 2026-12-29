@@ -1,5 +1,6 @@
 import { isIP } from 'node:net'
 import { SouWenError } from './errors.js'
+import { readers } from './fetch/readers.js'
 import { fetchPublicPage } from './fetch/index.js'
 import { getSearchProvider, SEARCH_SOURCE_IDS } from './providers/index.js'
 import {
@@ -18,6 +19,7 @@ import type {
   DetailedSearchInput,
   DetailedSearchResult,
   FetchInput,
+  FetchProvider,
   FetchPage,
   HtmlExtractor,
   SearchFilters,
@@ -51,6 +53,7 @@ export class SouWen {
   private readonly transport: ApiTransport
   private readonly enabled: ReadonlySet<SourceId>
   private readonly allowPublicFetch: boolean
+  private readonly fetchSources: readonly FetchProvider[]
   private readonly fetchDnsServers?: readonly string[]
   private readonly htmlExtractor?: HtmlExtractor
   private readonly state: ProviderHealthState
@@ -97,17 +100,22 @@ export class SouWen {
     }
     this.htmlExtractor = options.htmlExtractor
     this.allowPublicFetch = options.allowPublicFetch === true
+    const extra = options.additionalReaders === undefined ? [] : options.additionalReaders
+    if (!Array.isArray(extra) || extra.some(id => !readers.includes(id)) || (extra.length && !this.allowPublicFetch)) {
+      throw new SouWenError('invalid_request', 'Enable public fetch and choose supported additional readers.')
+    }
+    this.fetchSources = this.allowPublicFetch ? ['builtin-fetch', ...readers.filter(id => extra.includes(id))] : []
     this.state = createProviderHealthState()
   }
 
   get capabilities(): {
     search: readonly SourceId[]
-    fetch: readonly string[]
+    fetch: readonly FetchProvider[]
     searchFilters: Readonly<Partial<Record<SourceId, readonly (keyof SearchFilters)[]>>>
   } {
     return {
       search: [...this.enabled],
-      fetch: this.allowPublicFetch ? ['builtin-fetch'] : [],
+      fetch: [...this.fetchSources],
       searchFilters: Object.fromEntries([...this.enabled].map(id => [
         id, [...(getSearchProvider(id)?.searchFilters ?? [])],
       ])),
@@ -137,6 +145,6 @@ export class SouWen {
       throw new SouWenError('unsupported_capability', 'Public page reading is disabled for this client')
     }
     // 固定 API 传输可能由宿主管理，不能将任意 URL 交给它。
-    return fetchPublicPage(input, this.budgetMs, this.htmlExtractor, this.fetchDnsServers)
+    return fetchPublicPage(input, this.budgetMs, this.htmlExtractor, this.fetchDnsServers, this.fetchSources)
   }
 }
