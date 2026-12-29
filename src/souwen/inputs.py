@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Annotated, Any, TypeVar
 
-from pydantic import AnyHttpUrl, Field, StrictInt, ValidationError, field_validator, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    Field,
+    StrictInt,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from souwen.modules.fetch.application.reader import DEFAULT_MAX_CHARS
 from souwen.platform.provider_spi import CanonicalModel, SearchDomain, SearchFilters, SearchQuery
+from souwen.platform.provider_spi.dto import SearchMatch
 from souwen.providers.catalog import source_modules
+from souwen.providers.runtime_clients.models import paper_doi
 from souwen.runtime import search_domains_by_provider
 
 ProviderId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")]
@@ -33,6 +44,38 @@ def supported_filters(provider: str) -> tuple[str, ...]:
     return getattr(source_modules().get(provider), "SEARCH_FILTERS", ())
 
 
+def supported_matches(provider: str) -> tuple[str, ...]:
+    source = source_modules().get(provider)
+    return tuple(getattr(source.PROVIDER_TYPE, "matches", ())) if source else ()
+
+
+class SearchPlan(CanonicalModel):
+    """由当前配置和声明得到的候选，不承诺来源在线或最终会被调用。"""
+
+    domain: SearchDomain
+    match: SearchMatch
+    limit: int
+    filters: dict[str, bool | int | str]
+    eligible: tuple[str, ...]
+    excluded: dict[str, str]
+
+
+def _identifier(mode: SearchMatch, value: str) -> str:
+    if mode == "rfc" and (m := re.fullmatch(r"(?:rfc[ -]?)?([0-9]{1,6})", value, re.I)):
+        if int(m[1]):
+            return f"rfc{int(m[1])}"
+    if mode == "arxiv":
+        value = re.sub(r"^arxiv:\s*", "", value, flags=re.I)
+        if len(value) <= 500 and re.fullmatch(
+            r"(?:[0-9]{4}\.[0-9]{4,5}|[A-Za-z][A-Za-z0-9.-]*/[0-9]{7})(?:v[1-9][0-9]*)?", value
+        ):
+            return value
+    if mode == "doi" and (doi := paper_doi(value, max_length=500)):
+        if "\\" not in doi and not set(doi.split("/")) & {".", "..", ""}:
+            return doi
+    raise ValueError(f"请提供一个有效的 {mode} 编号")
+
+
 def check_filters(ids: tuple[str, ...] | None, filters: SearchFilters) -> None:
     keys = {key for key in SearchFilters.model_fields if getattr(filters, key) is not None}
     if keys and (not ids or any(not keys.issubset(supported_filters(key)) for key in ids)):
@@ -42,18 +85,29 @@ def check_filters(ids: tuple[str, ...] | None, filters: SearchFilters) -> None:
 class SearchInput(SearchFilters):
     """省略领域时从指定来源推断。筛选条件要求每个指定源均声明支持。"""
 
+    match: SearchMatch = "text"
     query: SearchQuery
     domain: SearchDomain = Field(
         default_factory=lambda: "web",
-        description="省略时从指定的搜索源推断领域，未指定来源时使用 web。",
+        description="省略时由点名源推断。未点名时关键词使用 web，精确编号使用 paper。",
     )
     limit: StrictInt = Field(default=8, ge=1, le=50)
     providers: tuple[ProviderId, ...] | None = Field(default=None, min_length=1, max_length=10)
 
+    @field_validator("query")
+    @classmethod
+    def validate_identifier(cls, value: str, info: ValidationInfo) -> str:
+        mode = info.data.get("match", "text")
+        return value if mode == "text" else _identifier(mode, value)
+
     @model_validator(mode="before")
     @classmethod
     def infer_domain(cls, data):
-        if not isinstance(data, dict) or data.get("providers") is None:
+        if not isinstance(data, dict):
+            return data
+        if data.get("providers") is None:
+            if "domain" not in data and data.get("match", "text") != "text":
+                return {**data, "domain": "paper"}
             return data
         ids = data["providers"]
         if not isinstance(ids, Sequence) or isinstance(ids, (str, bytes)):
@@ -76,7 +130,15 @@ class SearchInput(SearchFilters):
             domains = search_domains_by_provider()
             if any(domains.get(key) != self.domain for key in ids):
                 raise ValueError("请用 souwen sources 核对搜索源 ID 和领域")
-        check_filters(ids, self)
+        if self.match != "text":
+            if (
+                self.domain != "paper"
+                or self.filters
+                or any(self.match not in supported_matches(i) for i in ids)
+            ):
+                raise InputError("精确查询仅适用于支持该编号的论文领域来源，请勿同时传筛选条件")
+        if ids or self.domain != "paper":
+            check_filters(ids, self)
         return self
 
 

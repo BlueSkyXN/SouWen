@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -46,29 +47,26 @@ class ClientFetchSpec:
     project: Callable[[Any, FetchTargetRequest, RequestContext], FetchResult]
 
 
-class ClientFetchProvider:
-    """Reusable Fetch SPI wrapper for one fixed, injected existing client."""
+class _ClientProvider:
+    """搜索和读取共用截止时间、异常映射、健康检查及关闭逻辑。"""
 
-    capability = "fetch"
+    capability: str
 
-    def __init__(self, client: Any, spec: ClientFetchSpec, *, enabled: bool = True) -> None:
+    def __init__(
+        self, client: Any, spec: ClientFetchSpec | ClientSearchSpec, *, enabled: bool = True
+    ):
         self._client, self._spec, self._enabled, self._closed = client, spec, enabled, False
 
-    async def fetch(
-        self,
-        request: FetchTargetRequest,
-        context: RequestContext,
-        execution: ExecutionContext,
-    ) -> FetchResult:
+    async def _run(self, invoke, args, project_arg, context, execution):
         execution.raise_if_cancelled_or_expired()
         if self._closed or not self._enabled:
             raise ProviderError(
                 ProviderErrorCode.INVALID_CONFIG, provider_id=self._spec.provider_id
             )
         try:
-            result = await _await(self._spec.invoke(self._client, request), execution)
+            result = await _await(invoke(self._client, *args), execution)
             execution.raise_if_cancelled_or_expired()
-            return self._spec.project(result, request, context)
+            return self._spec.project(result, project_arg, context)
         except asyncio.CancelledError:
             raise
         except ProviderError:
@@ -111,7 +109,7 @@ class ClientFetchProvider:
         execution.raise_if_cancelled_or_expired()
         return ProviderProbe(
             provider=self._spec.provider_id,
-            capability="fetch",
+            capability=self.capability,
             status="unavailable" if self._closed or not self._enabled else "available",
         )
 
@@ -131,103 +129,59 @@ class ClientFetchProvider:
             raise
 
 
-class ClientSearchProvider:
-    """Reusable Search SPI wrapper for a fixed, injected existing client."""
+class ClientFetchProvider(_ClientProvider):
+    capability = "fetch"
 
+    async def fetch(
+        self, request: FetchTargetRequest, context: RequestContext, execution: ExecutionContext
+    ) -> FetchResult:
+        return await self._run(self._spec.invoke, (request,), request, context, execution)
+
+
+class ClientSearchProvider(_ClientProvider):
     capability = "search"
-
-    def __init__(self, client: Any, spec: ClientSearchSpec, *, enabled: bool = True) -> None:
-        self._client, self._spec, self._enabled, self._closed = client, spec, enabled, False
+    matches: dict[str, Callable] = {}
 
     async def search(
         self, request: SearchRequest, context: RequestContext, execution: ExecutionContext
     ) -> SearchPage:
-        execution.raise_if_cancelled_or_expired()
-        if self._closed or not self._enabled:
-            raise ProviderError(
-                ProviderErrorCode.INVALID_CONFIG, provider_id=self._spec.provider_id
-            )
-        if request.domains != (self._spec.domain,) or (request.page and request.page.cursor):
-            raise ProviderError(
-                ProviderErrorCode.INVALID_REQUEST, provider_id=self._spec.provider_id
-            )
+        invoke = self._spec.invoke if request.match == "text" else self.matches.get(request.match)
         if (
-            not self._spec.accepts_filters
-            and request.filters
-            and request.filters.model_dump(exclude_none=True)
+            not invoke
+            or request.domains != (self._spec.domain,)
+            or (request.page and request.page.cursor)
+            or (
+                request.filters
+                and request.filters.model_dump(exclude_none=True)
+                and (not self._spec.accepts_filters or request.match != "text")
+            )
         ):
             raise ProviderError(
                 ProviderErrorCode.INVALID_REQUEST, provider_id=self._spec.provider_id
             )
-        try:
-            result = await _await(
-                self._spec.invoke(
-                    self._client, request, request.page.limit if request.page else 10
-                ),
-                execution,
-            )
-            execution.raise_if_cancelled_or_expired()
-            return self._spec.project(result, request.page.limit if request.page else 10, context)
-        except asyncio.CancelledError:
-            raise
-        except ProviderError:
-            raise
-        except RateLimitError as exc:
-            raise ProviderError(
-                ProviderErrorCode.RATE_LIMITED,
-                provider_id=self._spec.provider_id,
-                retry_after_seconds=getattr(exc, "retry_after", None),
-            ) from None
-        except (TimeoutError, asyncio.TimeoutError):
-            raise ProviderError(
-                ProviderErrorCode.DEADLINE_EXCEEDED, provider_id=self._spec.provider_id
-            ) from None
-        except AuthError:
-            raise ProviderError(
-                ProviderErrorCode.INVALID_CONFIG, provider_id=self._spec.provider_id
-            ) from None
-        except SourceUnavailableError:
-            raise ProviderError(
-                ProviderErrorCode.PROVIDER_UNAVAILABLE, provider_id=self._spec.provider_id
-            ) from None
-        except SouWenError as exc:
-            code = (
-                ProviderErrorCode.INVALID_CONFIG
-                if type(exc).__name__ == "ConfigError"
-                else ProviderErrorCode.INVALID_UPSTREAM_RESPONSE
-            )
-            raise ProviderError(code, provider_id=self._spec.provider_id) from None
-        except (AttributeError, TypeError, ValueError):
+        limit = request.page.limit if request.page else 10
+        page = await self._run(invoke, (request, limit), limit, context, execution)
+        if request.match != "text" and not _exact_page(request, page):
             raise ProviderError(
                 ProviderErrorCode.INVALID_UPSTREAM_RESPONSE, provider_id=self._spec.provider_id
-            ) from None
-        except Exception:
-            raise ProviderError(
-                ProviderErrorCode.PROVIDER_UNAVAILABLE, provider_id=self._spec.provider_id
-            ) from None
+            )
+        return page
 
-    async def probe(self, execution: ExecutionContext) -> ProviderProbe:
-        execution.raise_if_cancelled_or_expired()
-        return ProviderProbe(
-            provider=self._spec.provider_id,
-            capability="search",
-            status="unavailable" if self._closed or not self._enabled else "available",
-        )
 
-    async def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        closer = getattr(self._client, "aclose", None) or getattr(self._client, "close", None)
-        if closer is None:
-            return
-        try:
-            value = closer()
-            if inspect.isawaitable(value):
-                await value
-        except asyncio.CancelledError:
-            self._closed = False
-            raise
+def _exact_page(request: SearchRequest, page: SearchPage) -> bool:
+    if not page.items:
+        return not page.page.total and not page.dropped_records and not page.incomplete_results
+    if len(page.items) != 1 or page.page.total not in (None, 1):
+        return False
+    attrs = page.items[0].attributes
+    scheme = "ietf" if request.match == "rfc" else request.match
+    for key in attrs.identifiers if attrs else ():
+        if key.scheme != scheme:
+            continue
+        if scheme == "arxiv" and re.search(r"v[0-9]+$", request.query) is None:
+            return re.sub(r"v[0-9]+$", "", key.value) == request.query
+        return key.value.lower() == request.query.lower()
+    return False
 
 
 async def _await(value: Awaitable[Any], execution: ExecutionContext) -> Any:

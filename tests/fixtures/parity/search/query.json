@@ -1,0 +1,29 @@
+{
+  "synthetic": true,
+  "doi": {
+    "query": "https://doi.org/10.1234/Optics",
+    "crossref": {"message": {"DOI": "10.1234/optics", "title": ["Lens"], "is-referenced-by-count": 0}},
+    "openalex": {"id": "https://openalex.org/W8", "doi": "https://doi.org/10.1234/Optics", "display_name": "Lens II", "publication_year": 2024},
+    "id": "doi:10.1234/optics"
+  },
+  "rfc": {
+    "query": "RFC-08200",
+    "response": {"objects": [{"name": "rfc8200", "type": "/api/v1/name/doctypename/rfc/", "title": "Internet Protocol"}], "meta": {"total_count": 1}},
+    "id": "ietf:rfc8200"
+  },
+  "filtered": {
+    "query": "optics",
+    "response": {
+      "meta": {"count": 5},
+      "results": [
+        {"id": "https://openalex.org/W1", "display_name": "Wrong", "publication_year": 2019, "language": "en", "open_access": {"is_oa": false}},
+        {"id": "https://openalex.org/W2", "display_name": "Unknown", "publication_year": 2024, "language": "en"},
+        {"id": "https://openalex.org/W3", "display_name": "Conflict and unknown", "language": "zh"},
+        {"id": "https://openalex.org/W5", "display_name": "Null", "language": null, "open_access": null},
+        {"id": "https://openalex.org/W4", "display_name": "Verified", "publication_year": 2020, "language": "en", "open_access": {"is_oa": false}}
+      ]
+    },
+    "titles": ["Verified"],
+    "counts": {"filter_mismatch": 2, "filter_unverified": 2}
+  }
+}

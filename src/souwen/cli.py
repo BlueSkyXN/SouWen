@@ -77,7 +77,14 @@ def build_parser(*, standalone: bool = False) -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     search = sub.add_parser("search", help="搜索并对多源结果去重排序")
     search.add_argument("query", help="检索词，多个单词用引号括起")
-    search.add_argument("--domain", help="搜索领域，默认 web，点名源时自动推断")
+    search.add_argument("--domain", help="关键词默认 web，精确编号使用 paper，点名源时自动推断")
+    search.add_argument(
+        "--match",
+        choices=("text", "rfc", "doi", "arxiv"),
+        default="text",
+        help="按关键词或指定编号精确检索",
+    )
+    search.add_argument("--explain", action="store_true", help="只预览候选来源和排除原因，不联网")
     search.add_argument(
         "--provider", action="append", metavar="ID", help="指定同领域的源，可重复或用逗号分隔"
     )
@@ -86,7 +93,7 @@ def build_parser(*, standalone: bool = False) -> argparse.ArgumentParser:
     search.add_argument(
         "--detailed", action="store_true", help="输出详细 JSON，含来源统计、补全字段和提示"
     )
-    filters = search.add_argument_group("按来源能力筛选，需用 --provider 明确指定支持的源")
+    filters = search.add_argument_group("按来源能力筛选，可用 --domain paper 自动选源")
     filters.add_argument("--language", help="两字母语言代码，如 zh、en")
     filters.add_argument("--year-from", type=int, help="起始年份（含）")
     filters.add_argument("--year-to", type=int, help="结束年份（含）")

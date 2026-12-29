@@ -157,6 +157,7 @@ def _normalise_query(value: str) -> str:
 
 
 SearchQuery = Annotated[str, Field(min_length=1, max_length=4096), AfterValidator(_normalise_query)]
+SearchMatch = Literal["text", "doi", "rfc", "arxiv"]
 
 
 class SearchFilters(CanonicalModel):
@@ -188,6 +189,7 @@ class SearchRequest(CanonicalModel):
     """Canonical Search use-case input."""
 
     query: SearchQuery
+    match: SearchMatch = "text"
     domains: tuple[SearchDomain, ...] = Field(min_length=1)
     providers: tuple[ProviderRef, ...] | None = None
     page: SearchPageRequest | None = None
@@ -330,6 +332,7 @@ class SearchPage(CanonicalModel):
     context: RequestContext
     incomplete_results: bool = Field(default=False, exclude=True)
     dropped_records: int = Field(default=0, ge=0, exclude=True)
+    exclusions: dict[str, int] = Field(default_factory=dict, exclude=True)
 
 
 LLMSearchStrategy: TypeAlias = Literal["single", "fanout", "first_success"]

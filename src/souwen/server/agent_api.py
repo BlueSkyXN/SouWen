@@ -11,7 +11,7 @@ from pydantic import Field, StrictBool, TypeAdapter, model_validator
 from typing_extensions import NotRequired, TypedDict
 
 from souwen.agent import AgentRuntime, AgentSourceStatus
-from souwen.inputs import FetchInput, SearchInput
+from souwen.inputs import FetchInput, SearchInput, SearchPlan
 from souwen.modules.search.application.projection import project_search_page
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
 from souwen.results import ErrorInfo, FetchResult, PageContent, SearchResult
@@ -32,12 +32,18 @@ _TRY_INT = TypeAdapter(Annotated[int | str, Field(union_mode="left_to_right")])
 _TRY_BOOL = TypeAdapter(Annotated[bool | str, Field(union_mode="left_to_right")])
 # 跨入口参数和已知错拼保留原键交给模型报错，不能当作宿主上下文丢弃。
 _OPTIONS = {k.replace("_", "") for k in (*SearchInput.model_fields, *FetchInput.model_fields)}
-_OPTIONS.update({"detailed", "diagnostics", "signal", "cursor", "filter", "filters"})
+_OPTIONS.update(
+    {"detailed", "diagnostics", "signal", "explain", "cursor", "page", "filter", "filters"}
+)
 _OPTIONS.update({"detaled", "yearform", "maxchar"})
 
 
 def _compact_input(cls, data: Any) -> Any:
-    if isinstance(data, dict) and data.get("detailed", False) is False:
+    if (
+        isinstance(data, dict)
+        and data.get("detailed", False) is False
+        and data.get("explain", False) is False
+    ):
         data = data.copy()
         for k in data.keys() - cls.model_fields.keys():
             if isinstance(k, str) and k.replace("_", "").replace("-", "").lower() not in _OPTIONS:
@@ -49,14 +55,17 @@ def _compact_input(cls, data: Any) -> Any:
 
 
 class SearchPayload(SearchInput):
+    explain: StrictBool = Field(
+        False, description="只返回本次查询的候选来源与排除原因，不访问上游。"
+    )
     _compat = model_validator(mode="before")(_compact_input)
     diagnostics: StrictBool = Field(False, description="为紧凑结果增加逐源条数或错误码。")
     detailed: StrictBool = Field(False, description="返回详细结果，与 diagnostics 二选一。")
 
     @model_validator(mode="after")
     def check_output(self) -> SearchPayload:
-        if self.detailed and self.diagnostics:
-            raise ValueError("详细结果已含逐源统计，请只选 detailed 或 diagnostics")
+        if sum((self.detailed, self.diagnostics, self.explain)) > 1:
+            raise ValueError("detailed、diagnostics 和 explain 只能选择一个")
         return self
 
 
@@ -161,16 +170,18 @@ def create_agent_api_router(
     @router.post(
         "/search",
         operation_id="agentSearch",
-        response_model=SearchResult | CompactSearch,
+        response_model=SearchResult | CompactSearch | SearchPlan,
         responses=_error_schemas(search=True),
     )
     async def search(payload: SearchPayload):
         """紧凑模式兼容 limit、diagnostics 的旧字符串写法并忽略宿主上下文。detailed 包含去重前后条数、逐源命中量、失败与未完成的候选。"""
         details: dict[str, int | str] = {}
         try:
+            if payload.explain:
+                return runtime.explain(payload)
             if payload.detailed:
                 return await search_result(runtime, payload)
-            if payload.diagnostics or payload.filters:
+            if payload.diagnostics or payload.filters or payload.match != "text":
                 run = await search_run(runtime, payload)
                 summary = project_search_page(run.page)
                 details.update((row.provider, row.returned) for row in run.counts)

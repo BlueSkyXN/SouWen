@@ -14,7 +14,8 @@ from souwen.common_runtime.provider_support.browser_fetch import (
 )
 from souwen.config import SouWenConfig, get_config
 from souwen.config.loader import client_config
-from souwen.inputs import FetchInput, InputError, SearchInput, parse_input
+from souwen.inputs import FetchInput, InputError, SearchInput, SearchPlan, parse_input
+from souwen.platform.provider_spi.dto import SearchMatch
 from souwen.modules.fetch.application.reader import DEFAULT_MAX_CHARS
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode, SearchDomain
 from souwen.results import ErrorInfo, FetchResult, SearchResult, fetch_result, search_result
@@ -81,6 +82,13 @@ class SouWen:
             if not self._active:
                 self._idle.set()
 
+    def explain(self, query: str, **options: Any) -> SearchPlan:
+        """在本地预览与 search 相同的查询，不访问上游。"""
+        with self._operation():
+            if options.get("domain") is None:
+                options.pop("domain", None)
+            return self._agent.explain(parse_input(SearchInput, query=query, **options))
+
     async def search(
         self,
         query: str,
@@ -88,19 +96,21 @@ class SouWen:
         domain: SearchDomain | None = None,
         limit: int = 8,
         providers: Sequence[str] | None = None,
+        match: SearchMatch = "text",
         language: str | None = None,
         year_from: int | None = None,
         year_to: int | None = None,
         open_access: bool | None = None,
         resource_type: str | None = None,
     ) -> SearchResult:
-        """获取去重记录、来源结果和统计。只有点名的来源均支持时才能使用筛选条件。"""
+        """按领域能力或显式来源查询，返回去重记录、逐源计数和消息。"""
         with self._operation():
             request = parse_input(
                 SearchInput,
                 query=query,
                 limit=limit,
                 providers=providers,
+                match=match,
                 language=language,
                 year_from=year_from,
                 year_to=year_to,

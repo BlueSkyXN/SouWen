@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import logging
+from urllib.parse import quote
 import re
 from collections.abc import Mapping
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
@@ -23,7 +26,7 @@ from souwen.platform.provider_spi import (
     SearchItem,
     SearchRequest,
 )
-from souwen.providers.runtime_clients.academic import PaperClient, paper_page
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page, doi_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -263,7 +266,7 @@ class CrossrefClient(PaperClient):
         if self.mailto:
             params["mailto"] = self.mailto
 
-        resp = await self._client.get(f"/works/{doi}", params=params)
+        resp = await self._client.get(f"/works/{quote(doi)}", params=params)
 
         if resp.status_code == 404:
             raise NotFoundError(f"Crossref 未找到 DOI: {doi}")
@@ -280,6 +283,8 @@ class CrossrefClientProtocol(Protocol):
 
 
 class CrossrefSearchProvider(ClientSearchProvider):
+    matches = {"doi": partial(doi_page, "crossref")}
+
     def __init__(self, client: CrossrefClientProtocol, *, enabled: bool = True) -> None:
         super().__init__(client, _SPEC, enabled=enabled)
 

@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from collections.abc import Mapping
 from souwen.common_runtime.channel_overrides import without_source_channel_overrides
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
@@ -15,6 +17,7 @@ from souwen.config import SouWenConfig
 from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spec.research_output import ResearchOutputSearchProvider
+from souwen.providers.runtime_clients.academic import doi_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -346,15 +349,12 @@ class DataCiteClient:
         normalized = doi.strip()
         if not normalized:
             raise ValueError("doi 必须非空")
-        try:
-            response = await self._client.get(
-                f"/dois/{quote(normalized, safe='/')}",
-                params={"affiliation": "true", "publisher": "true"},
-            )
-        except Exception as exc:
-            if getattr(exc, "status_code", None) == 404:
-                raise NotFoundError(f"DataCite 未找到 DOI: {normalized}") from exc
-            raise
+        response = await self._client.get(
+            f"/dois/{quote(normalized)}",
+            params={"affiliation": "true", "publisher": "true"},
+        )
+        if response.status_code == 404:
+            raise NotFoundError("DataCite 未找到 DOI")
         payload = response.json()
         if not isinstance(payload, dict):
             raise ParseError("DataCite detail 响应不是对象")
@@ -367,6 +367,8 @@ class DataCiteClientProtocol(Protocol):
 
 
 class DataCiteSearchProvider(ResearchOutputSearchProvider):
+    matches = {"doi": partial(doi_page, "datacite")}
+
     def __init__(self, client: DataCiteClientProtocol, *, enabled: bool = True) -> None:
         super().__init__(client, provider_id="datacite", limit_keyword="per_page", enabled=enabled)
 

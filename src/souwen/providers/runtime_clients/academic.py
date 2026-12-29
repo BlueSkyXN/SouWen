@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from souwen.common_runtime.provider_support.exceptions import NotFoundError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.platform.provider_spi import (
     PageInfo,
@@ -12,8 +13,10 @@ from souwen.platform.provider_spi import (
     SearchItem,
     SearchMeta,
     SearchPage,
+    SearchRequest,
 )
 from .metrics import reported_count
+from .models import SearchResponse
 
 
 class PaperClient:
@@ -25,6 +28,17 @@ class PaperClient:
 
     async def __aexit__(self, *args: Any) -> None:
         await self._client.__aexit__(*args)
+
+
+async def doi_page(
+    provider: str, client: Any, request: SearchRequest, limit: int
+) -> SearchResponse:
+    """详情未找到时交付正常空页。详情接口没有报告检索总数。"""
+    try:
+        records = [await client.get_by_doi(request.query)]
+    except NotFoundError:
+        records = []
+    return SearchResponse(query=request.query, source=provider, results=records, per_page=limit)
 
 
 def paper_page(provider: str, project: Callable[[Any, int], SearchItem], *, relation: bool = False):

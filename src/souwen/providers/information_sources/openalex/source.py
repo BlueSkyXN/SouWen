@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import logging
 from collections.abc import Mapping, Sequence
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
@@ -22,7 +24,7 @@ from souwen.platform.provider_spi import (
     SearchItem,
     SearchRequest,
 )
-from souwen.providers.runtime_clients.academic import PaperClient, paper_page
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page, doi_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -31,7 +33,7 @@ from souwen.providers.runtime_clients.metrics import (
 )
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 from souwen.platform.provider_spec import search_manifest
@@ -163,6 +165,7 @@ class OpenAlexClient(PaperClient):
             primary_loc = work.get("primary_location") or {}
             source_info = primary_loc.get("source") or {}
             journal_name: str | None = source_info.get("display_name") or None
+            access = work.get("open_access")
 
             return PaperResult(
                 title=work.get("display_name", work.get("title", "")),
@@ -180,7 +183,7 @@ class OpenAlexClient(PaperClient):
                     "type": work.get("type"),
                     "language": work.get("language"),
                     "publication_date": work.get("publication_date"),
-                    "is_oa": work.get("open_access", {}).get("is_oa"),
+                    "is_oa": access.get("is_oa") if access is not None else None,
                     # 取前 5 个主要研究概念
                     "concepts": [c.get("display_name") for c in work.get("concepts", [])[:5]],
                 },
@@ -232,7 +235,7 @@ class OpenAlexClient(PaperClient):
         await self._limiter.acquire()
         params = self._common_params()
 
-        resp = await self._client.get(f"/works/https://doi.org/{doi}", params=params)
+        resp = await self._client.get(f"/works/https://doi.org/{quote(doi)}", params=params)
         if resp.status_code == 404:
             raise NotFoundError(f"OpenAlex 未找到 DOI: {doi}")
 
@@ -274,6 +277,8 @@ class OpenAlexClientProtocol(Protocol):
 
 
 class OpenAlexSearchProvider(ClientSearchProvider):
+    matches = {"doi": partial(doi_page, "openalex")}
+
     """Search-only provider that preserves existing OpenAlex query behavior behind the SPI."""
 
     capability = "search"

@@ -338,6 +338,8 @@ class ArxivClient(PaperClient):
         except ET.ParseError as exc:
             raise ParseError(f"arXiv XML 解析失败: {exc}") from exc
 
+        if id_list and root.tag != f"{{{_NS['atom']}}}feed":
+            raise ParseError("arXiv 编号查询响应缺少 Atom feed")
         # 总数
         total_el = root.find("opensearch:totalResults", _NS)
         total_text = self._text(total_el)
@@ -349,8 +351,15 @@ class ArxivClient(PaperClient):
             # arXiv 在无结果时返回一个空 entry，需跳过
             title = self._text(entry.find("atom:title", _NS))
             if not title or title == "Error":
+                if id_list:
+                    raise ParseError("arXiv 编号查询返回异常条目")
                 continue
-            results.append(self._parse_entry(entry))
+            paper = self._parse_entry(entry)
+            if id_list:
+                atom_id = self._text(entry.find("atom:id", _NS)).split("/abs/")[-1]
+                if urlsplit(paper.source_url).path != "/abs/" + atom_id:
+                    raise ParseError("arXiv 记录编号与链接不一致")
+            results.append(paper)
 
         return SearchResponse(
             query=query or ",".join(id_list or []),
@@ -366,7 +375,13 @@ class ArxivClientProtocol(Protocol):
     async def search(self, query: str, max_results: int = 10) -> Any: ...
 
 
+async def _by_id(client: Any, request: SearchRequest, limit: int):
+    return await client.search("", id_list=[request.query], max_results=limit)
+
+
 class ArxivSearchProvider(ClientSearchProvider):
+    matches = {"arxiv": _by_id}
+
     def __init__(self, client: ArxivClientProtocol, *, enabled: bool = True) -> None:
         super().__init__(client, _SPEC, enabled=enabled)
 

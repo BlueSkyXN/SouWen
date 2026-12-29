@@ -14,6 +14,9 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from souwen.agent import AgentRuntime
+from souwen.inputs import InputError, SearchInput, parse_input
+from souwen.platform.provider_spi.dto import SearchMatch
+from souwen.results import search_run
 from souwen.config.loader import get_config
 from souwen.config.models import SouWenConfig
 from souwen.modules.fetch.application.reader import (
@@ -22,6 +25,7 @@ from souwen.modules.fetch.application.reader import (
     format_fetch_page,
 )
 from souwen.modules.search.application.projection import (
+    project_search_page,
     format_search_error,
     format_search_summary,
 )
@@ -40,8 +44,8 @@ Pick the domain that matches the question:
 - wiki: encyclopedia articles
 - videos: video search (requires a configured provider)
 
-The tool runs several free sources with automatic fallback; you do not pick
-sources. Results are numbered: title, URL, snippet.
+Leave providers unset for automatic selection or specify sources from one domain.
+Use match for a single DOI, RFC or arXiv ID. Set explain to preview without searching.
 """
 
 _FETCH_TOOL_DESCRIPTION = """Fetch one URL and return its main content as text.
@@ -120,10 +124,44 @@ def build_mcp_server(runtime: AgentRuntime, config: SouWenConfig | None = None) 
     )
 
     @mcp.tool(description=_SEARCH_TOOL_DESCRIPTION)
-    async def search(query: str, domain: SearchDomain = "web", limit: int = 8) -> str:
+    async def search(
+        query: str,
+        domain: SearchDomain | None = None,
+        limit: int = 8,
+        providers: list[str] | None = None,
+        match: SearchMatch = "text",
+        explain: bool = False,
+        language: str | None = None,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        open_access: bool | None = None,
+        resource_type: str | None = None,
+    ) -> str:
         """Search free sources in one domain; returns numbered results as text."""
         try:
-            summary = await runtime.search(query, domain=domain, limit=limit)
+            request = parse_input(
+                SearchInput,
+                query=query,
+                limit=limit,
+                providers=providers,
+                match=match,
+                language=language,
+                year_from=year_from,
+                year_to=year_to,
+                open_access=open_access,
+                resource_type=resource_type,
+                **({"domain": domain} if domain is not None else {}),
+            )
+            if explain:
+                return runtime.explain(request).model_dump_json()
+            if providers or request.filters or match != "text":
+                run = await search_run(runtime, request)
+                return format_search_summary(
+                    project_search_page(run.page), exclusions=run.exclusions
+                )
+            summary = await runtime.search(request.query, domain=request.domain, limit=limit)
+        except InputError as exc:
+            return f"Invalid search: {exc}"
         except ProviderError as exc:
             return format_search_error(exc)
         except Exception as exc:
@@ -147,6 +185,8 @@ def build_mcp_server(runtime: AgentRuntime, config: SouWenConfig | None = None) 
         lines = [
             f"{item.id}: kind={item.kind} domain={item.domain or '-'} "
             f"availability={item.availability} reason={item.reason}"
+            + (f" matches={','.join(item.search_matches)}" if item.search_matches else "")
+            + (f" filters={','.join(item.search_filters)}" if item.search_filters else "")
             for item in runtime.sources()
         ]
         return "\n".join(lines)
