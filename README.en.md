@@ -45,7 +45,7 @@ The current source tree adds [structured results](docs/search-fetch.md) for the 
 
 ## Overview
 
-The CLI, Skill, Python, MCP and HTTP API share the Python core. The [Node.js SDK](#nodejs-and-typescript) runs independently and supports a subset of sources.
+The CLI, Skill, Python, MCP and HTTP API share the Python core. The [Node.js SDK](#nodejs-and-typescript) runs independently. Source availability depends on the SDK version and host configuration.
 
 - **`search(query, domain, limit)`** queries sources in parallel, merges results, removes duplicates and tries more sources when needed. Choose from `web`, `news`, `paper`, `patent`, `book`, `code`, `community`, `wiki` and `videos`.
 - **`fetch(url, max_chars, start)`** extracts the main text of a page. Use `start` to continue reading. Site-specific handlers run first, followed by generic extraction. Wayback can supply a snapshot if the original page is unavailable.
@@ -182,7 +182,7 @@ if __name__ == "__main__":
 
 ## Node.js and TypeScript
 
-The [Node.js SDK](typescript/README.md) runs inside a Node.js 22+ server process and searches Crossref, OpenAlex, IETF and GitHub. It needs no Python runtime or separate service. Install the `.tgz` from the [v3.4.0 release](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) with npm, or build it locally for development. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
+The [Node.js SDK](typescript/README.md) runs in a Node.js 22+ server process without Python or a separate service. The [v3.4.0 archive](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) supports Crossref, OpenAlex, IETF and GitHub. Build the current source to use 37 search providers across nine domains. Of these, 32 work without configuration and five require a dedicated transport supplied by the host. Page reading is off by default. Applications can opt into proxies, native HTTP clients and article extractors through `souwen/optional`. See the [capability comparison](typescript/compatibility.md).
 
 ## Install & deploy
 

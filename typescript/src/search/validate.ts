@@ -5,7 +5,7 @@ import type { Domain, SearchFilters, SourceId } from '../types.js'
 
 /** 输入校验与归一化，对照 Python `SearchRequest` 的字段约束。 */
 
-export const DOMAIN_IDS: readonly Domain[] = ['paper', 'code']
+export const DOMAIN_IDS: readonly Domain[] = ['paper', 'code', 'book', 'wiki', 'news', 'web', 'community', 'patent', 'videos']
 
 export const QUERY_MAX_CODE_POINTS = 4096
 export const LIMIT_MIN = 1
@@ -69,7 +69,7 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
   const detailed = raw.detailed === true
   if (hasInvalidOption('search', raw, detailed)) throw invalidRequest('unknown search option')
 
-  // 详细模式可从点名源推断领域。没有实现通用网页搜索时不能替调用者改为论文搜索。
+  // 详细模式可从点名源推断领域。未知来源不能回退到其他领域。
   let domain = raw['domain']
   if (detailed && domain === undefined && Array.isArray(raw.providers) && typeof raw.providers[0] === 'string') {
     domain = getSearchProvider(raw.providers[0])?.domains[0]

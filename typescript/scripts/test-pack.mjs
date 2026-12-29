@@ -89,7 +89,7 @@ try {
   for (const hook of ['preinstall', 'install', 'postinstall', 'prepack', 'prepare', 'postpack']) {
     assert.ok(!(hook in (manifest.scripts ?? {})), `archive must not define the ${hook} hook`)
   }
-  assert.deepEqual(Object.keys(manifest.dependencies), ['parse5'])
+  assert.deepEqual(Object.keys(manifest.dependencies), ['parse5', 'saxes'])
   assert.deepEqual(manifest.dependencies, lock.packages[''].dependencies)
   const optionalPeers = [
     '@markdownee/trafilaturacore', '@mozilla/readability', 'defuddle', 'impers', 'impit', 'linkedom', 'undici',
@@ -116,7 +116,7 @@ try {
   const packages = Object.fromEntries(
     Object.entries(lock.packages).filter(([path, pkg]) => path && !pkg.dev),
   )
-  assert.deepEqual(Object.keys(packages).sort(), ['node_modules/entities', 'node_modules/parse5'])
+  assert.deepEqual(Object.keys(packages).sort(), ['node_modules/entities', 'node_modules/parse5', 'node_modules/saxes', 'node_modules/xmlchars'])
   packages[''] = consumer
   packages[`node_modules/${manifest.name}`] = {
     version: manifest.version,
@@ -142,7 +142,7 @@ try {
     ['ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'],
     { cwd: consumerDir },
   )
-  const expectedTree = ['entities', 'parse5', manifest.name]
+  const expectedTree = ['entities', 'parse5', 'saxes', manifest.name, 'xmlchars']
   const installedNames = readdirSync(join(consumerDir, 'node_modules')).filter(name => !name.startsWith('.'))
   assert.deepEqual(installedNames.sort(), expectedTree, 'default install must exclude all optional adapters')
   for (const name of expectedTree) {
@@ -155,7 +155,7 @@ try {
       assert.ok(!(hook in (installed.scripts ?? {})), `${name} must not define the ${hook} hook`)
     }
   }
-  console.log('installed from archive with only parse5 and entities')
+  console.log('verified default HTML and XML dependencies')
 
   step('CJS and ESM consumers replay the shared search cases without the HTML parser')
   // 仅移动临时消费项目的副本。两个独立进程都从冷启动检查搜索路径。
@@ -174,6 +174,11 @@ try {
   } finally {
     renameSync(parked, parser)
   }
+
+  step('installed SDK replays the full source catalog through CommonJS and ESM')
+  cpSync(join(packageRoot, 'build', 'catalog.test.js'), join(consumerDir, 'build', 'catalog.test.js'))
+  const catalog = run('node', ['--test', '--test-reporter=tap', 'build/catalog.test.js'], { cwd: consumerDir })
+  assert.match(catalog.stdout, /^# pass [1-9]\d*$/m)
 
   step('installed SDK checks publication dates, incomplete results and per-source failures')
   cpSync(join(packageRoot, 'build', 'detailed.test.js'), join(consumerDir, 'build', 'detailed.test.js'))

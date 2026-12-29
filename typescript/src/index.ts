@@ -7,6 +7,7 @@ export type {
   ApiReply,
   ApiRequest,
   ApiTransport,
+  ConfiguredSource,
   DetailedFetchResult,
   DetailedSearchInput,
   DetailedSearchResult,

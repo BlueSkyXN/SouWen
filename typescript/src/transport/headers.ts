@@ -8,6 +8,7 @@ export function replyHeaders(entries: Iterable<[string, string]>): Record<string
       case 'retry-after':
       case 'x-ratelimit-remaining':
       case 'x-ratelimit-reset':
+      case 'x-total-count':
         headers[key] = value
     }
   }

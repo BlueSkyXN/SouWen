@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       sdk_live:
-        description: "用仓库固定的公开样本实测 Node SDK 四个来源和静态正文"
+        description: "用固定公开样本实测 Node SDK 的免配置搜索源与内置网页阅读器"
         type: boolean
         default: false
 
@@ -158,10 +158,10 @@ jobs:
           node - <<'JS'
           const assert = require('node:assert/strict')
           const packages = Object.keys(require('./package-lock.json').packages).sort()
-          assert.deepEqual(packages, ['', 'node_modules/entities', 'node_modules/parse5', 'node_modules/souwen'])
+          assert.deepEqual(packages, ['', 'node_modules/entities', 'node_modules/parse5', 'node_modules/saxes', 'node_modules/souwen', 'node_modules/xmlchars'])
           assert.deepEqual(new (require('souwen').SouWen)().capabilities.fetch, [])
           JS
-          echo 'Default install · souwen + parse5 + entities' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Default install · souwen + parse5 + entities + saxes + xmlchars' >> "$GITHUB_STEP_SUMMARY"
       - name: Check the real peer declarations and run local adapter tests
         run: |
           set -euo pipefail

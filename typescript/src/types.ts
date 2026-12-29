@@ -3,11 +3,17 @@
  * 只公开稳定字段，不透传上游原始对象。
  */
 
-/** 可用的结构化搜索来源。IETF 只在调用方点名时执行。 */
-export type SourceId = 'crossref' | 'openalex' | 'ietf' | 'github'
+/** 需要专用传输的自建实例或认证来源。 */
+export type ConfiguredSource = 'epo_ops' | 'patentsview' | 'searxng' | 'uspto_odp' | 'youtube'
+export type SourceId = ConfiguredSource | 'crossref' | 'openalex' | 'ietf' | 'github'
+  | 'datacite' | 'zenodo' | 'huggingface' | 'eric' | 'europepmc' | 'hal'
+  | 'osti' | 'openaire' | 'figshare' | 'doaj' | 'arxiv' | 'pubmed'
+  | 'iacr' | 'stackoverflow' | 'open_library' | 'library_of_congress' | 'internet_archive' | 'wikipedia'
+  | 'google_news' | 'bing_news' | 'duckduckgo_news' | 'baidu' | 'so360' | 'brave'
+  | 'yahoo' | 'yahoo_japan' | 'juejin' | 'coolapk'
 
-/** 首批领域。通用网页搜索源尚未移植，禁止把 `paper` 当作默认领域。 */
-export type Domain = 'paper' | 'code'
+/** 查询领域。各领域的可用来源由注册表声明。 */
+export type Domain = 'paper' | 'code' | 'book' | 'wiki' | 'news' | 'web' | 'community' | 'patent' | 'videos'
 
 export interface SearchFilters {
   language?: string
@@ -198,7 +204,8 @@ export interface FetchPage {
 export interface ApiRequest {
   readonly provider: SourceId
   readonly url: string
-  readonly method: 'GET'
+  readonly method: 'GET' | 'POST'
+  readonly body?: string
   readonly headers: Readonly<Record<string, string>>
   readonly signal: AbortSignal
   readonly maxBytes: number
@@ -233,6 +240,8 @@ export interface SouWenOptions {
   providerTimeoutMs?: number
   /** 缺省使用 Node 内置 fetch 的直连传输。 */
   apiTransport?: ApiTransport
+  /** 各自建或鉴权来源单独授权。传输由宿主提供，负责固定实例、认证与连接策略。 */
+  sourceTransports?: Partial<Record<ConfiguredSource, ApiTransport>>
   /** 显式允许通过独立直连读取公开静态网页和纯文本。默认关闭。 */
   allowPublicFetch?: boolean
   /** 仅用于公开网页读取的可信 DNS 服务器 IP。省略时使用系统解析。 */
