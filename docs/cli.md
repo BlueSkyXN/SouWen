@@ -79,6 +79,18 @@ souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 200 --jso
 
 各来源的用途、默认候选、免 Key 情况、凭据申请和网络实测见[内置来源说明](source-guide.md)。
 
+## 预览查询与按编号查找
+
+先用 `souwen search --help` 确认已安装版本支持以下选项。用 `--explain` 可离线检查候选来源和排除原因，再决定是否发送检索词。
+
+```bash
+souwen search "optics" --domain paper --year-from 2023 --open-access --explain --json
+souwen search "optics" --domain paper --year-from 2023 --open-access --detailed
+souwen search "RFC 8200" --match rfc --detailed
+```
+
+`--match` 支持 `doi`、`rfc` 和 `arxiv`，默认按关键词查询。明确查号时不能附加文献筛选。筛选查询只交付能核实的匹配记录，详细模式显示排除原因和数量。见[预览和编号示例](search-fetch.md#查一个编号或先预览选源)。
+
 ## 读取详细 JSON
 
 以下选项需要从当前源码安装。使用 `--detailed` 时自动输出 JSON，一次检索就能拿到合并前的条数、去重和截取统计、单条记录的来源和附加消息。

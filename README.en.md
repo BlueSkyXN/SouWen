@@ -81,6 +81,8 @@ codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/Blu
 
 To run from source, execute `python -m pip install ".[mcp,tls,web]"` at the repository root, then have the host run `souwen mcp` from that environment. For a deployed server, connect to the [Streamable HTTP endpoint at `/mcp`](#http-api).
 
+The current source build adds source selection, identifier lookup and query previews to search. Try `souwen search "RFC 8200" --match rfc --explain --json` locally. See the [query guide](docs/search-fetch.md). These options require a newer build than v3.4.0.
+
 MCP provides two tools, `search(query, domain="web", limit=8)` and `fetch(url, max_chars=20000, start=0)`. The `souwen://sources` resource lists sources, domains and availability under the current configuration. Use `souwen doctor --live` to check connectivity.
 
 ## HTTP API

@@ -13,6 +13,8 @@ description: 使用 SouWen CLI 检索公开网页、新闻、论文、图书、�
 
 ## 选择动作
 
+- 先看 `souwen search --help`。列出 `--match` 时，可用 `--match doi`、`--match rfc` 或 `--match arxiv` 核对单个编号。查询计划用 `--explain --json` 离线预览，正式执行时去掉 `--explain`。论文筛选可用 `--domain paper --year-from 2023 --open-access --detailed`，读取 `messages` 中的 `filter_mismatch` 和 `filter_unverified`，区分条件冲突和缺少核对依据。
+
 - 需要资料时用 `souwen search "ethernet" --domain paper --limit 5 --json`。一般网页用 `web`，时事用 `news`。想限定来源就加 `--provider arxiv`，多个同领域源可用逗号分隔。
 - 查标准时用 `souwen search "RFC 8200" --provider ietf --stats --json`。也可以用英文标题关键词或不带修订号的完整草案名。把结果里的原文 URL 交给 `fetch`。
 - 已有链接时直接用 `souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 6000 --json`。需要下文时，按 `next_start` 继续读取。`truncated` 为真时，已抓到的内容可能不完整。

@@ -70,13 +70,38 @@ for (const hit of result.items) console.log(hit.title, hit.sources, hit.citation
 
 Node 当前实现 Crossref、OpenAlex、IETF 和 GitHub 搜索。读取网页时须显式创建 `new SouWen({ allowPublicFetch: true })`，只支持 `builtin-fetch` 直连公开静态网页。具体差异见[兼容性说明](../typescript/compatibility.md)。
 
+## 查一个编号，或先预览选源
+
+以下命令使用当前源码。旧版 HTTP 可能忽略新字段并实际发送检索词。需要只预览时，先确认 CLI 的 `search --help` 列出了 `--explain`，或通过 `GET /sources?detailed=true` 确认服务返回 `search_matches`。安装版的版本号可能和开发版相同。
+
+```bash
+souwen search "RFC 8200" --match rfc --explain --json
+souwen search "RFC 8200" --match rfc --detailed
+souwen search "10.1038/nature14539" --match doi --detailed
+souwen search "1706.03762v2" --match arxiv --detailed
+souwen search "optics" --domain paper --year-from 2020 --no-open-access --explain --json
+```
+
+预览只读取配置和声明，无需访问上游。CLI 用 `--explain`，HTTP 在 `POST /search` 传 `{"query":"RFC 8200","match":"rfc","explain":true}`。Python 客户端调用同步方法 `client.explain("RFC 8200", match="rfc")`，执行时改用 `await client.search("RFC 8200", match="rfc")`。Node 示例见 [SDK 指南](../typescript/README.md)。MCP 的 `search` 接受同名的 `match`、`providers`、筛选条件和 `explain`，返回计划 JSON 文本或带编号的结果。
+
+计划提供领域 `domain`、匹配方式 `match`、上限 `limit`、生效条件 `filters`、候选顺序 `eligible` 和按来源列出的排除原因 `excluded`。例如 `unsupported_filter` 表示不支持全部条件，`unsupported_match` 表示不支持该编号，`not_default` 表示未进入该域候选列表，`missing_configuration` 和 `disabled` 要检查配置。手动点名时只看这些来源。计划不探测实时连通性，实际参与者以详细结果的 `meta` 为准。空候选可以预览，执行时会报错。HTTP 的 `explain`、`diagnostics`、`detailed` 只选一个，CLI 预览不能同时用 `--stats` 或 `--detailed`。
+
+| 模式 | 接受的值 | 匹配和选源 |
+|---|---|---|
+| `text`（默认） | 任意普通检索词 | 保留来源原生语法。仅输入编号不会自动改变领域或变成严格查号。 |
+| `rfc` | `8200`、`RFC 8200`、`RFC-08200` | 将编号规范化为 `rfc8200`，自动选择 IETF，核对返回的标准编号。 |
+| `doi` | 单个裸 DOI、`doi:` 前缀或 DOI 解析器链接 | 按论文候选顺序在 Crossref、OpenAlex、DataCite 中选择可用来源，用详情接口读取并忽略大小写核对 DOI。Node 支持前两个。 |
+| `arxiv` | `1706.03762`、`arXiv:1706.03762v2`、`hep-th/9901001` | Python 通过 arXiv 的 ID 列表查询。给出版本时须完全匹配，不指定时允许返回同一论文的版本号。 |
+
+明确查号时使用 `paper` 领域，不能同时加文本筛选。可以进一步点名支持该编号的来源。来源返回其他编号记作该源响应异常，不会改查相近标题。DOI 详情返回 404 时该来源成功返回空页，详情接口没有报告检索命中总数。多个来源分别保留证据，同一 DOI 只交付一条。
+
 ## 搜索输入
 
 | Python / HTTP | CLI | 约束 |
 |---|---|---|
 | `query` | 第一个位置参数 | 1–4096 个 Unicode 码点，先检查长度，再去掉首尾空白。拒绝空白检索词 |
 | `providers` | `--provider` | 可选的同领域来源 ID 列表，1–10 项，不能重复。CLI 支持逗号分隔或重复传参 |
-| `domain` | `--domain` | 省略时由点名来源推断。未点名时 Python、CLI 和 HTTP 默认 `web`，Node 须显式选择 `paper` 或 `code` |
+| `domain` | `--domain` | 关键词默认 `web`，点名时推断领域，精确编号走 `paper`。Node 普通关键词检索需给出 `paper` 或 `code` |
 | `limit` | `--limit` | 详细模式为 1–50 的整数，默认 8。上限作用于合并后的结果 |
 | `language` | `--language` | 两个英文字母，转为小写，例如 `zh`、`en`。筛选文献语言 |
 | `year_from`、`year_to` | `--year-from`、`--year-to` | 1–9999，含边界，可只设一端 |
@@ -85,7 +110,9 @@ Node 当前实现 Crossref、OpenAlex、IETF 和 GitHub 搜索。读取网页时
 
 HTTP 客户端希望按来源推断领域时，省略 `domain`。例如只指定 `providers: ["crossref"]` 会推断为 `paper`。显式传入 `web` 则与来源冲突，服务返回 422。OpenAPI 的字段说明列出推断规则，没有固定的默认领域。
 
-最后四行是来源筛选能力。使用前查 `search_filters`，Node 查 `capabilities.searchFilters`。当前由 OpenAlex 支持，必须点名来源，且每个点名来源都要支持全部筛选条件。缺失能力会在发送查询前报错。例如：
+最后四行是文献筛选条件，当前由 OpenAlex 支持。传 `domain="paper"` 可按能力自动选源。手动点名时，每个来源都须支持全部筛选条件，否则在发送前拒绝整次查询。用 `search_filters` 和 `search_matches` 查看各源条件及精确查询类型，Node 对应 `capabilities.searchFilters` 和 `capabilities.searchMatches`。
+
+先把筛选条件发给上游，收到记录后再逐条核对，只有可验证的匹配记录进入归并。条件冲突优先于缺字段，同一条只计一次。CLI 和 MCP 的文本结果会说明各源排除的条数与原因。程序需要这些计数时使用详细结果的 `messages`。未筛选的查询继续保留字段不全的记录。MCP 的 `souwen://sources` 资源列出支持的查号方式和筛选条件。
 
 ```bash
 souwen sources openalex --json
@@ -103,7 +130,7 @@ souwen search "optics" --provider openalex --year-from 2020 --language en --open
 | `meta.requested`、`attempted` | 本轮候选来源、已进入执行的来源。后者按来源计数，同一来源内部可能请求多次 |
 | `meta.succeeded`、`failed`、`partial` | 成功的来源、失败的来源及原因、有成功也有失败。成功源可以返回零条。限流冷却期的来源可直接列入失败，不再请求 |
 | `meta.skipped`、`cancelled` | 默认选源已取得足量结果时，分别记录未启动和已启动后取消的来源。点名检索不因条数足够提前收尾 |
-| `counts[]` | 每个成功源各一行。`returned` 是该源本页通过解析的条数，`matched` 是上游报告的命中量。缺失时为 `null`，真实零命中保留 `0` |
+| `counts[]` | 每个成功源各一行。`returned` 是该源本页通过解析和筛选核验的条数，`matched` 是上游报告的命中量。缺失时为 `null`，真实零命中保留 `0` |
 | `counts[].status`、`relation` | `reported` 有上游数字，`unknown` 缺少可信数字，`unsupported` 未提供此统计。关系为精确值 `eq`、下界 `gte`、估计值 `estimate` 或 `null` |
 | `stats` | `received` 为各源本页条数之和，`unique` 为去重后条数，`duplicates = received - unique`，`returned` 为实际交付条数，`omitted = unique - returned`，`duration_ms` 为本次执行耗时 |
 
@@ -156,7 +183,8 @@ async def read_pages(client, url):
 | `partial_results`、`early_stop` | 失败详情，或因收齐而跳过及取消的候选 |
 | `incomplete_results` | 上游明确报告结果不完整，例如 GitHub 的 `incomplete_results: true`。搜索的 `meta.partial` 仍只表示有来源成功、也有来源失败 |
 | `records_dropped` | 有来源在解析列表时丢弃记录，消息说明来源和条数。当前覆盖 GitHub、Crossref、OpenAIRE、DataCite、Figshare 中可计数的解析损失 |
-| `more_matches`、`result_limit` | 上游命中量超过本页取得的条数（含已知解析损失），或本次去重后仍有记录超过返回上限 |
+| `filter_mismatch`、`filter_unverified` | 条件冲突、缺少核实字段。读取 `provider` 和 `count` 获取来源与条数。若本页均被排除，不报告 `no_results` |
+| `more_matches`、`result_limit` | 上游命中量超过本页取得的条数（含已知解析损失及筛选排除），或本次去重后仍有记录超过返回上限 |
 | `no_results` | 成功的来源均无可交付记录，且没有上述不完整或解析损失信号。仍需查看是否有来源失败 |
 | `archive_snapshot`、`low_quality` | 快照时间及提取质量 |
 | `source_truncated`、`more_content` | 原文已被截断，或当前已取得的正文还有下一页 |
@@ -171,7 +199,7 @@ async def read_pages(client, url):
 
 ## 兼容边界
 
-Python 包根的 `search()` 和 `fetch()` 仍返回文本。CLI 默认文本和 `--json`、HTTP 默认紧凑响应及 Node 默认返回结构继续可用。HTTP 搜索的 `diagnostics` 与 `detailed` 二选一。详细模式直接带逐源统计，CLI 无需再加 `--stats`。MCP 继续使用原有两个工具。
+Python 包根的 `search()` 和 `fetch()` 仍返回文本。CLI 默认文本和 `--json`、HTTP 默认紧凑响应及 Node 默认返回结构继续可用。HTTP 查询预览要使用规范字段和类型。详细模式直接带逐源统计，CLI 无需再加 `--stats`。MCP 继续使用原有两个工具。
 
 新代码请按 OpenAPI 传 JSON 数字和布尔值。普通模式指省略 `detailed` 或传布尔值 `false`。相较 v3.4.0，以下旧写法仍可使用：
 
