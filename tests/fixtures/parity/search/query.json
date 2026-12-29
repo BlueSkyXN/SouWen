@@ -1,5 +1,12 @@
 {
   "synthetic": true,
+  "doiRoundTrips": [
+    ["10.4321/id?x#y", "10.4321/id?x#y", "https://doi.org/10.4321/id%3Fx%23y"],
+    ["10.4321/id%2Fv2", "10.4321/id%2Fv2", "https://doi.org/10.4321/id%252Fv2"],
+    ["https://doi.org/10.4321/id%3Fx%23y?via=test#part", "10.4321/id?x#y", "https://doi.org/10.4321/id%3Fx%23y"],
+    ["https://doi.org/10.4321/A%28B%29?src=test#title", "10.4321/A(B)", "https://doi.org/10.4321/A(B)"],
+    ["10.4321/x+y/a%25?q#b", "10.4321/x+y/a%25?q#b", "https://doi.org/10.4321/x+y/a%2525%3Fq%23b"]
+  ],
   "doiInputs": [
     ["https://doi.org/10.1234/Blue%28A%29?ref=source#abstract", "10.1234/Blue(A)"],
     ["HTTP://DX.DOI.ORG/10.1234/s%3A1%2Fsub#fragment", "10.1234/s:1/sub"],

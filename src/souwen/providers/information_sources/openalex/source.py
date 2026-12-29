@@ -32,6 +32,7 @@ from souwen.providers.runtime_clients.metrics import (
     reported_count,
 )
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import decode_doi_link, doi_url
 from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 
@@ -144,12 +145,8 @@ class OpenAlexClient(PaperClient):
                     )
                 )
 
-            # 提取 DOI 并去除 URL 前缀（OpenAlex 返回完整 DOI URL）
-            raw_doi: str | None = work.get("doi")
-            doi: str | None = None
-            if raw_doi:
-                # 去除常见的 DOI URL 前缀，提取纯 DOI
-                doi = raw_doi.replace("https://doi.org/", "").replace("http://doi.org/", "")
+            raw_doi = work.get("doi")
+            doi = decode_doi_link(raw_doi.strip()) if raw_doi else None
 
             # 从倒排索引重建摘要
             abstract = self._reconstruct_abstract(work.get("abstract_inverted_index"))
@@ -322,7 +319,7 @@ def _to_search_item(paper: Any, rank: int) -> SearchItem:
     if source_url is not None:
         identifiers.append(SearchIdentifier(scheme="openalex", value=source_url))
     item_id = f"doi:{doi.lower()}" if doi is not None else f"openalex:{source_url}"
-    canonical_url = f"https://doi.org/{doi}" if doi is not None else source_url
+    canonical_url = doi_url(doi) if doi is not None else source_url
     raw = getattr(paper, "raw", {})
     if not isinstance(raw, Mapping):
         raise ValueError("invalid existing paper attributes")
@@ -373,11 +370,7 @@ def _normalise_doi(value: Any) -> str | None:
     doi = _optional_text(value)
     if doi is None:
         return None
-    for prefix in ("https://doi.org/", "http://doi.org/"):
-        if doi.lower().startswith(prefix):
-            doi = doi[len(prefix) :]
-            break
-    doi = _required_text(doi)
+    doi = decode_doi_link(doi)
     prefix, separator, suffix = doi.partition("/")
     if not separator or not prefix.startswith("10.") or not prefix[3:].isdigit() or not suffix:
         raise ValueError("invalid DOI")

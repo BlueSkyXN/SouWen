@@ -33,7 +33,7 @@ from souwen.providers.runtime_clients.metrics import (
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse, doi_url
 from typing import Any, Protocol
 
 
@@ -187,7 +187,7 @@ class CrossrefClient(PaperClient):
                 year=year,
                 publication_date=raw_pub_date,
                 source="crossref",
-                source_url=f"https://doi.org/{doi}" if doi else "",
+                source_url=doi_url(doi) if doi else "",
                 pdf_url=pdf_url,
                 citation_count=item.get("is-referenced-by-count"),
                 journal=container_title,
@@ -299,7 +299,7 @@ def _item(paper: Any, rank: int) -> SearchItem:
         getattr(paper, "source", None) != "crossref"
         or not isinstance(doi, str)
         or _DOI.fullmatch(doi) is None
-        or getattr(paper, "source_url", None) != f"https://doi.org/{doi}"
+        or getattr(paper, "source_url", None) != doi_url(doi)
         or not isinstance(getattr(paper, "title", None), str)
         or not paper.title.strip()
     ):

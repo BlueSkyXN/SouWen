@@ -425,6 +425,65 @@ async def test_doi_resolver_links_decode_once_and_bare_ids_stay_literal(query, d
     assert result.items[0].id == "doi:" + doi.lower()
 
 
+@pytest.mark.parametrize("query,doi,link", QUERY["doiRoundTrips"])
+@pytest.mark.parametrize("provider", ["crossref", "openalex", "datacite"])
+@pytest.mark.parametrize("entry", ["sdk", "cli", "http"])
+def test_generated_doi_link_round_trip(query, doi, link, provider, entry, httpx_mock, http, capsys):
+    payload = {
+        "crossref": {"message": {"DOI": doi, "title": ["Lens"]}},
+        "openalex": {"id": "https://openalex.org/W1", "doi": doi, "display_name": "Lens"},
+        "datacite": {
+            "data": {"id": doi, "attributes": {"doi": doi, "titles": [{"title": "Lens"}]}}
+        },
+    }[provider]
+    httpx_mock.add_response(json=payload, is_reusable=True)
+    options = {"match": "doi", "providers": [provider]}
+
+    async def sdk_hit(value):
+        async with SouWen() as sdk:
+            return (await sdk.search(value, **options)).items[0].model_dump(mode="json")
+
+    def lookup(value):
+        if entry == "sdk":
+            return asyncio.run(sdk_hit(value))
+        if entry == "cli":
+            return from_cli(capsys, "search", value, "--match", "doi", "--provider", provider)[
+                "items"
+            ][0]
+        response = http.post("/search", json={"query": value, **options, "detailed": True})
+        assert response.status_code == 200
+        return response.json()["items"][0]
+
+    first = lookup(query)
+    again = lookup(first["url"])
+    assert first["url"] == again["url"] == link
+    assert first["id"] == again["id"]
+    assert {"scheme": "doi", "value": doi} in again["identifiers"]
+    original, replay = httpx_mock.get_requests()
+    assert original.url == replay.url and replay.url.path.endswith("/" + doi)
+
+
+async def test_doi_links_preserve_upstream_url_semantics(httpx_mock):
+    landing = "https://example.org/papers/A%2FB?ref=1%23a#part"
+    doi = "10.4321/id?x#y"
+    link = "https://doi.org/10.4321/id%3Fx%23y"
+    httpx_mock.add_response(
+        json={"data": {"id": doi, "attributes": {"url": landing, "titles": [{"title": "Lens"}]}}}
+    )
+    httpx_mock.add_response(
+        json={
+            "id": "https://openalex.org/W1",
+            "doi": link + "?ref=index#part",
+            "display_name": "Lens",
+        }
+    )
+    async with SouWen() as sdk:
+        data = await sdk.search(doi, match="doi", providers=["datacite"])
+        assert data.items[0].url == landing
+        article = await sdk.search(doi, match="doi", providers=["openalex"])
+        assert article.items[0].url == link
+
+
 @pytest.mark.parametrize("query", QUERY["invalidDoiLinks"])
 async def test_bad_doi_links_rejected_before_search(query, httpx_mock):
     async with SouWen() as sdk:

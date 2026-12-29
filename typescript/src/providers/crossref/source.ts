@@ -8,7 +8,7 @@ import {
   type SearchProviderDeclaration,
 } from '../provider.js'
 import type { ApiReply } from '../../types.js'
-import { hasMarkup, languageTag, optionalText, plainText, publicationDate } from '../text.js'
+import { doiUrl, hasMarkup, languageTag, optionalText, plainText, publicationDate } from '../text.js'
 
 /**
  * crossref 适配器：声明 + 请求构造 + 解析 + 投影。
@@ -244,7 +244,7 @@ function project(draft: CrossrefDraft, rank: number): ProviderItem {
   return {
     id,
     title,
-    url: `https://doi.org/${doi}`,
+    url: doiUrl(doi),
     snippet: plainText(draft.snippet),
     rank,
     provider: 'crossref',

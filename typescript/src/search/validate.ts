@@ -1,6 +1,7 @@
 import { SouWenError } from '../errors.js'
 import { FILTERS, hasInvalidOption } from '../options.js'
 import { defaultSearchOrder, getSearchProvider, SEARCH_SOURCE_IDS } from '../providers/index.js'
+import { doiFromLink } from '../providers/text.js'
 import type { Domain, SearchFilters, SearchMatch, SearchPlan, SourceId } from '../types.js'
 
 /** 输入校验与归一化，对照 Python `SearchRequest` 的字段约束。 */
@@ -103,10 +104,8 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
     query = 'rfc' + Number(value[1])
   }
   if (match === 'doi') {
-    // 只解码解析器链接的路径。裸 DOI 中的百分号和分隔符保留原义。
-    const link = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*)/i.exec(query)
     try {
-      query = link ? decodeURIComponent(link[1]!) : query.replace(/^doi:\s*/i, '')
+      query = doiFromLink(query) ?? query.replace(/^doi:\s*/i, '')
     } catch {
       throw invalidRequest('invalid percent encoding in DOI link')
     }

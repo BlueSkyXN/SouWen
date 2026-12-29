@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timezone
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -98,6 +99,22 @@ def publication_parts(year: int | None, month: object, day: object = None) -> st
     if re.fullmatch(r"[0-9]{1,2}", part):
         result += "-" + part.zfill(2)
     return result
+
+
+def decode_doi_link(value: str) -> str:
+    """只解码解析器链接的路径。裸 DOI 中的百分号、问号和井号属于编号。"""
+    if link := re.match(r"https?://(?:dx\.)?doi\.org/([^?#]*)", value, re.I):
+        if re.search(r"%(?![0-9a-fA-F]{2})", link[1]):
+            raise ValueError("DOI 链接的百分号编码无效")
+        value = unquote(link[1], errors="strict")
+        if not value.startswith("10.") or value != value.strip():
+            raise ValueError("DOI 链接的路径无效")
+    return value
+
+
+def doi_url(doi: str) -> str:
+    """从裸编号构造链接，先转义字面百分号，再转义查询串和片段分隔符。"""
+    return "https://doi.org/" + doi.replace("%", "%25").replace("?", "%3F").replace("#", "%23")
 
 
 def paper_doi(doi: object, *, max_length: int = 512) -> str | None:

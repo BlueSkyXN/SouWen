@@ -61,6 +61,38 @@ test('only DOI resolver paths are decoded and link metadata stays out of request
   assert.equal(calls, 0)
 })
 
+test('generated DOI links round trip without changing the identifier or request', async () => {
+  for (const provider of ['crossref', 'openalex'] as const) {
+    for (const [query, doi, link] of queryCases.doiRoundTrips) {
+      const calls: string[] = []
+      const client = new SouWen({ apiTransport: async ({ url }) => {
+        calls.push(url)
+        return jsonReply(provider === 'crossref'
+          ? { message: { DOI: doi, title: ['Lens'] } }
+          : { id: 'https://openalex.org/W1', doi, display_name: 'Lens' })
+      } })
+      const input = { providers: [provider], match: 'doi' } as const
+      const first = (await client.search({ ...input, query })).items[0]!
+      const again = (await client.search({ ...input, query: first.url!, detailed: true })).items[0]!
+      assert.equal(first.url, link)
+      assert.equal(again.url, link)
+      assert.equal(again.id, first.id)
+      assert.ok(again.identifiers.some(key => key.scheme === 'doi' && key.value === doi))
+      assert.equal(calls.length, 2)
+      assert.equal(calls[0], calls[1])
+    }
+  }
+})
+
+test('OpenAlex resolver metadata is decoded once before generating the public link', async () => {
+  const link = 'https://doi.org/10.4321/id%3Fx%23y'
+  const client = new SouWen({ apiTransport: async () => jsonReply({
+    id: 'https://openalex.org/W1', doi: link + '?ref=index#part', display_name: 'Lens',
+  }) })
+  const result = await client.search({ providers: ['openalex'], query: '10.4321/id?x#y', match: 'doi' })
+  assert.equal(result.items[0]?.url, link)
+})
+
 test('extra OpenAlex rows count before limiting and can satisfy a filter', async () => {
   const client = new SouWen({ apiTransport: async () => jsonReply(queryCases.openalexExtra) })
   const input = { query: 'light', providers: ['openalex'], detailed: true, limit: 1 } as const

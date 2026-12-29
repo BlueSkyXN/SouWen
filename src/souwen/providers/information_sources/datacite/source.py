@@ -37,6 +37,7 @@ from souwen.providers.runtime_clients.models import (
     ResourceLink,
     RightsStatement,
     SearchResponse,
+    doi_url,
 )
 from typing import Any, Protocol
 from urllib.parse import quote
@@ -306,7 +307,7 @@ class DataCiteClient:
                 ),
                 notes="DataCite rights and URLs are metadata only; SouWen does not verify access or download content.",
             ),
-            source_url=landing_url or f"https://doi.org/{doi}",
+            source_url=landing_url or doi_url(doi),
         )
 
     async def search(self, query: str, per_page: int = 10, page: int = 1) -> SearchResponse:

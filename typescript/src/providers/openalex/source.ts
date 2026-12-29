@@ -7,7 +7,7 @@ import {
   type ProviderItem,
   type SearchProviderDeclaration,
 } from '../provider.js'
-import { hasMarkup, languageTag, optionalText, plainText, publicationDate, truncate } from '../text.js'
+import { doiFromLink, doiUrl, hasMarkup, languageTag, optionalText, plainText, publicationDate, truncate } from '../text.js'
 
 const MAX_PAGE = 200
 
@@ -35,9 +35,14 @@ function integer(value: unknown, max?: number): number | null {
 
 function doiValue(raw: unknown): string | null {
   if (!raw) return null
-  const value = text(raw).replaceAll('https://doi.org/', '').replaceAll('http://doi.org/', '').trim()
+  const value = text(raw)
   if (!value) return null
-  const doi = value.replace(/^https?:\/\/doi\.org\//i, '').trim()
+  let doi: string
+  try {
+    doi = doiFromLink(value) ?? value
+  } catch {
+    throw new InvalidUpstreamError('invalid OpenAlex DOI link')
+  }
   // OpenAlex 的 Python 桥只要求注册者编号为数字，长度约束与 Crossref 不同。
   if (!/^10\.\p{Decimal_Number}+\/[^\p{White_Space}\u001c-\u001f]+$/u.test(doi) || hasMarkup(doi)) {
     throw new InvalidUpstreamError('invalid OpenAlex DOI')
@@ -140,7 +145,7 @@ function project(row: unknown, index: number): ProviderItem {
   return {
     id: text(doi ? `doi:${doi.toLowerCase()}` : `openalex:${url}`, 512),
     title,
-    url: doi ? `https://doi.org/${doi}` : url,
+    url: doi ? doiUrl(doi) : url,
     snippet: abstract(work.abstract_inverted_index),
     rank: index + 1,
     provider: 'openalex',

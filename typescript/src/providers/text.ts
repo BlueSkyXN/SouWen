@@ -1,5 +1,16 @@
 import { InvalidUpstreamError } from './provider.js'
 
+/** 只读解析器链接的路径。由调用方区分输入错误与上游响应错误。 */
+export function doiFromLink(value: string): string | undefined {
+  const link = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*)/i.exec(value)
+  return link ? decodeURIComponent(link[1]!) : undefined
+}
+
+/** 从裸编号生成链接。字面百分号必须在问号和井号之前转义。 */
+export function doiUrl(doi: string): string {
+  return 'https://doi.org/' + doi.replaceAll('%', '%25').replaceAll('?', '%3F').replaceAll('#', '%23')
+}
+
 /** 可选元数据不覆盖正文，也不将原始响应对象传给调用方。 */
 export function optionalText(value: unknown, limit = 256): string | null {
   return typeof value === 'string' ? truncate(value.trim(), limit) || null : null
