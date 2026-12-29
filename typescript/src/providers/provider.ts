@@ -23,6 +23,7 @@ export interface ProviderPage {
   /** 有依据的上游命中总量；无字段或字段非法时为 null（表现为 unknown）。 */
   total: number | null
   totalRelation: 'eq' | 'gte' | 'estimate' | null
+  backoffSeconds?: number
   incompleteResults?: boolean
   droppedRecords?: number
   /** 来源协议明确允许的补查，沿用本次调用的预算，最多一次。 */
@@ -37,8 +38,13 @@ export interface ProviderQueryInput extends SearchFilters {
 export interface ApiRequestSpec {
   url: string
   headers: Record<string, string>
-  /** 期望的响应媒体类型；当前首批均为 JSON API。 */
-  mediaType: 'json'
+  method?: 'GET' | 'POST'
+  body?: string
+  mediaType: 'json' | 'xml' | 'html'
+  /** 部分固定接口用 text/plain 交付 JSON。仍须通过相同的 JSON 结构校验。 */
+  allowPlainJson?: boolean
+  /** 二次请求可在本次调用内保留首个响应的计数与标识。 */
+  parse?(reply: ApiReply): ProviderPage
 }
 
 /**
@@ -54,10 +60,13 @@ export interface SearchProviderDeclaration {
   readonly optInOnly: boolean
   /** 上游是否声明可采信的命中总量字段。 */
   readonly reportsTotals: boolean
+  readonly requiresTransport?: boolean
+  readonly followUpEndpoint?: string
+  readonly acceptsPath?: (url: URL) => boolean
   readonly searchFilters?: readonly (keyof SearchFilters)[]
   buildRequest(input: ProviderQueryInput): ApiRequestSpec
   /** 解析响应并投影为内部条目；结构畸形时抛出 InvalidUpstreamError。 */
-  parseReply(reply: ApiReply, limit: number, query?: string): ProviderPage
+  parseReply(reply: ApiReply, limit: number, query?: string): ProviderPage | Promise<ProviderPage>
   /** 识别来源特有的限流信号。返回 undefined 时继续使用通用 HTTP 分类。 */
   rateLimit?(
     reply: ApiReply,

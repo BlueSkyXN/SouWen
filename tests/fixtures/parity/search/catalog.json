@@ -1,0 +1,187 @@
+[
+  {
+    "source": "datacite", "domain": "paper", "endpoint": "https://api.datacite.org/dois",
+    "params": {"query":"optics","page[size]":"2","page[number]":"1","sort":"relevance","disable-facets":"true"},
+    "body": {"data":[{"id":"10.1234/example","attributes":{"titles":[{"title":"Optics"}],"creators":[{"name":"Ada Example"}],"types":{"resourceTypeGeneral":"Dataset"},"publicationYear":2021,"descriptions":[{"descriptionType":"Abstract","description":"Example"}]}}],"meta":{"total":5}},
+    "id": "datacite:10.1234/example", "url": "https://doi.org/10.1234/example", "matched": 5, "year": 2021
+  },
+  {
+    "source": "zenodo", "domain": "paper", "endpoint": "https://zenodo.org/api/records",
+    "params": {"q":"optics","size":"2","sort":"mostrecent","type":"publication"},
+    "body": {"hits":{"hits":[{"id":123,"metadata":{"title":"Optics","doi":"10.1234/example","description":"<p>Example</p>","publication_date":"2021-02-03"}}],"total":{"value":20,"relation":"gte"}}},
+    "id": "zenodo:123", "url": "https://zenodo.org/records/123", "matched": 20, "relation": "gte", "year": 2021
+  },
+  {
+    "source": "huggingface", "domain": "paper", "endpoint": "https://huggingface.co/api/papers/search",
+    "params": {"q":"optics"}, "body": [{"paper":{"id":"2101.01234","title":"Optics","summary":"Example","publishedAt":"2021-01-02T00:00:00Z"}}],
+    "id": "huggingface:2101.01234", "url": "https://huggingface.co/papers/2101.01234", "year": 2021
+  },
+  {
+    "source": "eric", "domain": "paper", "endpoint": "https://api.ies.ed.gov/eric/",
+    "params": {"search":"optics","format":"json","start":"0","rows":"2"},
+    "body": {"response":{"docs":[{"id":"ED12345","title":"Optics","description":"Example","publicationdateyear":"2021"}],"numFound":3}},
+    "id": "eric:ED12345", "url": "https://eric.ed.gov/?id=ED12345", "matched": 3, "year": 2021
+  },
+  {
+    "source": "europepmc", "domain": "paper", "endpoint": "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+    "params": {"query":"optics","pageSize":"2","format":"json","resultType":"core","cursorMark":"*"},
+    "body": {"hitCount":4,"resultList":{"result":[{"id":"123","pmid":"123","source":"MED","title":"Optics","isOpenAccess":"N","citedByCount":0,"pubYear":"2021","abstractText":"Example"}]}},
+    "id": "europepmc:123", "url": "https://europepmc.org/article/MED/123", "matched": 4, "year": 2021
+  },
+  {
+    "source": "hal", "domain": "paper", "endpoint": "https://api.archives-ouvertes.fr/search/",
+    "params": {"q":"optics","fl":"halId_s,title_s,authFullName_s,abstract_s,doiId_s,producedDateY_i,submittedDate_s,linkExtUrl_s,fileMain_s,uri_s,docType_s,journalTitle_s","rows":"2","wt":"json","sort":"score desc"},
+    "body": {"response":{"docs":[{"halId_s":"hal-123","title_s":["Optics"],"abstract_s":["Example"],"producedDateY_i":2021,"uri_s":"https://hal.science/hal-123"}],"numFound":6}},
+    "id": "hal:hal-123", "url": "https://hal.science/hal-123", "matched": 6, "year": 2021
+  },
+  {
+    "source": "osti", "domain": "paper", "endpoint": "https://www.osti.gov/api/v1/records",
+    "params": {"q":"optics","rows":"2","page":"1"}, "headers": {"x-total-count":"4"},
+    "body": [{"osti_id":"123","title":"Optics","description":"Example","publication_date":"2021-01-01"}],
+    "id": "osti:123", "url": "https://www.osti.gov/biblio/123", "matched": 4, "year": 2021
+  },
+  {
+    "source": "openaire", "domain": "paper", "endpoint": "https://api.openaire.eu/graph/v4/research-products",
+    "params": {"search":"optics","page":"1","page_size":"2"},
+    "body": {"header":{"numFound":8},"results":[{"id":"demo::1","mainTitle":"Optics","descriptions":["Example"],"publicationDate":"2021-01-01","pids":[{"scheme":"doi","value":"10.1234/example"}]}]},
+    "id": "doi:10.1234/example", "url": "https://doi.org/10.1234/example", "matched": 8, "year": 2021
+  },
+  {
+    "source": "figshare", "domain": "paper", "endpoint": "https://api.figshare.com/v2/articles/search",
+    "post": {"search_for":"optics","page":1,"page_size":2}, "params": {},
+    "body": [{"id":123,"title":"Optics","defined_type_name":"dataset","published_date":"2021-02-01","url_public_html":"https://figshare.com/articles/123"}],
+    "id": "figshare:123", "url": "https://figshare.com/articles/123", "year": 2021
+  },
+  {
+    "source": "doaj", "domain": "paper", "endpoint": "https://doaj.org/api/search/articles/optics",
+    "params": {"page":"1","pageSize":"2"}, "body": {"total":1,"results":[{"id":"abc","bibjson":{"title":"Optics","year":"2021","month":"1","abstract":"Example"}}]},
+    "id": "doaj:abc", "url": "https://doaj.org/article/abc", "matched": 1, "year": 2021
+  },
+  {
+    "source": "arxiv", "domain": "paper", "endpoint": "https://export.arxiv.org/api/query",
+    "params": {"start":"0","max_results":"2","search_query":"optics"}, "media": "application/atom+xml",
+    "body": "<feed xmlns='http://www.w3.org/2005/Atom' xmlns:o='http://a9.com/-/spec/opensearch/1.1/'><o:totalResults>7</o:totalResults><entry><id>http://arxiv.org/abs/2101.01234v2</id><title>Optics</title><summary>Example</summary><published>2021-01-01T00:00:00Z</published><author><name>Ada Example</name></author></entry></feed>",
+    "id": "arxiv:2101.01234v2", "url": "https://arxiv.org/abs/2101.01234v2", "matched": 7, "year": 2021
+  },
+  {
+    "source": "pubmed", "domain": "paper", "endpoint": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+    "params": {"db":"pubmed","term":"optics","retmax":"2","retstart":"0","retmode":"xml"}, "media": "text/xml",
+    "body": "<eSearchResult><Count>9</Count><IdList><Id>123</Id></IdList></eSearchResult>",
+    "next": {"endpoint":"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi","params":{"db":"pubmed","id":"123","retmode":"xml","rettype":"abstract"},"media":"text/xml","body":"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>123</PMID><Article><ArticleTitle>Optics</ArticleTitle><Journal><JournalIssue><PubDate><Year>2021</Year></PubDate></JournalIssue></Journal><Abstract><AbstractText>Example</AbstractText></Abstract></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"},
+    "id": "pmid:123", "url": "https://pubmed.ncbi.nlm.nih.gov/123/", "matched": 9, "year": 2021
+  },
+  {
+    "source": "iacr", "domain": "paper", "endpoint": "https://eprint.iacr.org/search",
+    "params": {"q":"optics"}, "media": "text/html",
+    "body": "<div class='mb-4'><a class='paperlink' href='/2021/123'><strong>Optics</strong></a><span class='fst-italic'>Ada Example</span><p class='search-abstract'>Example</p></div>",
+    "id": "iacr:2021/123", "url": "https://eprint.iacr.org/2021/123", "year": 2021
+  },
+  {
+    "source": "stackoverflow", "domain": "code", "endpoint": "https://api.stackexchange.com/2.3/search/advanced",
+    "params": {"q":"optics","site":"stackoverflow","pagesize":"2","sort":"relevance","order":"desc","filter":"default"},
+    "body": {"items":[{"title":"Optics","link":"https://stackoverflow.com/questions/123/demo","tags":["ts"],"score":2,"answer_count":1,"is_answered":true}]},
+    "url": "https://stackoverflow.com/questions/123/demo"
+  },
+  {
+    "source": "open_library", "domain": "book", "endpoint": "https://openlibrary.org/search.json",
+    "params": {"q":"optics","limit":"2","page":"1","fields":"key,title,author_name,first_publish_year,publisher,language,subject,isbn,lccn,oclc,cover_i,ia,public_scan_b,edition_count"},
+    "body": {"numFound":9,"numFoundExact":false,"docs":[{"key":"/works/OL123W","title":"Optics","first_publish_year":2021,"isbn":["1234567890"]}]},
+    "id": "open_library:OL123W", "url": "https://openlibrary.org/works/OL123W", "matched": 9, "relation": "estimate", "year": 2021
+  },
+  {
+    "source": "library_of_congress", "domain": "book", "endpoint": "https://www.loc.gov/books/",
+    "params": {"q":"optics","fo":"json","c":"2","sp":"1"},
+    "body": {"pagination":{"total":4},"results":[{"id":"https://www.loc.gov/item/123/","title":"Optics","date":"2021-03-01"}]},
+    "id": "library_of_congress:123", "url": "https://www.loc.gov/item/123/", "matched": 4, "year": 2021
+  },
+  {
+    "source": "internet_archive", "domain": "book", "endpoint": "https://archive.org/advancedsearch.php",
+    "params": {"q":"mediatype:texts AND (optics)","fl[]":["identifier","title","creator","date","year","language","subject","collection","description","rights","licenseurl","access-restricted","loans__status","lending___","mediatype","publisher"],"rows":"2","page":"1","output":"json"},
+    "body": {"response":{"numFound":2,"docs":[{"identifier":"demo","title":"Optics","year":"2021","mediatype":"texts"}]}},
+    "id": "internet_archive:demo", "url": "https://archive.org/details/demo", "matched": 2, "year": 2021
+  },
+  {
+    "source": "wikipedia", "domain": "wiki", "endpoint": "https://zh.wikipedia.org/w/api.php",
+    "params": {"action":"query","list":"search","srsearch":"optics","srlimit":"2","format":"json","srprop":"snippet|titlesnippet|timestamp|wordcount|size","utf8":"1"},
+    "body": {"query":{"searchinfo":{"totalhits":12},"search":[{"title":"Optics","snippet":"<span>Example</span>"}]}},
+    "url": "https://zh.wikipedia.org/wiki/Optics", "matched": 12
+  },
+  {
+    "source":"google_news","domain":"news","endpoint":"https://news.google.com/rss/search",
+    "params":{"q":"optics","hl":"en-US","gl":"US","ceid":"US:en"},"media":"application/rss+xml",
+    "body":"<rss><channel><item><title>Optics</title><link>https://example.org/news</link><source>Example</source></item></channel></rss>",
+    "url":"https://example.org/news"
+  },
+  {
+    "source":"bing_news","domain":"news","endpoint":"https://www.bing.com/news/search",
+    "params":{"q":"optics","format":"rss"},"media":"application/rss+xml",
+    "body":"<rss><channel><item><title>Optics</title><link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fexample.org%2Fnews</link></item></channel></rss>",
+    "url":"https://example.org/news"
+  },
+  {
+    "source":"duckduckgo_news","domain":"news","endpoint":"https://duckduckgo.com/","params":{"q":"optics"},
+    "media":"text/html","body":"<script>var vqd='sample';</script>",
+    "next":{"endpoint":"https://duckduckgo.com/news.js","params":{"q":"optics","vqd":"sample","l":"wt-wt","o":"json","noamp":"1","p":"-1"},"body":{"results":[{"title":"Optics","url":"https://example.org/news"}]}},
+    "url":"https://example.org/news"
+  },
+  {
+    "source":"baidu","domain":"web","endpoint":"https://www.baidu.com/s","params":{"wd":"optics"},"media":"text/html",
+    "body":"<div class='c-container' id='1' mu='https://example.org/a'><h3 class='t'><a href='https://www.baidu.com/link'>Optics</a></h3><p>Example</p></div>",
+    "url":"https://example.org/a"
+  },
+  {
+    "source":"so360","domain":"web","endpoint":"https://www.so.com/s","params":{"q":"optics"},"media":"text/html",
+    "body":"<li class='res-list'><h3 class='res-title'><a data-mdurl='https://example.org/a'>Optics</a></h3></li>",
+    "url":"https://example.org/a"
+  },
+  {
+    "source":"brave","domain":"web","endpoint":"https://search.brave.com/search","params":{"q":"optics"},"media":"text/html",
+    "body":"<div class='snippet'><a href='https://example.org/a'><span class='title'>Optics</span></a></div>",
+    "url":"https://example.org/a"
+  },
+  {
+    "source":"yahoo","domain":"web","endpoint":"https://search.yahoo.com/search","params":{"p":"optics"},"media":"text/html",
+    "body":"<div class='algo'><div class='compTitle'><a href='https://r.search.yahoo.com/RU=https%3A%2F%2Fexample.org%2Fa/RK=2'><h3>Optics</h3></a></div></div>",
+    "url":"https://example.org/a"
+  },
+  {
+    "source":"yahoo_japan","domain":"web","endpoint":"https://search.yahoo.co.jp/search","params":{"p":"optics"},"media":"text/html",
+    "body":"<div class='sw-Card Algo'><a class='sw-Card__titleInner' href='https://example.org/a'><h3>Optics</h3></a></div>",
+    "url":"https://example.org/a"
+  },
+  {
+    "source":"juejin","domain":"community","endpoint":"https://api.juejin.cn/search_api/v1/search",
+    "params":{"aid":"2608","uuid":"7259393293459605051","query":"optics","id_type":"0","cursor":"0","limit":"2","search_type":"0","sort_type":"0","version":"1"},
+    "body":{"err_no":0,"data":[{"result_model":{"article_id":"123","article_info":{"title":"Optics","brief_content":"Example"}}}]},
+    "url":"https://juejin.cn/post/123"
+  },
+  {
+    "source":"coolapk","domain":"community","endpoint":"https://html.duckduckgo.com/html/","params":{},"media":"text/html",
+    "post":"q=site%3Acoolapk.com+optics&b=&kl=wt-wt","body":"<div class='result'><h2><a class='result__a' href='https://www.coolapk.com/feed/123'>Optics</a></h2></div>",
+    "url":"https://www.coolapk.com/feed/123"
+  },
+  {
+    "source":"uspto_odp","domain":"patent","configured":true,"endpoint":"https://data.uspto.gov/api/v1/patent/applications","params":{"q":"optics","rows":"2","start":"0"},
+    "body":{"recordTotalQuantity":1,"results":[{"patentNumber":"123","inventionTitle":"Optics"}]},
+    "id":"uspto_odp:123","url":"https://data.uspto.gov/patent/123"
+  },
+  {
+    "source":"patentsview","domain":"patent","configured":true,"endpoint":"https://search.patentsview.org/api/v1/patent/","params":{},
+    "post":{"q":{"_contains":{"patent_title":"optics"}},"f":["patent_id","patent_title","patent_abstract","patent_date","patent_num_claims","patent_type","application_number","application_filing_date","assignees","inventors","cpcs","ipcs"],"o":{"size":2,"from":0}},
+    "body":{"total_patent_count":1,"patents":[{"patent_id":"US123","patent_title":"Optics"}]},
+    "id":"patentsview:US123","url":"https://search.patentsview.org/patent/US123"
+  },
+  {
+    "source":"epo_ops","domain":"patent","configured":true,"endpoint":"https://ops.epo.org/3.2/rest-services/published-data/search","params":{"q":"optics","Range":"1-2"},"media":"application/xml",
+    "body":"<ops:world-patent-data xmlns:ops='http://ops.epo.org' xmlns='http://www.epo.org/exchange'><ops:biblio-search total-result-count='1'><exchange-document country='EP' doc-number='123' kind='A1'><invention-title lang='en'>Optics</invention-title></exchange-document></ops:biblio-search></ops:world-patent-data>",
+    "id":"epo_ops:EP123A1","url":"https://worldwide.espacenet.com/patent/search?q=EP123A1"
+  },
+  {
+    "source":"youtube","domain":"videos","configured":true,"endpoint":"https://www.googleapis.com/youtube/v3/search","params":{"part":"snippet","q":"optics","type":"video","order":"relevance","maxResults":"2"},
+    "body":{"items":[{"id":{"videoId":"abcdefghijk"},"snippet":{"title":"Optics"}}]},"url":"https://www.youtube.com/watch?v=abcdefghijk"
+  },
+  {
+    "source":"searxng","domain":"web","configured":true,"endpoint":"/search","params":{"q":"optics","format":"json","language":"auto"},
+    "body":{"results":[{"title":"Optics","url":"https://example.org/a"}]},"url":"https://example.org/a"
+  }
+]

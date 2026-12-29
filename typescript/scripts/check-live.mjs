@@ -18,7 +18,7 @@ export async function probe(client, samples) {
     }
     rows.at(-1).ms = Math.round(performance.now() - start)
   }
-  for (const id of ['crossref', 'openalex', 'ietf', 'github']) {
+  for (const id of client.capabilities.search) {
     await run(id, async () => {
       const { domain, probes } = samples.sources[id]
       const query = (probes ?? samples.domains[domain])[0]
@@ -27,11 +27,13 @@ export async function probe(client, samples) {
         result.items.filter(item => item.title?.trim() && item.sources.includes(id)).length >= samples.min_valid_results
     })
   }
-  await run('builtin-fetch', async () => {
-    const url = samples.fetch_source_probes['builtin-fetch'][0]
-    const page = await client.fetch({ url, maxChars: 2000 })
-    return page.sources.includes('builtin-fetch') && page.content.trim().length >= samples.min_fetch_chars
-  })
+  for (const id of client.capabilities.fetch) {
+    await run(id, async () => {
+      const url = samples.fetch_source_probes[id][0]
+      const page = await client.fetch({ url, provider: id, maxChars: 2000 })
+      return page.sources.includes(id) && page.content.trim().length >= samples.min_fetch_chars
+    })
+  }
   return rows
 }
 
@@ -39,7 +41,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.argv.length !== 3 || process.argv[2] !== '--live') throw new Error('Pass --live to run public probes.')
   const { SouWen } = await import('souwen')
   const samples = JSON.parse(readFileSync('queries.json', 'utf8'))
-  const rows = await probe(new SouWen({ allowPublicFetch: true }), samples)
+  const client = new SouWen({ allowPublicFetch: true })
+  const rows = await probe(client, samples)
   const report = { sha: process.env.GITHUB_SHA, node: process.version, rows }
   writeFileSync('sdk-live.json', JSON.stringify(report, null, 2) + '\n')
   const summary = [

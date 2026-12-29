@@ -58,6 +58,7 @@ export async function createImpersTransport(profile?: BrowserProfile): Promise<A
     throw new SouWenError('unsupported_capability', 'The selected profile requires a local curl-impersonate library.')
   }
   return (request) => createFetchTransport(async (url, init) => {
+    if (init.method !== 'GET') throw new SouWenError('unsupported_capability', 'This adapter only supports GET.')
     const session = new Session()
     const limit = new AbortController()
     const chunks: Buffer[] = []

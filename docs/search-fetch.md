@@ -68,7 +68,7 @@ console.log(result.stats, result.meta.failed, result.messages)
 for (const hit of result.items) console.log(hit.title, hit.sources, hit.citationCounts)
 ```
 
-Node 当前实现 Crossref、OpenAlex、IETF 和 GitHub 搜索。读取网页时须显式创建 `new SouWen({ allowPublicFetch: true })`，只支持 `builtin-fetch` 直连公开静态网页。具体差异见[兼容性说明](../typescript/compatibility.md)。
+Node 源码实现 37 个搜索适配器，`client.capabilities.search` 只列本实例已启用的来源。普通论文默认查 Crossref、OpenAlex，代码默认查 GitHub。读取网页时须显式创建 `new SouWen({ allowPublicFetch: true })`，只支持 `builtin-fetch` 直连公开静态网页。具体差异见[兼容性说明](../typescript/compatibility.md)。
 
 ## 搜索输入
 

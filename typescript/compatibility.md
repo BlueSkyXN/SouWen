@@ -6,12 +6,16 @@ TypeScript 在 Node.js 进程中独立运行。搜索来源以[静态注册表](
 
 | 动作 | 状态 | Python 来源 ID |
 |---|---|---|
-| search | 已实现 | `crossref`、`openalex`、`ietf`、`github` |
+| search | 已实现 | `crossref`、`openalex`、`ietf`、`github`、`datacite`、`zenodo`、`huggingface`、`eric`、`europepmc`、`hal`、`osti`、`openaire`、`figshare`、`doaj`、`arxiv`、`pubmed`、`iacr`、`stackoverflow`、`open_library`、`library_of_congress`、`internet_archive`、`wikipedia`、`google_news`、`bing_news`、`duckduckgo_news`、`baidu`、`so360`、`brave`、`yahoo`、`yahoo_japan`、`juejin`、`coolapk`、`epo_ops`、`patentsview`、`searxng`、`uspto_odp`、`youtube` |
 | fetch | 已实现 | `builtin-fetch` |
-| search | 未移植 | `arxiv`、`baidu`、`bing_news`、`brave`、`coolapk`、`datacite`、`doaj`、`duckduckgo_news`、`epo_ops`、`eric`、`europepmc`、`figshare`、`google_news`、`hal`、`huggingface`、`iacr`、`internet_archive`、`juejin`、`library_of_congress`、`open_library`、`openaire`、`osti`、`patentsview`、`pubmed`、`searxng`、`so360`、`stackoverflow`、`uspto_odp`、`wikipedia`、`yahoo`、`yahoo_japan`、`youtube`、`zenodo` |
 | fetch | 未移植 | `arxiv_fulltext`、`jina_reader`、`wayback` |
 
-Python 测试对照全部内置来源，TS 测试对照两种动作的已实现项。`builtin-fetch` 默认关闭，开启后仅支持受限的公开静态文本与 HTML。使用[可选适配器](README.md#按需增强)不会增加来源。搜索可以使用已有代理或原生网络库，网页读取只走独立直连，允许在本地更换正文提取器。SDK 不启动 WARP 或浏览器，不自动切换网络出口。
+上表表示源码中有对应适配器。32 个搜索源无需配置。另 5 个搜索源需要实例提供专用传输，内置阅读器需要显式开启，见[选择来源](README.md#选择来源)。宿主负责自建地址、鉴权和权限管理。Node 不启动 WARP 或浏览器，也不自动切换网络出口。
+
+- 普通关键词查询保留原有 `paper` 和 `code` 默认范围。其他学术来源及 Stack Overflow 需要点名。
+- 掘金、DuckDuckGo News 和 YouTube 只取首屏。已知有后续结果且本页不足时标注 `incomplete_results`。PubMed 的批量取详情和 DuckDuckGo News 的初始化都与搜索共用单源时限。Stack Overflow 的 `backoff` 对同一实例的后续请求生效。
+- HTML 搜索依赖站点的结果结构。页面缺少可识别的结果或无结果提示时返回响应错误。网页源只解析静态响应。通过 `impers` 搜索时仅支持 GET。
+- 新增来源用[同一组样例](../tests/fixtures/parity/search/catalog.json)检查请求和结果。Python 和 Node 都回放 28 个免配置来源，另 5 个来源通过 Node 专用传输回放合成响应。真实授权、配额、站点变化和宿主可达性需要单独验证。
 
 ## 怎样复核
 
@@ -62,7 +66,7 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 | 空摘要 | Python 的空字符串在公开返回中用 `null` 表示。Python 对照层只对该字段作这一转换 | 缺摘要样本。变更空值契约时同时复核两端、声明和调用者 |
 | 展示文本 | Python 只移除几种摘要 JATS 标签。TS 另将题名、作者和摘要的常见标记转为文本，忽略注释、脚本和样式内容，拒绝可识别的标记型 DOI。调用方仍须按文本渲染 | [文本用例](test/crossref.test.ts)。增加标记格式、出现科学表达式误判时补样本 |
 | 重定向和重试 | Python 传输可跟随跳转、按配置重试。TS 只访问预定接口，3xx 返回 `invalid_upstream_response`，不自动重试传输错误。GitHub 的二次检索只由空结果触发。404 沿用 Python 的继续解析策略 | [默认传输测试](test/transport.test.ts)及客户端状态码测试。改变网络策略前评估宿主预算和来源响应 |
-| 响应格式与大小 | TS 接受 JSON 媒体类型，解压后上限为 4 MiB，分别以 `unsupported_media_type` 和 `payload_too_large` 区分。默认传输在读取时限制，注入传输也须限制字节数和释放连接 | 默认传输覆盖恰好 4 MiB 及超出 1 字节，客户端覆盖注入传输。按实际来源和平台上限复查 |
+| 响应格式与大小 | TS 按请求检查 JSON、XML 或 HTML。ERIC 也接受 `text/plain` 标记的 JSON。解压后上限为 4 MiB，分别以 `unsupported_media_type` 和 `payload_too_large` 区分。默认传输在读取时限制，注入传输也须限制字节数和释放连接 | 默认传输覆盖恰好 4 MiB 及超出 1 字节，客户端覆盖注入传输。按实际来源和平台上限复查 |
 | 身份与错误 | 无 `mailto` 参数时两端使用 `SouWen/1.0`。TS 不读取 Python 配置。401/403 对外归为 `provider_unavailable`，Python 单源可报 `invalid_config`。宿主可用 `SouWenError` 报告策略拒绝等分类 | 共享请求、传输测试与客户端测试。增加认证来源、配置或错误分类时复核 |
 | 截止、取消与健康状态 | TS 默认总预算 25 秒、单源 10 秒。用户取消返回 `cancelled`，不更新健康状态。单源到期返回 `deadline_exceeded`，传输晚到的成功和失败均忽略。宿主负责执行实际 HTTP 中止 | [调度测试](test/scheduling.test.ts)和传输测试。新增并发来源时复测提前收齐、部分成功和取消 |
 | 字符与数字 | JS 的小写转换、空白定义与 Python `casefold`、`strip` 有差别。JS 的 JSON 数字不能保留所有 Python 整数精度及整数和浮点的原始词法差异 | [归并逻辑](src/search/merge.ts)。扩展来源时使用非 ASCII、混合空白和大数样本复核 |

@@ -51,7 +51,8 @@
     "typescript": "5.9.3"
   },
   "dependencies": {
-    "parse5": "8.1.1"
+    "parse5": "8.1.1",
+    "saxes": "6.0.0"
   },
   "peerDependencies": {
     "@markdownee/trafilaturacore": "^0.8.11",

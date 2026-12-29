@@ -58,7 +58,7 @@ souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 3000
 
 ## 简介
 
-CLI、Skill、Python、MCP 和 HTTP API 共用 Python 核心。[Node.js SDK](#nodejs-与-typescript) 独立运行，支持其中一部分来源。
+CLI、Skill、Python、MCP 和 HTTP API 共用 Python 核心。[Node.js SDK](#nodejs-与-typescript) 独立运行，具体来源随 SDK 版本和宿主配置变化。
 
 - **`search(query, domain, limit)`** 在一个领域内并发检索多个来源，合并去重，结果不足时继续尝试后续来源。支持 `web`、`news`、`paper`、`patent`、`book`、`code`、`community`、`wiki` 和 `videos`。
 - **`fetch(url, max_chars, start)`** 提取指定网页的正文，长文可用 `start` 续读。优先使用站点专用处理器，再尝试通用抓取。原网页不可达时，可尝试 Wayback 存档。
@@ -195,7 +195,7 @@ if __name__ == "__main__":
 
 ## Node.js 与 TypeScript
 
-[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，可查询 Crossref、OpenAlex、IETF 和 GitHub，无需 Python 或独立服务。可用 npm 直接安装 [v3.4.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) 的 `.tgz` 附件，开发时也可从源码打包。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
+[原生 Node.js SDK](typescript/README.md) 在 Node.js 22+ 服务端进程内运行，无需 Python 或独立服务。[v3.4.0](https://github.com/BlueSkyXN/SouWen/releases/tag/v3.4.0) 的 `.tgz` 可查询 Crossref、OpenAlex、IETF 和 GitHub。当前源码覆盖 9 个领域的 37 个搜索源，其中 32 个无需配置，另外 5 个需要宿主提供专用传输。试用新来源请从源码打包。网页读取默认关闭。代理、原生网络客户端和增强正文提取器通过 `souwen/optional` 按需选用，见[能力差异](typescript/compatibility.md)。
 
 ## 安装与部署
 

@@ -12,10 +12,12 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
+import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
 from souwen.agent import AgentRuntime
+from souwen.common_runtime.provider_support.scraper.base import BaseScraper
 from souwen.config import SouWenConfig
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
 from souwen.runtime import build_target_runtime
@@ -149,6 +151,64 @@ async def _assert_case(agent: AgentRuntime, httpx_mock: HTTPXMock, case: dict) -
 @pytest.mark.parametrize("case", list(_search_cases()), ids=lambda case: case["case"])
 async def test_search_parity_sample(agent, httpx_mock, case):
     await _assert_case(agent, httpx_mock, case)
+
+
+def _catalog_cases():
+    catalog = json.loads((PARITY_DIR / "catalog.json").read_text(encoding="utf-8"))
+    return [case for case in catalog if not case.get("configured")]
+
+
+@pytest.mark.parametrize("case", _catalog_cases(), ids=lambda case: case["source"])
+async def test_catalog_search_projection(agent, httpx_mock, case, monkeypatch):
+    """同一批响应分别经过两端真实请求构造、解析、投影与统计。"""
+
+    # 网页源可以自行切换传输。先替换公共入口，再由同一个 HTTPXMock 接管所有协议。
+    async def fetch(self, url, method="GET", params=None, headers=None, data=None):
+        async with httpx.AsyncClient(trust_env=False) as client:
+            response = await client.request(method, url, params=params, headers=headers, data=data)
+        self._validate_search_response(response)
+        return response
+
+    monkeypatch.setattr(BaseScraper, "_fetch", fetch)
+    exchanges = [case] + ([case["next"]] if "next" in case else [])
+    for sample in exchanges:
+        body = sample["body"]
+        httpx_mock.add_response(
+            headers={
+                "content-type": sample.get("media", "application/json"),
+                **sample.get("headers", {}),
+            },
+            content=body if isinstance(body, str) else json.dumps(body),
+        )
+    source = case["source"]
+    result = await agent.search_detailed(
+        "optics", domain=case["domain"], limit=2, providers=(source,)
+    )
+    (item,) = result.page.items
+    assert item.title == "Optics"
+    assert str(item.url) == case["url"]
+    assert item.attributes.year == case.get("year")
+    if "id" in case:
+        assert item.id == case["id"]
+    (count,) = result.counts
+    assert count.matched == case.get("matched")
+    if count.matched is not None:
+        assert count.relation == case.get("relation", "eq")
+    for request, sample in zip(httpx_mock.get_requests(), exchanges, strict=True):
+        assert str(request.url.copy_with(query=None, path=request.url.path)) == sample["endpoint"]
+        assert request.method == ("POST" if "post" in sample else "GET")
+        assert sorted(request.url.params.multi_items()) == sorted(
+            (key, item)
+            for key, value in sample["params"].items()
+            for item in (value if isinstance(value, list) else [value])
+        )
+        if "post" in sample:
+            expected = sample["post"]
+            assert (
+                request.content.decode()
+                if isinstance(expected, str)
+                else json.loads(request.content)
+            ) == expected
 
 
 async def test_crossref_parity_sample_is_load_bearing(agent, httpx_mock):

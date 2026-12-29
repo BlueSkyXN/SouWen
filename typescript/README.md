@@ -23,7 +23,7 @@ SOUWEN_PACK_OUTPUT="$(mktemp -d)" npm run test:pack
 npm install --ignore-scripts --no-audit --no-fund ./vendor/souwen-3.4.0.tgz
 ```
 
-默认只安装纯 JavaScript 的 `parse5` 和 `entities`，首次读取 HTML 时才加载它们。首次安装需要能取得这些依赖，已有完整 npm 缓存时可加 `--offline`。在应用中保留锁文件和归档，避免依赖开发机的绝对路径。
+当前源码使用 `parse5` 解析 HTML，使用 `saxes` 解析 Atom、RSS 和其他 XML，两者按需加载。它们的传递依赖为 `entities` 和 `xmlchars`。首次安装需要能取得这些依赖，已有完整 npm 缓存时可加 `--offline`。在应用中保留锁文件和归档，避免依赖开发机的绝对路径。
 
 ## 搜索
 
@@ -59,6 +59,48 @@ CommonJS 写法为 `const { SouWen, SouWenError } = require('souwen')`。两个�
 - 部分来源失败时读取 `meta.failed`。全败会抛出 `SouWenError`，按 `code` 分类，必要时检查 `failures`。遇到 `rate_limited` 可读取 `retryAfterSeconds`，复用实例以遵守冷却时间。
 - 搜索错误的 `error.provider` 保持 `SourceId | undefined`。当前源码构建的 SDK 用 `error.fetchProvider` 单独标明抓取来源。网页抓取遇到 429 时，`error.fetchProvider` 为 `'builtin-fetch'`，`error.provider` 为 `undefined`。等待时间为 `0` 表示已到重试时间，`undefined` 表示没有可用的等待时间。
 - 标题、作者、摘要和网页正文都来自外部。显示时使用文本节点或框架的文本插值，不要直接写入 `innerHTML`。
+
+## 选择来源
+
+以下扩展需要本地构建的 SDK。v3.4.0 正式归档只支持 Crossref、OpenAlex、IETF 和 GitHub 搜索。用 `client.capabilities.search` 查看本实例已启用的来源。实际访问情况见详细结果的 `meta.attempted`、`succeeded` 和 `failed`。
+
+| 领域 | 关键词默认来源（按顺序） | 需要点名的来源 |
+|---|---|---|
+| `paper` | Crossref、OpenAlex | IETF、arXiv、DataCite、Zenodo、Hugging Face Papers、ERIC、Europe PMC、HAL、OSTI、OpenAIRE、Figshare、DOAJ、PubMed、IACR |
+| `code` | GitHub | Stack Overflow |
+| `web` | Yahoo! JAPAN、360、百度、Brave | Yahoo、SearXNG |
+| `news` | Google News、Bing News、DuckDuckGo News | — |
+| `book` | Library of Congress、Open Library、Internet Archive | — |
+| `community` | 掘金、酷安（通过 DuckDuckGo 站点搜索） | — |
+| `wiki` | 中文 Wikipedia | — |
+| `patent` | — | EPO OPS、USPTO ODP、PatentsView |
+| `videos` | — | YouTube |
+
+完整来源 ID 见[来源表](compatibility.md#来源范围)。
+
+```ts
+const query = { query: 'optics', providers: ['datacite', 'zenodo'], detailed: true } as const
+const papers = await client.search(query)
+const answers = await client.search({ domain: 'code', query: 'async iterable', providers: ['stackoverflow'] })
+```
+
+32 个搜索源无需额外配置。另 5 个只在宿主为该来源提供 `sourceTransports` 后启用。未配置时，显式点名会在发请求前拒绝整次搜索。下例的宿主在调用时提供已获授权的 API Key，SDK 不读取环境变量。
+
+```ts
+import { SouWen, createFetchTransport } from 'souwen'
+
+function patentClient(apiKey: string) {
+  if (!apiKey) throw new Error('请先配置 USPTO API Key')
+  const uspto = createFetchTransport((url, init) => fetch(url, {
+    ...init, headers: { ...init.headers, 'X-API-Key': apiKey },
+  }))
+  return new SouWen({ sourceTransports: { uspto_odp: uspto } })
+}
+```
+
+宿主按来源注入认证。EPO OPS 使用宿主管理的有效访问令牌，PatentsView 和 USPTO 使用各自的 API Key，YouTube 使用已开通配额的项目。SearXNG 传输收到相对路径 `/search?…`，须自行拼接受信任的实例地址并限制访问范围。不要从用户请求读取实例地址。各来源的专用传输遵守下文的取消、字节上限和重定向约定，失败时不会改走通用传输。
+
+升级时请检查按 `SourceId` 或 `Domain` 穷举的类型映射。只展示部分来源的应用，可以用自身允许的 ID 联合类型声明标签表。自定义 `ApiTransport` 和 `ApiFetch` 要识别 `method` 及可选的字符串 `body`。Figshare、PatentsView 和酷安的站点检索使用 POST。可选的 Impers 传输只支持 GET。
 
 ## 结构化统计和附加信息
 
@@ -123,7 +165,7 @@ console.log(page.totalChars)
 
 ## 按需增强
 
-只需要四源搜索和普通静态正文时可跳过本节。以下依赖由应用选择安装，SDK 不会在运行时安装它们。每个客户端只选一种搜索传输、一个正文提取器，两者可以独立使用。缺少所选库时，工厂会报告 `unsupported_capability`。代理请求失败时不会自动改成直连。
+只需要默认传输和内置正文提取器时可跳过本节。以下依赖由应用选择安装，SDK 不会在运行时安装它们。每个客户端只选一种搜索传输、一个正文提取器，两者可以独立使用。缺少所选库时，工厂会报告 `unsupported_capability`。代理请求失败时不会自动改成直连。
 
 | 用途 | 在应用内按需安装 | 从 `souwen/optional` 调用 |
 |---|---|---|
@@ -181,4 +223,4 @@ npm run test:pack
 
 CI 在 Node 22、24、26 上分别验包，比较包内文件名和内容，再用 Node 22 的归档验证默认安装与 Linux 可选插件。插件只装在独立测试项目中。PR 会演练组装发行附件，版本标签触发的流程直接复用同一次 CI 中的 Node 22 归档。
 
-需要检查公开来源时，在 GitHub Actions 的 CI 工作流中选择 Run workflow，勾选 `sdk_live`。它用仓库的固定样本测试四个搜索源和静态网页读取，按来源记录结果、错误分类和耗时。普通 PR 和标签构建默认跳过这组 SDK 外网请求。
+需要检查公开来源时，在 GitHub Actions 的 CI 工作流中选择 Run workflow，勾选 `sdk_live`。它用仓库的固定样本测试 32 个免配置搜索源与内置网页阅读器，按来源记录结果、错误分类和耗时。普通 PR 和标签构建默认跳过这组 SDK 外网请求。

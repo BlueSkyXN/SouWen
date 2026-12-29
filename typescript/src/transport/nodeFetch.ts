@@ -20,7 +20,8 @@ interface FetchResponse {
 }
 
 export type ApiFetch = (url: string, init: {
-  method: 'GET'
+  method: 'GET' | 'POST'
+  body?: string
   headers: Record<string, string>
   signal: AbortSignal
   redirect: 'manual'
@@ -45,12 +46,17 @@ async function cancelBody(stream: { cancel(): Promise<void> } | null | undefined
 /** 只用于固定来源的搜索请求，宿主须遵守 signal、手动跳转和流式读取约定。 */
 export function createFetchTransport(fetcher: ApiFetch): ApiTransport {
   if (typeof fetcher !== 'function') throw new TypeError('fetcher must be a function')
-  return async ({ provider, url, method, headers, signal, maxBytes }: ApiRequest): Promise<ApiReply> => {
+  return async ({ provider, url, method, body: payload, headers, signal, maxBytes }: ApiRequest): Promise<ApiReply> => {
     // 固定路径和请求头由同一份来源声明派生，查询参数由搜索适配器编码。
-    const spec = getSearchProvider(provider)?.buildRequest({ query: 'x', limit: 1 })
+    const source = getSearchProvider(provider)
+    const spec = source?.buildRequest({ query: 'x', limit: 1 })
+    const endpoint = typeof url === 'string' ? url.split('?', 1)[0] : undefined
+    const direct = endpoint === spec?.url.split('?', 1)[0] || (endpoint && endpoint === source?.followUpEndpoint)
+    const variable = source?.acceptsPath && URL.canParse(url) && source.acceptsPath(new URL(url))
     const outgoing = { ...headers }
-    if (!spec || method !== 'GET' || typeof url !== 'string' || !url.startsWith('https://') ||
-      url.split('?', 1)[0] !== spec.url.split('?', 1)[0] || url.includes('#') ||
+    if (!spec || method !== (spec.method ?? 'GET') || typeof url !== 'string' || !url.startsWith('https://') ||
+      (!direct && !variable) || url.includes('#') ||
+      (method === 'GET' ? payload !== undefined : typeof payload !== 'string' || payload.length > 100_000) ||
       Object.entries(outgoing).some(([name, value]) => typeof value !== 'string' || spec.headers[name] !== value)) {
       throw new SouWenError('policy_blocked', 'Use the fixed search endpoint and its declared headers.')
     }
@@ -60,7 +66,7 @@ export function createFetchTransport(fetcher: ApiFetch): ApiTransport {
     let response: FetchResponse | undefined
     try {
       signal.throwIfAborted()
-      response = await fetcher(url, { method, headers: outgoing, signal, redirect: 'manual' })
+      response = await fetcher(url, { method, ...(payload === undefined ? {} : { body: payload }), headers: outgoing, signal, redirect: 'manual' })
       signal.throwIfAborted()
       const { status } = response
       // 仅接受原请求的响应。已跟随跳转的宿主不能靠最终的 200 状态绕过检查。

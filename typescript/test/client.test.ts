@@ -32,14 +32,18 @@ function sampleItem(doi = '10.1234/souwen-demo'): Record<string, unknown> {
 
 test('capabilities lists implemented sources and keeps fetch closed', () => {
   const client = new SouWen()
-  assert.deepEqual(client.capabilities.search, ['crossref', 'openalex', 'ietf', 'github'])
+  assert.deepEqual(client.capabilities.search.slice(0, 4), ['crossref', 'openalex', 'ietf', 'github'])
+  assert.equal(client.capabilities.search.length, 32)
   assert.deepEqual(client.capabilities.fetch, [])
   assert.deepEqual(new SouWen({ allowPublicFetch: true }).capabilities.fetch, ['builtin-fetch'])
 })
 
 test('published capability notes match the installed registry for both actions', () => {
   const notes = readFileSync(join(__dirname, '..', 'compatibility.md'), 'utf8')
-  const client = new SouWen({ allowPublicFetch: true })
+  const disabled = async () => assert.fail('capability checks must not make requests')
+  const client = new SouWen({ allowPublicFetch: true, sourceTransports: {
+    epo_ops: disabled, patentsview: disabled, searxng: disabled, uspto_odp: disabled, youtube: disabled,
+  } })
   for (const action of ['search', 'fetch'] as const) {
     const row = notes.split('\n').find(line => line.startsWith(`| ${action} | 已实现 |`))
     assert.ok(row, action)
@@ -79,7 +83,7 @@ test('input validation rejects malformed input before any network activity', asy
       code: 'invalid_request',
     },
     {
-      input: { domain: 'paper', query: 'ok', providers: ['crossref', 'arxiv'] },
+      input: { domain: 'paper', query: 'ok', providers: ['crossref', 'not-registered'] },
       code: 'unsupported_capability',
     },
     {
@@ -90,7 +94,7 @@ test('input validation rejects malformed input before any network activity', asy
       input: { domain: 'code', query: 'ok', providers: ['crossref'] },
       code: 'invalid_request',
     },
-    { input: { domain: 'web', query: 'ok' }, code: 'unsupported_capability' },
+    { input: { domain: 'unknown', query: 'ok' }, code: 'unsupported_capability' },
     { input: { domain: 'paper', query: 'ok', providers: ['openalex', 'github'] }, code: 'invalid_request' },
     { input: { domain: 'paper', query: 'ok', signal: 'nope' }, code: 'invalid_request' },
   ]

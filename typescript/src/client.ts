@@ -49,6 +49,7 @@ export class SouWen {
   private readonly budgetMs: number
   private readonly providerTimeoutMs: number
   private readonly transport: ApiTransport
+  private readonly enabled: ReadonlySet<SourceId>
   private readonly allowPublicFetch: boolean
   private readonly fetchDnsServers?: readonly string[]
   private readonly htmlExtractor?: HtmlExtractor
@@ -64,7 +65,23 @@ export class SouWen {
     if (options.apiTransport !== undefined && typeof options.apiTransport !== 'function') {
       throw new SouWenError('invalid_request', 'apiTransport must be a function')
     }
-    this.transport = options.apiTransport ?? createNodeApiTransport()
+    const transport = options.apiTransport ?? createNodeApiTransport()
+    const configured = new Map<SourceId, ApiTransport>()
+    if (options.sourceTransports !== undefined) {
+      const sources = options.sourceTransports
+      if (!sources || typeof sources !== 'object' || Array.isArray(sources)) {
+        throw new SouWenError('invalid_request', 'Provide a transport map keyed by source ID.')
+      }
+      for (const [id, send] of Object.entries(sources)) {
+        const source = getSearchProvider(id)
+        if (!source?.requiresTransport || typeof send !== 'function') {
+          throw new SouWenError('invalid_request', 'Provide a dedicated transport for each configured source.')
+        }
+        configured.set(source.id, send)
+      }
+    }
+    this.enabled = new Set(SEARCH_SOURCE_IDS.filter(id => !getSearchProvider(id)?.requiresTransport || configured.has(id)))
+    this.transport = request => (configured.get(request.provider) ?? transport)(request)
     if (options.allowPublicFetch !== undefined && typeof options.allowPublicFetch !== 'boolean') {
       throw new SouWenError('invalid_request', 'allowPublicFetch must be a boolean')
     }
@@ -89,9 +106,9 @@ export class SouWen {
     searchFilters: Readonly<Partial<Record<SourceId, readonly (keyof SearchFilters)[]>>>
   } {
     return {
-      search: [...SEARCH_SOURCE_IDS],
+      search: [...this.enabled],
       fetch: this.allowPublicFetch ? ['builtin-fetch'] : [],
-      searchFilters: Object.fromEntries(SEARCH_SOURCE_IDS.map(id => [
+      searchFilters: Object.fromEntries([...this.enabled].map(id => [
         id, [...(getSearchProvider(id)?.searchFilters ?? [])],
       ])),
     }
@@ -105,6 +122,7 @@ export class SouWen {
       budgetMs: this.budgetMs,
       providerTimeoutMs: this.providerTimeoutMs,
       transport: this.transport,
+      enabled: this.enabled,
       maxBytes: DEFAULT_MAX_BYTES,
       now: () => performance.now(),
       state: this.state,

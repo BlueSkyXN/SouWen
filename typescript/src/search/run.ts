@@ -49,6 +49,7 @@ export interface SearchRunConfig {
   budgetMs: number
   providerTimeoutMs: number
   transport: ApiTransport
+  enabled: ReadonlySet<SourceId>
   maxBytes: number
   now(): number
 }
@@ -248,14 +249,15 @@ async function executeSelection(
     const request: ApiRequest = {
       provider: provider.id,
       url: spec.url,
-      method: 'GET',
+      method: spec.method ?? 'GET',
+      ...(spec.body === undefined ? {} : { body: spec.body }),
       headers: spec.headers,
       signal,
       maxBytes: ctx.config.maxBytes,
     }
     const response = await Promise.race([ctx.config.transport(request), aborted])
     if (response === null || expired()) return timeout()
-    return parseResponse(provider, ctx, {
+    return parseResponse(provider, ctx, spec, {
       status: response.status,
       headers: replyHeaders(Object.entries(response.headers)),
       body: response.body,
@@ -279,6 +281,10 @@ async function executeSelection(
   }
   // 同步解析、大响应或宿主抛错时，计时器回调可能仍在排队。
   if (expired()) return timeout()
+  if ('page' in outcome && outcome.page.backoffSeconds) {
+    ctx.state.retryAt.set(provider.id, Math.max(ctx.state.retryAt.get(provider.id) ?? 0,
+      ctx.config.now() + outcome.page.backoffSeconds * 1000))
+  }
   // 从实际收到限流响应时开始冷却，避免其他慢源拖延生效或延长等待。
   if ('error' in outcome && outcome.error.code === 'rate_limited') {
     const wait = outcome.error.retryAfterSeconds
@@ -290,7 +296,7 @@ async function executeSelection(
   return outcome
 }
 
-function parseResponse(provider: SearchProviderDeclaration, ctx: BatchContext, reply: ApiReply): Outcome {
+async function parseResponse(provider: SearchProviderDeclaration, ctx: BatchContext, spec: ApiRequestSpec, reply: ApiReply): Promise<Outcome> {
   // Python HttpTransport._check_response 的状态映射；404 与 Python 一致地继续解析。
   if (reply.status === 429 || reply.status === 403) {
     const now = Date.now()
@@ -317,7 +323,11 @@ function parseResponse(provider: SearchProviderDeclaration, ctx: BatchContext, r
   // 媒体类型与大小在运行时层复核，注入式传输与默认传输行为一致。
   const contentType = reply.headers['content-type']
   const mediaType = contentType === undefined ? '' : contentType.split(';')[0]!.trim().toLowerCase()
-  if (mediaType !== 'application/json' && !mediaType.endsWith('+json')) {
+  const accepted = spec.mediaType === 'html' ? ['text/html', 'application/xhtml+xml'].includes(mediaType)
+    : spec.mediaType === 'xml' ? mediaType === 'application/xml' || mediaType === 'text/xml' || mediaType.endsWith('+xml')
+      : mediaType === 'application/json' || mediaType.endsWith('+json') ||
+        (spec.allowPlainJson && mediaType === 'text/plain')
+  if (!accepted) {
     return { provider, error: { code: 'unsupported_media_type' } }
   }
   if (reply.body.byteLength > ctx.config.maxBytes) {
@@ -325,9 +335,10 @@ function parseResponse(provider: SearchProviderDeclaration, ctx: BatchContext, r
   }
 
   try {
-    const page = provider.parseReply(reply, ctx.input.limit, ctx.input.query)
+    const page = spec.parse ? spec.parse(reply) : await provider.parseReply(reply, ctx.input.limit, ctx.input.query)
     return { provider, page }
   } catch (error) {
+    if (error instanceof SouWenError) return { provider, error: transportFailure(error) }
     if (error instanceof InvalidUpstreamError) {
       return { provider, error: { code: 'invalid_upstream_response' } }
     }
@@ -513,6 +524,9 @@ export async function runNormalized(
     input.providers === null
       ? resolveDefault(input.domain)
       : resolveExplicit(input.providers, input.domain)
+  if (selections.some(source => !config.enabled.has(source.id))) {
+    throw new SouWenError('unsupported_capability', 'Configure a dedicated transport for the requested source.')
+  }
   const requested: SourceId[] = selections.map((selection) => selection.id)
 
   // 降级源排在健康源后面，仍共用每批的并发名额。

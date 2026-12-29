@@ -45,5 +45,6 @@ test('ESM exposes the public actions and installed capabilities', () => {
   const client = new SouWen({ timeoutMs: 8000 })
   assert.equal(typeof client.search, 'function')
   assert.equal(typeof client.fetch, 'function')
-  assert.deepEqual(client.capabilities.search, ['crossref', 'openalex', 'ietf', 'github'])
+  assert.equal(client.capabilities.search.length, 32)
+  assert.ok(client.capabilities.search.includes('arxiv'))
 })
