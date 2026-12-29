@@ -369,6 +369,39 @@ def test_strict_filtered_search(entry, http, capsys, httpx_mock):
     assert data["stats"]["received"] == 1 and data["counts"][0]["matched"] == 5
 
 
+@pytest.mark.parametrize("entry", ["cli", "http"])
+def test_openalex_extra_rows_are_merged_before_limit(entry, http, httpx_mock, capsys):
+    httpx_mock.add_response(json=QUERY["openalexExtra"])
+    if entry == "cli":
+        data = from_cli(capsys, "search", "light", "--provider", "openalex", "--limit", "1")
+    else:
+        response = http.post(
+            "/search",
+            json={"query": "light", "providers": ["openalex"], "limit": 1, "detailed": True},
+        )
+        assert response.status_code == 200
+        data = response.json()
+    assert [row["title"] for row in data["items"]] == ["First"]
+    assert data["stats"]["received"] == 2 and data["stats"]["omitted"] == 1
+    assert data["counts"][0]["matched"] == 2
+    assert [m["code"] for m in data["messages"]] == ["result_limit"]
+
+
+async def test_openalex_extra_rows_keep_filters_and_other_page_guards(httpx_mock):
+    page = QUERY["openalexExtra"]
+    httpx_mock.add_response(json=page)
+    httpx_mock.add_response(json={**page, "meta": {"count": 1}})
+    rows = [{"DOI": f"10.1234/{n}", "title": [str(n)]} for n in (1, 2)]
+    httpx_mock.add_response(json={"message": {"items": rows, "total-results": 2}})
+    async with SouWen() as sdk:
+        result = await sdk.search("light", providers=["openalex"], limit=1, year_from=2020)
+        assert [item.title for item in result.items] == ["Second"]
+        for provider in ("openalex", "crossref"):
+            with pytest.raises(SouWenError) as exc:
+                await sdk.search("light", providers=[provider], limit=1)
+            assert exc.value.code == "invalid_upstream_response"
+
+
 @pytest.mark.parametrize("query,doi", QUERY["doiInputs"])
 async def test_doi_resolver_links_decode_once_and_bare_ids_stay_literal(query, doi, httpx_mock):
     httpx_mock.add_response(json={"message": {"DOI": doi, "title": ["Lens"]}})

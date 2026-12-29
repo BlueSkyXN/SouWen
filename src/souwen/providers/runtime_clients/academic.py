@@ -41,7 +41,13 @@ async def doi_page(
     return SearchResponse(query=request.query, source=provider, results=records, per_page=limit)
 
 
-def paper_page(provider: str, project: Callable[[Any, int], SearchItem], *, relation: bool = False):
+def paper_page(
+    provider: str,
+    project: Callable[[Any, int], SearchItem],
+    *,
+    relation: bool = False,
+    max_rows: int | None = None,
+):
     """在来源内转换条目，在此统一检查所属来源、第一页和数量。"""
 
     def convert(response: Any, limit: int, context: RequestContext) -> SearchPage:
@@ -53,7 +59,7 @@ def paper_page(provider: str, project: Callable[[Any, int], SearchItem], *, rela
             or getattr(response, "per_page", None) != limit
             or not isinstance(rows, Sequence)
             or isinstance(rows, (str, bytes))
-            or len(rows) > limit
+            or len(rows) > (limit if max_rows is None else max_rows)
             or (total is not None and (reported_count(total) is None or total < len(rows)))
         ):
             raise ValueError(f"invalid {provider} response")

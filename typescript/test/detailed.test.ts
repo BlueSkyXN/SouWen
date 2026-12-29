@@ -61,6 +61,17 @@ test('only DOI resolver paths are decoded and link metadata stays out of request
   assert.equal(calls, 0)
 })
 
+test('extra OpenAlex rows count before limiting and can satisfy a filter', async () => {
+  const client = new SouWen({ apiTransport: async () => jsonReply(queryCases.openalexExtra) })
+  const input = { query: 'light', providers: ['openalex'], detailed: true, limit: 1 } as const
+  const result = await client.search(input)
+  assert.deepEqual(result.items.map(x => x.title), ['First'])
+  assert.equal(result.stats.received, 2)
+  assert.equal(result.stats.omitted, 1)
+  assert.deepEqual(result.messages.map(m => m.code), ['result_limit'])
+  assert.deepEqual((await client.search({ ...input, yearFrom: 2020 })).items.map(x => x.title), ['Second'])
+})
+
 test('automatic filters verify missing and conflicting fields before merging', async () => {
   const { filtered } = queryCases
   const calls: string[] = []

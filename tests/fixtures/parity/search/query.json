@@ -15,6 +15,13 @@
     "https://doi.org/10.1234/a%2",
     "https://doi.org/10.1234/?ref=missing"
   ],
+  "openalexExtra": {
+    "meta": {"count": 2},
+    "results": [
+      {"id": "https://openalex.org/W1", "display_name": "First", "publication_year": 2010},
+      {"id": "https://openalex.org/W2", "display_name": "Second", "publication_year": 2025}
+    ]
+  },
   "doi": {
     "query": "https://doi.org/10.1234/Optics",
     "crossref": {"message": {"DOI": "10.1234/optics", "title": ["Lens"], "is-referenced-by-count": 0}},

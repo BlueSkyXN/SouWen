@@ -74,6 +74,7 @@ logger = logging.getLogger(__name__)
 _BASE_URL = "https://api.openalex.org"
 
 _DEFAULT_RPS = 10.0
+_MAX_PAGE = 200
 
 
 class OpenAlexClient(PaperClient):
@@ -205,7 +206,7 @@ class OpenAlexClient(PaperClient):
         params = self._common_params()
         params["search"] = query
         params["page"] = str(page)
-        params["per_page"] = str(min(per_page, 200))
+        params["per_page"] = str(min(per_page, _MAX_PAGE))
 
         if filters:
             filter_parts = [f"{k}:{v}" for k, v in filters.items()]
@@ -438,7 +439,8 @@ _OPENALEX_BRIDGE_SPEC = ClientSearchSpec(
     "openalex",
     "paper",
     _bridge_invoke,
-    paper_page("openalex", _to_search_item),
+    # 允许来源在单页范围内多返回记录，校验和归并后再按调用者的 limit 截断。
+    paper_page("openalex", _to_search_item, max_rows=_MAX_PAGE),
     accepts_filters=True,
 )
 
