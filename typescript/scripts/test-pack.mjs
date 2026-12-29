@@ -188,8 +188,9 @@ try {
   step('installed SDK replays shared fetch pages, response errors and rate limits')
   cpSync(join(packageRoot, 'build', 'fetch.test.js'), join(consumerDir, 'build', 'fetch.test.js'))
   const fetchCase = run('node', [
-    '--test', '--test-reporter=tap', '--test-name-pattern=^shared detailed fetch', 'build/fetch.test.js',
+    '--test', '--test-reporter=tap', '--test-name-pattern=^(shared detailed fetch|special readers)', 'build/fetch.test.js',
   ], { cwd: consumerDir })
+  assert.match(fetchCase.stdout, /^ok \d+ - special readers use only an existing Wayback snapshot/m)
   assert.match(fetchCase.stdout, /^ok \d+ - shared detailed fetch matches the Python SDK, CLI and HTTP page$/m)
   assert.match(fetchCase.stdout, /^ok \d+ - shared detailed fetch rate limits retain the source and Retry-After$/m)
   assert.match(fetchCase.stdout, /^ok \d+ - shared detailed fetch rejects partial pages and names the source of response errors$/m)

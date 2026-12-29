@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       sdk_live:
-        description: "用固定公开样本实测 Node SDK 的免配置搜索源与内置网页阅读器"
+        description: "用固定公开样本实测 Node SDK 的免配置搜索源与四个阅读器（含 Jina 和 Wayback）"
         type: boolean
         default: false
 

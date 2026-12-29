@@ -7,11 +7,11 @@ TypeScript 在 Node.js 进程中独立运行。搜索来源以[静态注册表](
 | 动作 | 状态 | Python 来源 ID |
 |---|---|---|
 | search | 已实现 | `crossref`、`openalex`、`ietf`、`github`、`datacite`、`zenodo`、`huggingface`、`eric`、`europepmc`、`hal`、`osti`、`openaire`、`figshare`、`doaj`、`arxiv`、`pubmed`、`iacr`、`stackoverflow`、`open_library`、`library_of_congress`、`internet_archive`、`wikipedia`、`google_news`、`bing_news`、`duckduckgo_news`、`baidu`、`so360`、`brave`、`yahoo`、`yahoo_japan`、`juejin`、`coolapk`、`epo_ops`、`patentsview`、`searxng`、`uspto_odp`、`youtube` |
-| fetch | 已实现 | `builtin-fetch` |
-| fetch | 未移植 | `arxiv_fulltext`、`jina_reader`、`wayback` |
+| fetch | 已实现 | `builtin-fetch`、`arxiv_fulltext`、`jina_reader`、`wayback` |
 
-上表表示源码中有对应适配器。32 个搜索源无需配置。另 5 个搜索源需要实例提供专用传输，内置阅读器需要显式开启，见[选择来源](README.md#选择来源)。宿主负责自建地址、鉴权和权限管理。Node 不启动 WARP 或浏览器，也不自动切换网络出口。
+上表表示源码中有对应适配器。32 个搜索源无需配置。另 5 个搜索源需要实例提供专用传输，见[选择来源](README.md#选择来源)。正文读取默认关闭。启用 `allowPublicFetch` 后只能直接使用内置阅读器。其他三个阅读器需要配置 [`additionalReaders`](README.md#按需启用专项阅读器) 并逐次指定 `provider`。宿主负责自建地址、鉴权和权限管理。Node 不启动 WARP 或浏览器，也不自动切换网络出口。
 
+- arXiv 全文只读取对应编号的 HTML。Jina 和 Wayback 会收到目标网址，不接受第三方服务返回的 HTTP 跳转。Wayback 使用可用性接口返回的时间戳，不执行 CDX 补查或创建快照。
 - 普通关键词查询保留原有 `paper` 和 `code` 默认范围。其他学术来源及 Stack Overflow 需要点名。
 - 掘金、DuckDuckGo News 和 YouTube 只取首屏。已知有后续结果且本页不足时标注 `incomplete_results`。PubMed 的批量取详情和 DuckDuckGo News 的初始化都与搜索共用单源时限。Stack Overflow 的 `backoff` 对同一实例的后续请求生效。
 - HTML 搜索依赖站点的结果结构。页面缺少可识别的结果或无结果提示时返回响应错误。网页源只解析静态响应。通过 `impers` 搜索时仅支持 GET。
@@ -33,7 +33,7 @@ TypeScript 在 Node.js 进程中独立运行。搜索来源以[静态注册表](
 | 选择结果 | SDK 直接返回详细结果，HTTP 用 `detailed`，CLI 用 `--detailed` | `detailed: true` 选择详细返回类型。常规搜索仍要求领域且上限为 100 |
 | 搜索与筛选 | 详细模式 1–50 条。点名时推断领域，未点名默认 `web` | 同一上限，点名时可推断领域，未点名时必须指定已实现的领域 |
 | 统计 | 详细搜索提供逐源命中量和本次合并统计。CLI 和 Python 可另查收录量 | 详细搜索使用同一统计口径，未实现独立的全库统计调用 |
-| 抓取 | 可复用同一实例内的缓存，标注历史快照和上游截断 | 仅支持内置静态抓取，`meta.cached`、`meta.archived` 恒为假。超过响应大小限制会报错 |
+| 抓取 | 可复用同一实例内的缓存，标注历史快照和上游截断 | 不缓存正文。Wayback 只读取已有快照，`meta.archived`、`archiveUrl` 和 `archivedAt` 记录快照信息。响应过大时报错 |
 | 指定 `builtin-fetch` 的目标站响应 | 206、带 `Content-Range` 的 200、404 和空正文归为无效响应。401、403 归为策略拒绝，5xx 可重试 | 对照[同一组失败样本](../tests/fixtures/parity/fetch/rejected.json)检查错误码、来源和重试标记。下表中的搜索 API 状态处理只适用于搜索请求 |
 | 指定 `builtin-fetch` 的 429 | `provider` 标明抓取源，`retry_after_seconds` 取目标站的等待时间，未知时为 `None`。未给出正数等待时间时，抓取器可按原有策略在内部重试 | 同一[限流样本](../tests/fixtures/parity/fetch/rate-limited.json)，`fetchProvider` 为 `'builtin-fetch'`，`provider` 为 `undefined`。搜索错误的 `provider` 仍为 `SourceId \| undefined`。`retryAfterSeconds` 未知时为 `undefined`。不自动重试 |
 

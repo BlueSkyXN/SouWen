@@ -68,7 +68,7 @@ console.log(result.stats, result.meta.failed, result.messages)
 for (const hit of result.items) console.log(hit.title, hit.sources, hit.citationCounts)
 ```
 
-Node 源码实现 37 个搜索适配器，`client.capabilities.search` 只列本实例已启用的来源。普通论文默认查 Crossref、OpenAlex，代码默认查 GitHub。读取网页时须显式创建 `new SouWen({ allowPublicFetch: true })`，只支持 `builtin-fetch` 直连公开静态网页。具体差异见[兼容性说明](../typescript/compatibility.md)。
+Node 源码实现 37 个搜索适配器，`client.capabilities.search` 只列本实例已启用的来源。普通论文默认查 Crossref、OpenAlex，代码默认查 GitHub。设置 `allowPublicFetch: true` 后可直接读取公开静态网页。arXiv 全文、Jina Reader 与 Wayback 还需在 [`additionalReaders`](../typescript/README.md#按需启用专项阅读器) 中启用并在调用时点名。具体差异见[兼容性说明](../typescript/compatibility.md)。
 
 ## 搜索输入
 
@@ -76,7 +76,7 @@ Node 源码实现 37 个搜索适配器，`client.capabilities.search` 只列本
 |---|---|---|
 | `query` | 第一个位置参数 | 1–4096 个 Unicode 码点，先检查长度，再去掉首尾空白。拒绝空白检索词 |
 | `providers` | `--provider` | 可选的同领域来源 ID 列表，1–10 项，不能重复。CLI 支持逗号分隔或重复传参 |
-| `domain` | `--domain` | 省略时由点名来源推断。未点名时 Python、CLI 和 HTTP 默认 `web`，Node 须显式选择 `paper` 或 `code` |
+| `domain` | `--domain` | 省略时由点名来源推断。未点名时 Python、CLI 和 HTTP 默认 `web`，Node 须显式选择一个领域 |
 | `limit` | `--limit` | 详细模式为 1–50 的整数，默认 8。上限作用于合并后的结果 |
 | `language` | `--language` | 两个英文字母，转为小写，例如 `zh`、`en`。筛选文献语言 |
 | `year_from`、`year_to` | `--year-from`、`--year-to` | 1–9999，含边界，可只设一端 |

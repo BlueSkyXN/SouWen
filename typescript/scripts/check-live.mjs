@@ -41,7 +41,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.argv.length !== 3 || process.argv[2] !== '--live') throw new Error('Pass --live to run public probes.')
   const { SouWen } = await import('souwen')
   const samples = JSON.parse(readFileSync('queries.json', 'utf8'))
-  const client = new SouWen({ allowPublicFetch: true })
+  const client = new SouWen({ allowPublicFetch: true, additionalReaders: ['arxiv_fulltext', 'jina_reader', 'wayback'] })
   const rows = await probe(client, samples)
   const report = { sha: process.env.GITHUB_SHA, node: process.version, rows }
   writeFileSync('sdk-live.json', JSON.stringify(report, null, 2) + '\n')

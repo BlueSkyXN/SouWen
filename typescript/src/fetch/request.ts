@@ -22,9 +22,11 @@ function unsupported(): never {
   throw new SouWenError('unsupported_media_type', 'Choose a plain text or HTML page.')
 }
 
+type ReadMode = 'page' | 'fixed' | 'json' | 'jina'
+
 /** 不指定 agent；Node 的 agent:false 会创建新 Agent，绕开这里的 createConnection。 */
 async function open(
-  url: URL, signal: AbortSignal, checkTime: () => void, onDispatch: () => void, dnsServers?: readonly string[],
+  url: URL, signal: AbortSignal, checkTime: () => void, onDispatch: () => void, dnsServers: readonly string[] | undefined, mode: ReadMode,
 ): Promise<IncomingMessage> {
   const secure = url.protocol === 'https:'
   const request = secure ? httpsRequest : httpRequest
@@ -45,7 +47,8 @@ async function open(
       headers: {
         Host: url.host,
         Connection: 'close',
-        Accept: 'text/html, text/plain',
+        Accept: mode === 'json' || mode === 'jina' ? 'application/json' : 'text/html, text/plain',
+        ...(mode === 'jina' ? { 'X-Return-Format': 'markdown' } : {}),
         'Accept-Encoding': 'gzip, deflate, br',
         'User-Agent': 'SouWen/1.0',
       },
@@ -122,18 +125,18 @@ async function readBody(response: IncomingMessage, signal: AbortSignal): Promise
 
 export async function download(
   initial: URL, signal: AbortSignal, checkTime: () => void, onDispatch: () => void,
-  dnsServers?: readonly string[], detailed = false,
+  dnsServers?: readonly string[], detailed = false, mode: ReadMode = 'page',
 ) {
   let url = initial
   for (let hops = 0; ; hops++) {
     checkTime()
-    const response = await open(url, signal, checkTime, onDispatch, dnsServers)
+    const response = await open(url, signal, checkTime, onDispatch, dnsServers, mode)
     try {
       checkTime()
       const status = response.statusCode ?? 0
       if (REDIRECTS.has(status)) {
         const location = header(response, 'location')
-        if (hops >= 3 || !location) invalid()
+        if (mode !== 'page' || hops >= 3 || !location) invalid()
         url = publicUrl(location, url)
         continue
       }
@@ -152,7 +155,9 @@ export async function download(
       if (status !== 200 || response.headersDistinct['content-range'] !== undefined) invalid()
       const contentType = header(response, 'content-type')
       const media = contentType.split(';')[0]!.trim().toLowerCase()
-      if (media !== 'text/plain' && media !== 'text/html') unsupported()
+      const allowed = mode === 'json' ? ['application/json'] : mode === 'jina'
+        ? ['application/json', 'text/plain', 'text/markdown'] : ['text/plain', 'text/html']
+      if (!allowed.includes(media)) unsupported()
       // MIMEType 识别引号内的分号和转义引号。先兼容已有的参数等号两侧空白。
       const declared = detailed && contentType.includes('"')
         ? new MIMEType(contentType.replace(/;\s*([^;="\s]+)\s*=\s*/g, ';$1=')).params.get('charset')
