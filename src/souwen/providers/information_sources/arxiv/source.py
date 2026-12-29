@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -23,15 +23,12 @@ from souwen.platform.provider_spec import (
 )
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spi import (
-    PageInfo,
     Provenance,
-    RequestContext,
     SearchAttributes,
     SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -106,7 +103,7 @@ _ARXIV_ID_RE = re.compile(r"abs/(.+)$")
 _ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[A-Za-z][A-Za-z0-9.-]*/\d{7})(?:v\d+)?$")
 
 
-class ArxivClient:
+class ArxivClient(PaperClient):
     """arXiv 预印本搜索客户端。
 
     特点:
@@ -119,26 +116,6 @@ class ArxivClient:
         self._client = SouWenHttpClient(base_url=_BASE_URL, source_name="arxiv")
         # 每 3 秒 1 次请求
         self._limiter = TokenBucketLimiter(rate=_RATE_LIMIT_RPS, burst=1.0)
-
-    # ------------------------------------------------------------------
-    # async context manager
-    # ------------------------------------------------------------------
-
-    async def __aenter__(self) -> ArxivClient:
-        await self._client.__aenter__()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        await self._client.__aexit__(exc_type, exc_val, exc_tb)
-
-    # ------------------------------------------------------------------
-    # 内部工具
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _text(element: ET.Element | None) -> str:
@@ -254,10 +231,6 @@ class ArxivClient:
             )
         except Exception as exc:
             raise ParseError(f"解析 arXiv entry 失败: {exc}") from exc
-
-    # ------------------------------------------------------------------
-    # 公开方法
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _build_search_query(
@@ -402,34 +375,6 @@ async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
     return await client.search(request.query, max_results=limit)
 
 
-def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    results = _response_items(response, limit)
-    items = tuple(_item(paper, index) for index, paper in enumerate(results, 1))
-    return SearchPage(
-        items=items,
-        page=PageInfo(limit=limit, total=getattr(response, "total_results", None)),
-        meta=SearchMeta(requested=("arxiv",), succeeded=("arxiv",)),
-        context=context,
-    )
-
-
-def _response_items(response: Any, limit: int) -> Sequence[Any]:
-    results = getattr(response, "results", None)
-    if (
-        getattr(response, "source", None) != "arxiv"
-        or getattr(response, "page", None) != 1
-        or getattr(response, "per_page", None) != limit
-        or not isinstance(results, Sequence)
-        or isinstance(results, (str, bytes))
-        or len(results) > limit
-    ):
-        raise ValueError("invalid arXiv response")
-    total = getattr(response, "total_results", None)
-    if total is not None and (reported_count(total) is None or total < len(results)):
-        raise ValueError("invalid arXiv total")
-    return results
-
-
 def _item(paper: Any, rank: int) -> SearchItem:
     if (
         getattr(paper, "source", None) != "arxiv"
@@ -468,7 +413,7 @@ def _item(paper: Any, rank: int) -> SearchItem:
     )
 
 
-_SPEC = ClientSearchSpec("arxiv", "paper", _invoke, _project)
+_SPEC = ClientSearchSpec("arxiv", "paper", _invoke, paper_page("arxiv", _item))
 
 
 def build_provider(

@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from souwen.common_runtime.provider_support.exceptions import ParseError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.provider_support.rate_limiter import TokenBucketLimiter
@@ -21,16 +21,13 @@ from souwen.platform.provider_spec import (
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
-    PageInfo,
     Provenance,
-    RequestContext,
     SearchAttributes,
     SearchIdentifier,
     SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -107,7 +104,7 @@ def _as_list(value: Any) -> list[Any]:
     return [value]
 
 
-class OpenAireClient:
+class OpenAireClient(PaperClient):
     """OpenAIRE 欧盟开放科研基础设施搜索客户端。
 
     特点:
@@ -134,26 +131,6 @@ class OpenAireClient:
 
         self._client = SouWenHttpClient(base_url=_BASE_URL, headers=headers, source_name="openaire")
         self._limiter = TokenBucketLimiter(rate=_DEFAULT_RPS, burst=_DEFAULT_RPS)
-
-    # ------------------------------------------------------------------
-    # async context manager
-    # ------------------------------------------------------------------
-
-    async def __aenter__(self) -> OpenAireClient:
-        await self._client.__aenter__()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        await self._client.__aexit__(exc_type, exc_val, exc_tb)
-
-    # ------------------------------------------------------------------
-    # 内部工具
-    # ------------------------------------------------------------------
 
     async def close(self) -> None:
         await self._client.close()
@@ -361,10 +338,6 @@ class OpenAireClient:
         except Exception as exc:
             raise ParseError(f"解析 OpenAIRE result 失败: {exc}") from exc
 
-    # ------------------------------------------------------------------
-    # 公开方法
-    # ------------------------------------------------------------------
-
     async def search(
         self,
         query: str,
@@ -425,27 +398,6 @@ class OpenAireSearchProvider(ClientSearchProvider):
 
 async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
     return await client.search(request.query, size=limit)
-
-
-def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    results, total = getattr(response, "results", None), getattr(response, "total_results", None)
-    if (
-        getattr(response, "source", None) != "openaire"
-        or getattr(response, "page", None) != 1
-        or getattr(response, "per_page", None) != limit
-        or not isinstance(results, Sequence)
-        or isinstance(results, (str, bytes))
-        or len(results) > limit
-        or (total is not None and (reported_count(total) is None or total < len(results)))
-    ):
-        raise ValueError("invalid OpenAIRE response")
-    return SearchPage(
-        items=tuple(_item(item, rank) for rank, item in enumerate(results, 1)),
-        dropped_records=getattr(response, "dropped_records", 0),
-        page=PageInfo(limit=limit, total=total),
-        meta=SearchMeta(requested=("openaire",), succeeded=("openaire",)),
-        context=context,
-    )
 
 
 def _item(paper: Any, rank: int) -> SearchItem:
@@ -512,7 +464,7 @@ def _authors(paper: Any) -> tuple[str, ...]:
     return tuple(value for value in values if value is not None)
 
 
-_SPEC = ClientSearchSpec("openaire", "paper", _invoke, _project)
+_SPEC = ClientSearchSpec("openaire", "paper", _invoke, paper_page("openaire", _item))
 
 
 def build_provider(

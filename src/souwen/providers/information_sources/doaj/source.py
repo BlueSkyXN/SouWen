@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence, Mapping
+from collections.abc import Mapping
 from souwen.common_runtime.provider_support.exceptions import ParseError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.provider_support.rate_limiter import TokenBucketLimiter
@@ -22,15 +22,12 @@ from souwen.platform.provider_spec import (
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
-    PageInfo,
     Provenance,
-    RequestContext,
     SearchAttributes,
     SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -95,7 +92,7 @@ _RPS_WITH_KEY = 2.0
 _RPS_WITHOUT_KEY = 1.0
 
 
-class DoajClient:
+class DoajClient(PaperClient):
     """DOAJ 开放获取期刊文章搜索客户端。
 
     特点:
@@ -126,26 +123,6 @@ class DoajClient:
         )
         rps = _RPS_WITH_KEY if self.api_key else _RPS_WITHOUT_KEY
         self._limiter = TokenBucketLimiter(rate=rps, burst=rps)
-
-    # ------------------------------------------------------------------
-    # async context manager
-    # ------------------------------------------------------------------
-
-    async def __aenter__(self) -> DoajClient:
-        await self._client.__aenter__()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        await self._client.__aexit__(exc_type, exc_val, exc_tb)
-
-    # ------------------------------------------------------------------
-    # 内部工具
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _parse_result(item: dict[str, Any]) -> PaperResult:
@@ -282,10 +259,6 @@ class DoajClient:
         except Exception as exc:
             raise ParseError(f"解析 DOAJ result 失败: {exc}") from exc
 
-    # ------------------------------------------------------------------
-    # 公开方法
-    # ------------------------------------------------------------------
-
     async def search(
         self,
         query: str,
@@ -352,26 +325,6 @@ async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
     return await client.search(request.query, page_size=limit, page=1)
 
 
-def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    results, total = getattr(response, "results", None), getattr(response, "total_results", None)
-    if (
-        getattr(response, "source", None) != "doaj"
-        or getattr(response, "page", None) != 1
-        or getattr(response, "per_page", None) != limit
-        or not isinstance(results, Sequence)
-        or isinstance(results, (str, bytes))
-        or len(results) > limit
-        or (total is not None and (reported_count(total) is None or total < len(results)))
-    ):
-        raise ValueError("invalid DOAJ response")
-    return SearchPage(
-        items=tuple(_item(item, rank) for rank, item in enumerate(results, 1)),
-        page=PageInfo(limit=limit, total=total),
-        meta=SearchMeta(requested=("doaj",), succeeded=("doaj",)),
-        context=context,
-    )
-
-
 def _item(paper: Any, rank: int) -> SearchItem:
     identifier = getattr(paper, "raw", {}).get("doaj_id")
     if (
@@ -424,7 +377,7 @@ def _authors(paper: Any) -> tuple[str, ...]:
     return tuple(author for author in authors if author is not None)
 
 
-_SPEC = ClientSearchSpec("doaj", "paper", _invoke, _project)
+_SPEC = ClientSearchSpec("doaj", "paper", _invoke, paper_page("doaj", _item))
 
 
 def build_provider(

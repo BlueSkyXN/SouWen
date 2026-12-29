@@ -16,16 +16,13 @@ from souwen.platform.provider_spec import (
     ClientSearchSpec,
 )
 from souwen.platform.provider_spi import (
-    PageInfo,
     Provenance,
-    RequestContext,
     SearchAttributes,
     SearchIdentifier,
     SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -77,7 +74,7 @@ _BASE_URL = "https://api.openalex.org"
 _DEFAULT_RPS = 10.0
 
 
-class OpenAlexClient:
+class OpenAlexClient(PaperClient):
     """OpenAlex 论文搜索客户端。
 
     Attributes:
@@ -97,26 +94,6 @@ class OpenAlexClient:
         self.mailto: str | None = mailto or cfg.openalex_email
         self._client = SouWenHttpClient(base_url=_BASE_URL, source_name="openalex")
         self._limiter = TokenBucketLimiter(rate=_DEFAULT_RPS, burst=_DEFAULT_RPS)
-
-    # ------------------------------------------------------------------
-    # async context manager
-    # ------------------------------------------------------------------
-
-    async def __aenter__(self) -> OpenAlexClient:
-        await self._client.__aenter__()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        await self._client.__aexit__(exc_type, exc_val, exc_tb)
-
-    # ------------------------------------------------------------------
-    # 内部工具
-    # ------------------------------------------------------------------
 
     def _common_params(self) -> dict[str, str]:
         """构建公共请求参数。
@@ -210,10 +187,6 @@ class OpenAlexClient:
             )
         except Exception as exc:
             raise ParseError(f"解析 OpenAlex work 失败: {exc}") from exc
-
-    # ------------------------------------------------------------------
-    # 公开方法
-    # ------------------------------------------------------------------
 
     async def search(
         self,
@@ -327,33 +300,7 @@ def _existing_filters(request: SearchRequest) -> dict[str, str] | None:
     return filters or None
 
 
-def _to_search_page(response: Any, *, limit: int, context: RequestContext) -> SearchPage:
-    """Strictly transform existing ``SearchResponse`` / ``PaperResult`` data to canonical DTOs."""
-    if getattr(response, "source", None) != _PROVIDER_ID:
-        raise ValueError("unexpected existing response source")
-    results = getattr(response, "results", None)
-    total = getattr(response, "total_results", None)
-    response_page = getattr(response, "page", None)
-    response_limit = getattr(response, "per_page", None)
-    if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
-        raise ValueError("invalid existing search results")
-    if total is not None and (reported_count(total) is None or total < len(results)):
-        raise ValueError("invalid existing result total")
-    if response_page != 1 or response_limit != limit:
-        raise ValueError("existing page does not match canonical request")
-
-    items = tuple(
-        _to_search_item(paper, rank=index) for index, paper in enumerate(results, start=1)
-    )
-    return SearchPage(
-        items=items,
-        page=PageInfo(limit=limit, next_cursor=None, total=total),
-        meta=SearchMeta(requested=(_PROVIDER_ID,), succeeded=(_PROVIDER_ID,)),
-        context=context,
-    )
-
-
-def _to_search_item(paper: Any, *, rank: int) -> SearchItem:
+def _to_search_item(paper: Any, rank: int) -> SearchItem:
     """Map one normalized existing paper while retaining only canonical public metadata."""
     if getattr(paper, "source", None) != _PROVIDER_ID:
         raise ValueError("unexpected existing paper source")
@@ -482,12 +429,12 @@ async def _bridge_invoke(client: Any, request: SearchRequest, limit: int) -> Any
     )
 
 
-def _bridge_project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    return _to_search_page(response, limit=limit, context=context)
-
-
 _OPENALEX_BRIDGE_SPEC = ClientSearchSpec(
-    "openalex", "paper", _bridge_invoke, _bridge_project, accepts_filters=True
+    "openalex",
+    "paper",
+    _bridge_invoke,
+    paper_page("openalex", _to_search_item),
+    accepts_filters=True,
 )
 
 
