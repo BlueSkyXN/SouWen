@@ -77,16 +77,17 @@ def _fetch_failure(probe: dict, events: list[re.Match], has_archive_stages: bool
         "request failed: TimeoutError",
     ):
         reason = "client_timeout"
-    # 429 后可能重试。存档记录覆盖整个样本，源站状态只取唯一匹配最终响应的那次。
+    # 只有 429 会触发重试。入口限流不进抓取，即使只有一条 429 记录也可能来自首轮。
     final = [e for e in events if e["final"] == str(status)]
     archive = static = browser = "unknown"
-    if len(final) == 1:
+    if status != 429 and len(final) == 1:
         event = final[0]
         reason = event["reason"]
         static = int(event["static"]) or "unknown"
         browser = int(event["browser"]) or "unknown"
         if event["archive"] == "0":
             archive = "not_started"
+    # 任一次启动过存档查询，整笔样本就有存档活动。
     if has_archive_stages or any(e["archive"] == "1" for e in events):
         archive = "started"
     return {

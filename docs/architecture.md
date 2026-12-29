@@ -127,6 +127,8 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 
 抓取失败时，汇总的 `fetch_failures` 按固定样本编号分列服务最终状态 `final_http`、终止原因 `reason`、同一次请求最后观测到的静态与浏览器响应 `static_http`、`browser_http`，以及存档查询是否启动 `archive`。服务返回 403 不足以判定源站返回了 403。存档阶段有记录时标为 `started`，只有请求级记录明确未启动时才标为 `not_started`。旧报告缺少记录、无法唯一匹配或没有观测到响应时，相应字段保留 `unknown`。存档阶段的 `cancelled` 仅表示操作被取消。
 
+探针遇到 429 会重试一次。若最终仍为 429，服务入口限流可能让其中一次请求没有抓取记录，无法确认哪条记录属于末次请求。此时静态和浏览器状态均为 `unknown`。任一次有存档启动证据，整笔样本的 `archive` 就是 `started`，否则保留 `unknown`。
+
 推送、定时体检和版本发布均要求两组通过。未达标为 `FAIL`，WARP 回退直连为 `UNVERIFIED`。
 手动诊断时可以关闭 `require_pass`，保留上述结论并以警告结束。
 报告缺失或损坏、可用来源漏测、MCP 或浏览器验证失败、诊断程序错误始终会使任务失败。

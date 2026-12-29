@@ -314,3 +314,55 @@ def test_ambiguous_attempts_and_probe_timeout_never_invent_an_origin(tmp_path):
     row = failures["js[0]"]
     assert row["final_http"] == row["static_http"] == "unknown"
     assert row["reason"] == "client_timeout"
+
+
+@pytest.mark.parametrize(
+    "attempts,expected",
+    [
+        (["denied"], (403, 401, "unknown", "not_started")),
+        (["archive", "service"], (429, "unknown", "unknown", "started")),
+        (["static", "service"], (429, "unknown", "unknown", "unknown")),
+        (["service", "archive"], (429, "unknown", "unknown", "started")),
+        (["archive", "static"], (429, "unknown", "unknown", "started")),
+        (["archive", "denied"], (403, 401, "unknown", "started")),
+    ],
+)
+def test_fetch_retry_attributes_only_proven_final_stages(tmp_path, monkeypatch, attempts, expected):
+    from dataclasses import asdict
+    from hashlib import sha256
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    url = "https://sample.invalid/document"
+    key = sha256(url.encode()).hexdigest()[:12]
+    log = []
+    calls = []
+    waits = []
+
+    def respond(request, timeout):
+        kind = attempts[len(calls)]
+        calls.append(kind)
+        # 服务入口限流不会进入抓取处理器，因此没有这一次的阶段记录。
+        if kind != "service":
+            event = {
+                "denied": "403_policy_blocked_static401_browser0_archive0",
+                "archive": "429_rate_limited_static404_browser404_archive1",
+                "static": "429_rate_limited_static429_browser0_archive0",
+            }[kind]
+            log.append(f"archive_fetch key={key} stage=fetch result={event} ms=5")
+        code = 403 if kind == "denied" else 429
+        raise HTTPError(request.full_url, code, "", {"Retry-After": "1"}, BytesIO(b"{}"))
+
+    monkeypatch.setattr(census.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(census.time, "sleep", waits.append)
+    client = census.Client(
+        "http://testserver", edge_token=None, app_token=None, timeout=90, min_interval=0
+    )
+    probe = census.run_fetch_probe(client, url=url, provider=None, min_chars=500)
+    probe.label = "js[0]"
+    assert calls == attempts and waits == [1] * (len(attempts) - 1)
+    (tmp_path / "archive-stages.txt").write_text("\n".join(log), encoding="utf-8")
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [asdict(probe)]})
+    row = failures[probe.label]
+    assert (row["final_http"], row["static_http"], row["browser_http"], row["archive"]) == expected
+    assert row["reason"] == ("policy_blocked" if expected[0] == 403 else "rate_limited")
