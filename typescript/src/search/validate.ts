@@ -1,7 +1,7 @@
 import { SouWenError } from '../errors.js'
 import { FILTERS, hasInvalidOption } from '../options.js'
-import { getSearchProvider } from '../providers/index.js'
-import type { Domain, SearchFilters, SourceId } from '../types.js'
+import { defaultSearchOrder, getSearchProvider, SEARCH_SOURCE_IDS } from '../providers/index.js'
+import type { Domain, SearchFilters, SearchMatch, SearchPlan, SourceId } from '../types.js'
 
 /** 输入校验与归一化，对照 Python `SearchRequest` 的字段约束。 */
 
@@ -13,6 +13,7 @@ export const LIMIT_MAX = 100
 export const DEFAULT_LIMIT = 8
 
 export interface NormalizedSearchInput extends SearchFilters {
+  match: SearchMatch
   query: string
   domain: Domain
   limit: number
@@ -22,12 +23,9 @@ export interface NormalizedSearchInput extends SearchFilters {
   detailed: boolean
 }
 
-function normalizeFilters(raw: Record<string, unknown>, providers: readonly SourceId[] | null): SearchFilters {
+function normalizeFilters(raw: Record<string, unknown>): SearchFilters {
   const keys = FILTERS.filter(key => raw[key] !== undefined)
   if (!keys.length) return {}
-  if (!providers || providers.some(id => !keys.every(key => getSearchProvider(id)?.searchFilters?.includes(key)))) {
-    throw invalidRequest('Explicit providers must support every requested filter.')
-  }
   const { language, yearFrom, yearTo, openAccess, resourceType } = raw
   if (language !== undefined && (typeof language !== 'string' || !/^[a-zA-Z]{2}$/.test(language))) {
     throw invalidRequest('language must be a two-letter code')
@@ -71,6 +69,10 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
 
   // 详细模式可从点名源推断领域。没有实现通用网页搜索时不能替调用者改为论文搜索。
   let domain = raw['domain']
+  const match = raw.match === undefined ? 'text' : raw.match
+  if (match === 'arxiv') throw unsupportedCapability('arXiv is not implemented by this build')
+  if (match !== 'text' && match !== 'doi' && match !== 'rfc') throw invalidRequest('unknown match mode')
+  if (domain === undefined && match !== 'text') domain = 'paper'
   if (detailed && domain === undefined && Array.isArray(raw.providers) && typeof raw.providers[0] === 'string') {
     domain = getSearchProvider(raw.providers[0])?.domains[0]
     if (!domain) throw unsupportedCapability('source is not implemented by this build')
@@ -91,9 +93,21 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
   if (Array.from(queryRaw).length > QUERY_MAX_CODE_POINTS) {
     throw invalidRequest(`query must be at most ${QUERY_MAX_CODE_POINTS} code points`)
   }
-  const query = queryRaw.trim()
+  let query = queryRaw.trim()
   if (query === '') {
     throw invalidRequest('query must not be blank')
+  }
+  if (match === 'rfc') {
+    const value = /^(?:rfc[ -]?)?([0-9]{1,6})$/i.exec(query)
+    if (!value || !Number(value[1])) throw invalidRequest('expected a single RFC number')
+    query = 'rfc' + Number(value[1])
+  }
+  if (match === 'doi') {
+    query = query.replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/i, '')
+    if (!/^10\.[0-9]{4,9}\/[^\s\\\x00-\x1f\x7f]+$/.test(query)
+      || Array.from(query).length > 500 || query.split('/').some(s => !s || s === '.' || s === '..')) {
+      throw invalidRequest('expected a single DOI')
+    }
   }
 
   // limit：1–100 的整数，默认 8。
@@ -136,5 +150,38 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
     throw invalidRequest('signal must be an AbortSignal')
   }
 
-  return { query, domain: normalizedDomain, limit, providers, signal, detailed, ...normalizeFilters(raw, providers) }
+  const filters = normalizeFilters(raw)
+  if ((match !== 'text' && domain !== 'paper') ||
+      (Object.keys(filters).length && (domain !== 'paper' || match !== 'text'))) {
+    throw invalidRequest('filters require paper text search')
+  }
+  return { query, domain: normalizedDomain, match, limit, providers, signal, detailed, ...filters }
+}
+
+/** 预览和执行都按同一声明选源，点名时一个条件不支持就拒绝整条查询。 */
+export function resolveSearch(input: NormalizedSearchInput) {
+  const { domain, match, limit, providers } = input
+  const keys = FILTERS.filter(key => input[key] !== undefined)
+  const filters = Object.fromEntries(keys.map(key => [key, input[key]]))
+  const excluded: SearchPlan['excluded'] = {}
+  const defaults = defaultSearchOrder(domain)
+  const candidates = providers ? providers.map(id => {
+    const source = getSearchProvider(id)
+    if (!source) throw unsupportedCapability('source is not implemented by this build')
+    if (!source.domains.includes(domain)) throw invalidRequest('source does not serve the requested domain')
+    return source
+  }) : defaults.concat(SEARCH_SOURCE_IDS.map(id => getSearchProvider(id)!)
+    .filter(source => source.optInOnly && source.domains.includes(domain)
+      && !defaults.some(item => item.id === source.id)))
+  const selections = candidates.filter(source => {
+    const { id } = source
+    if (match !== 'text' && !source.searchMatches?.includes(match)) excluded[id] = 'unsupported_match'
+    else if (!keys.every(k => source.searchFilters?.includes(k))) excluded[id] = 'unsupported_filter'
+    else if (!providers && source.optInOnly && match === 'text') excluded[id] = 'not_default'
+    else return true
+    if (providers) throw invalidRequest('source cannot satisfy the requested conditions')
+    return false
+  })
+  const plan: SearchPlan = { domain, match, limit, filters, eligible: selections.map(s => s.id), excluded }
+  return { plan, selections }
 }

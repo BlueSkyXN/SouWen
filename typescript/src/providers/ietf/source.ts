@@ -45,6 +45,7 @@ function project(row: unknown, index: number): ProviderItem {
 
 export const ietfProvider: SearchProviderDeclaration = {
   id: 'ietf',
+  searchMatches: ['rfc'],
   domains: ['paper'],
   defaultPriority: 3,
   optInOnly: true,

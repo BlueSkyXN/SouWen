@@ -1,7 +1,77 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { SouWen, type SearchInput } from 'souwen'
 import { assertRejectsCode, fixtureTransport, jsonReply, loadSearchCases } from './helpers.js'
+
+const queryCases = JSON.parse(readFileSync(join(__dirname, '../../tests/fixtures/parity/search/query.json'), 'utf8'))
+
+test('planning checks source capabilities locally, exact lookup verifies the returned identifier', async () => {
+  const { doi, rfc } = queryCases
+  const calls: URL[] = []
+  const client = new SouWen({ apiTransport: async ({ provider, url }) => {
+    calls.push(new URL(url))
+    return jsonReply(provider === 'ietf' ? rfc.response : doi[provider])
+  } })
+  assert.deepEqual(client.capabilities.searchMatches.ietf, ['rfc'])
+  assert.deepEqual(client.explain({ query: rfc.query, match: 'rfc' }).eligible, ['ietf'])
+  assert.deepEqual(client.explain({ query: doi.query, match: 'doi' }).eligible, ['crossref', 'openalex'])
+  assert.throws(() => client.explain({ query: 'q', match: 'doi' }))
+  assert.throws(() => client.explain({ query: doi.query, match: 'doi', openAccess: true }))
+  assert.throws(() => client.explain({ query: rfc.query, match: 'rfc', providers: ['crossref'] }))
+  assert.equal(calls.length, 0)
+  const result = await client.search({ query: doi.query, match: 'doi', detailed: true })
+  assert.equal(result.items[0]?.id, doi.id)
+  assert.deepEqual(result.items[0]?.sources, ['crossref', 'openalex'])
+  assert.equal(result.items[0]?.fieldSources.year, 'openalex')
+  assert.equal(result.stats.duplicates, 1)
+  assert.deepEqual(calls.map(u => u.pathname).sort(), ['/works/10.1234/Optics', '/works/https://doi.org/10.1234/Optics'])
+  const doc = await client.search({ query: rfc.query, match: 'rfc' })
+  assert.equal(doc.items[0]?.id, rfc.id)
+  assert.equal(calls.at(-1)?.searchParams.get('name'), 'rfc8200')
+  await assertRejectsCode(client.search({ query: 'RFC 123', match: 'rfc' }), 'invalid_upstream_response')
+  await assertRejectsCode(client.search({ query: '10.1234/wrong', match: 'doi', providers: ['crossref'] }), 'invalid_upstream_response')
+})
+
+test('automatic filters verify missing and conflicting fields before merging', async () => {
+  const { filtered } = queryCases
+  const calls: string[] = []
+  const client = new SouWen({ apiTransport: async ({ provider }) => {
+    calls.push(provider)
+    return jsonReply(filtered.response)
+  } })
+  const input = { query: filtered.query, domain: 'paper', language: 'EN', openAccess: false, yearFrom: 2020, detailed: true } as const
+  const plan = client.explain(input)
+  assert.equal(plan.excluded.crossref, 'unsupported_filter')
+  assert.deepEqual(plan.eligible, ['openalex'])
+  assert.deepEqual(plan.filters, { language: 'en', openAccess: false, yearFrom: 2020 })
+  assert.equal(calls.length, 0)
+  const result = await client.search(input)
+  assert.deepEqual(calls, plan.eligible)
+  assert.deepEqual(result.items.map(x => x.title), filtered.titles)
+  assert.equal(result.stats.received, 1)
+  assert.equal(result.counts[0]?.matched, 5)
+  assert.deepEqual(Object.fromEntries(result.messages.map(m => [m.code, m.count])), filtered.counts)
+})
+
+test('precise lookup distinguishes a valid miss from a partial failure', async () => {
+  const client = new SouWen({ apiTransport: async ({provider, url}) => {
+    if (url.endsWith('unseen')) return jsonReply({}, 404)
+    if (provider === 'openalex') return jsonReply({}, 429, { 'retry-after': '20' })
+    return jsonReply(queryCases.doi.crossref)
+  } })
+  const result = await client.search({ query: 'doi:10.1234/OPTICS', match: 'doi', detailed: true })
+  assert.equal(result.meta.partial, true)
+  assert.equal(result.meta.failed[0]?.code, 'rate_limited')
+  assert.equal(result.items[0]?.id, queryCases.doi.id)
+  const empty = await client.search({ query: '10.1234/unseen', match: 'doi', providers: ['crossref'], detailed: true })
+  assert.deepEqual(empty.items, [])
+  assert.deepEqual(empty.messages.map(m => m.code), ['no_results'])
+  for (const invalid of ['10.1234/', '10.1234/../x', '10.1234/extra words']) {
+    assert.throws(() => client.explain({ query: invalid, match: 'doi' }))
+  }
+})
 
 test('compact search ignores host context without dropping filters or spelling errors', async () => {
   const urls: URL[] = []
@@ -56,7 +126,7 @@ test('filters are validated before dispatch and map to the selected source', asy
   assert.ok(client.capabilities.searchFilters.openalex?.includes('language'))
   for (const bad of [
     { yearFrom: 2025, yearTo: 2020 }, { language: 'English' }, { openAccess: 1 },
-    { providers: ['openalex', 'crossref'], language: 'en' }, { language: 'en', providers: undefined },
+    { providers: ['openalex', 'crossref'], language: 'en' }, { language: 'en', providers: undefined, domain: 'code' },
     { yearFrom: 0 }, { resourceType: 'article,is_oa:true' }, { detailed: 'true' },
     { limit: 51 }, { cursor: 'unimplemented' },
   ]) await assertRejectsCode(client.search({ ...input, ...bad } as SearchInput), 'invalid_request')

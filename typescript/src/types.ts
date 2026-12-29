@@ -3,11 +3,21 @@
  * 只公开稳定字段，不透传上游原始对象。
  */
 
-/** 可用的结构化搜索来源。IETF 只在调用方点名时执行。 */
+/** 普通论文检索不调用 IETF，指定来源或 RFC 模式才会查询。 */
 export type SourceId = 'crossref' | 'openalex' | 'ietf' | 'github'
 
 /** 首批领域。通用网页搜索源尚未移植，禁止把 `paper` 当作默认领域。 */
 export type Domain = 'paper' | 'code'
+export type SearchMatch = 'text' | 'doi' | 'rfc'
+
+export interface SearchPlan {
+  domain: Domain
+  match: SearchMatch
+  filters: SearchFilters
+  limit: number
+  eligible: SourceId[]
+  excluded: Partial<Record<SourceId, 'unsupported_match' | 'unsupported_filter' | 'not_default'>>
+}
 
 export interface SearchFilters {
   language?: string
@@ -18,6 +28,7 @@ export interface SearchFilters {
 }
 
 export interface SearchInput extends SearchFilters {
+  match?: SearchMatch
   /** 检索文本；先检查原始长度（1–4096 个码点）再去除首尾空白，空白文本拒绝。 */
   query: string
   /** 显式必填；未实现的领域返回 `unsupported_capability`。 */
@@ -32,16 +43,20 @@ export interface SearchInput extends SearchFilters {
   signal?: AbortSignal
 }
 
+export type IdentifierInput = Omit<SearchInput, 'domain'> & { match: 'doi' | 'rfc', domain?: 'paper' }
 export type DetailedSearchInput = { detailed: true } & (
-  SearchInput | (Omit<SearchInput, 'domain'> & { providers: readonly SourceId[] })
+  SearchInput | IdentifierInput | (Omit<SearchInput, 'domain'> & { providers: readonly SourceId[] })
 )
 
 export interface Message {
   code: 'partial_results' | 'early_stop' | 'more_matches' | 'result_limit' | 'no_results'
     | 'incomplete_results' | 'records_dropped'
+    | 'filter_mismatch' | 'filter_unverified'
     | 'archive_snapshot' | 'low_quality' | 'source_truncated' | 'more_content'
   level: 'info' | 'warning'
   message: string
+  provider?: SourceId
+  count?: number
 }
 
 export interface RepositoryMetadata {

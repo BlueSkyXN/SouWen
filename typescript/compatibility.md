@@ -27,7 +27,8 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 | 行为 | Python SDK、HTTP 和 CLI | Node.js SDK |
 |---|---|---|
 | 选择结果 | SDK 直接返回详细结果，HTTP 用 `detailed`，CLI 用 `--detailed` | `detailed: true` 选择详细返回类型。常规搜索仍要求领域且上限为 100 |
-| 搜索与筛选 | 详细模式 1–50 条。点名时推断领域，未点名默认 `web` | 同一上限，点名时可推断领域，未点名时必须指定已实现的领域 |
+| 关键词与筛选 | 详细模式 1–50 条。点名时推断领域，未点名默认 `web`。论文条件可自动选源，逐条核验 | 同一上限，点名时可推断领域，未点名时必须指定已实现的领域。筛选和预览使用 camelCase |
+| 精确查询 | `match` 为 `doi`、`rfc` 或 `arxiv` 时走论文领域并核对编号 | 只支持 DOI（Crossref、OpenAlex）和 RFC（IETF）。查询计划和结果对照[共享样本](../tests/fixtures/parity/search/query.json) |
 | 统计 | 详细搜索提供逐源命中量和本次合并统计。CLI 和 Python 可另查收录量 | 详细搜索使用同一统计口径，未实现独立的全库统计调用 |
 | 抓取 | 可复用同一实例内的缓存，标注历史快照和上游截断 | 仅支持内置静态抓取，`meta.cached`、`meta.archived` 恒为假。超过响应大小限制会报错 |
 | 指定 `builtin-fetch` 的目标站响应 | 206、带 `Content-Range` 的 200、404 和空正文归为无效响应。401、403 归为策略拒绝，5xx 可重试 | 对照[同一组失败样本](../tests/fixtures/parity/fetch/rejected.json)检查错误码、来源和重试标记。下表中的搜索 API 状态处理只适用于搜索请求 |
@@ -49,7 +50,7 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 | 场景 | 支持范围与取舍 | 复查入口 |
 |---|---|---|
 | OpenAlex | 默认论文第二源，支持无 DOI 的 OpenAlex 标识、倒排摘要、作者与年份。`results` 必须是数组，允许空数组。单页超过 200 条或异常展开的摘要会被拒绝，避免不受限的归并和内存开销 | [共享样本](../tests/fixtures/parity/search/openalex-cases.json) |
-| IETF | 只在点名时执行。按 RFC 编号、草案名或标题构造请求。有效 RFC 和草案的 `metadata.openAccess` 为 `true`，表示文档公开可读，具体许可需查原文。未知修订号回退文档页，忽略不可信的上游直链 | [共享样本](../tests/fixtures/parity/search/ietf-cases.json) |
+| IETF | 点名或明确指定 RFC 匹配时执行。按 RFC 编号、草案名或标题构造请求。有效 RFC 和草案的 `metadata.openAccess` 为 `true`，表示文档公开可读，具体许可需查原文。未知修订号回退文档页，忽略不可信的上游直链 | [共享样本](../tests/fixtures/parity/search/ietf-cases.json) |
 | GitHub | 搜仓库，保留中文多词扩展和普通多词初查无结果时的一次补查。仅在 `incomplete_results` 明确为假时采用总数。凭据型链接被过滤 | [共享样本](../tests/fixtures/parity/search/github-cases.json) |
 | 归并与回退 | 复用 Python 的 DOI 冲突优先规则、标识符补齐和 RRF 排序。仅默认选源允许提前收齐，点名多源等待全部或到期。限流从收到响应开始，普通失败连续三次后延后 600 秒 | [调度测试](test/multi.test.ts)、[归并代码](src/search/merge.ts) |
 | 静态正文 | 需要显式开启，公开目标逐跳复核并绑定 IP。按 Unicode 码点续读，每次重新请求，不复用 Python 的多出口和缓存。纯文本在详细模式下先去掉首尾空白，普通模式保留原始偏移。HTML 解析器不同，段落空白可能不同 | [连接、正文与分页测试](test/fetch.test.ts)。站点或宿主环境变化时应另做实测 |
@@ -61,7 +62,7 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 |---|---|---|
 | 空摘要 | Python 的空字符串在公开返回中用 `null` 表示。Python 对照层只对该字段作这一转换 | 缺摘要样本。变更空值契约时同时复核两端、声明和调用者 |
 | 展示文本 | Python 只移除几种摘要 JATS 标签。TS 另将题名、作者和摘要的常见标记转为文本，忽略注释、脚本和样式内容，拒绝可识别的标记型 DOI。调用方仍须按文本渲染 | [文本用例](test/crossref.test.ts)。增加标记格式、出现科学表达式误判时补样本 |
-| 重定向和重试 | Python 传输可跟随跳转、按配置重试。TS 只访问预定接口，3xx 返回 `invalid_upstream_response`，不自动重试传输错误。GitHub 的二次检索只由空结果触发。404 沿用 Python 的继续解析策略 | [默认传输测试](test/transport.test.ts)及客户端状态码测试。改变网络策略前评估宿主预算和来源响应 |
+| 重定向和重试 | Python 传输可跟随跳转、按配置重试。TS 只访问预定接口，3xx 返回 `invalid_upstream_response`，不自动重试传输错误。GitHub 的二次检索只由空结果触发。DOI 详情的 404 表示未找到，其他搜索的 404 沿用 Python 的继续解析策略 | [默认传输测试](test/transport.test.ts)及客户端状态码测试。改变网络策略前评估宿主预算和来源响应 |
 | 响应格式与大小 | TS 接受 JSON 媒体类型，解压后上限为 4 MiB，分别以 `unsupported_media_type` 和 `payload_too_large` 区分。默认传输在读取时限制，注入传输也须限制字节数和释放连接 | 默认传输覆盖恰好 4 MiB 及超出 1 字节，客户端覆盖注入传输。按实际来源和平台上限复查 |
 | 身份与错误 | 无 `mailto` 参数时两端使用 `SouWen/1.0`。TS 不读取 Python 配置。401/403 对外归为 `provider_unavailable`，Python 单源可报 `invalid_config`。宿主可用 `SouWenError` 报告策略拒绝等分类 | 共享请求、传输测试与客户端测试。增加认证来源、配置或错误分类时复核 |
 | 截止、取消与健康状态 | TS 默认总预算 25 秒、单源 10 秒。用户取消返回 `cancelled`，不更新健康状态。单源到期返回 `deadline_exceeded`，传输晚到的成功和失败均忽略。宿主负责执行实际 HTTP 中止 | [调度测试](test/scheduling.test.ts)和传输测试。新增并发来源时复测提前收齐、部分成功和取消 |

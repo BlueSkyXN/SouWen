@@ -106,7 +106,7 @@ function abstract(value: unknown): string {
 function metadata(work: Record<string, unknown>): ProviderItem['metadata'] {
   if (work.type != null) text(work.type, 64)
   const citationCount = integer(work.cited_by_count)
-  const access = work.open_access === undefined ? undefined : requireRecord(work.open_access).is_oa
+  const access = work.open_access == null ? undefined : requireRecord(work.open_access).is_oa
   const pdf = requireRecord(work.best_oa_location || {}).pdf_url
   if (pdf != null) text(pdf)
   const source = requireRecord(work.primary_location || {}).source
@@ -153,12 +153,17 @@ function project(row: unknown, index: number): ProviderItem {
 
 export const openalexProvider: SearchProviderDeclaration = {
   id: 'openalex',
+  searchMatches: ['doi'],
   domains: ['paper'],
   defaultPriority: 2,
   optInOnly: false,
   reportsTotals: true,
   searchFilters: ['language', 'yearFrom', 'yearTo', 'openAccess', 'resourceType'],
-  buildRequest({ query, limit, language, yearFrom, yearTo, openAccess, resourceType }) {
+  buildRequest({ query, limit, match, language, yearFrom, yearTo, openAccess, resourceType }) {
+    if (match === 'doi') {
+      const id = query.split('/').map(encodeURIComponent).join('/')
+      return { url: `https://api.openalex.org/works/https://doi.org/${id}`, headers: {}, mediaType: 'json' }
+    }
     const params = new URLSearchParams({ search: query, page: '1', per_page: String(Math.min(limit, MAX_PAGE)) })
     const filters = []
     if (yearFrom !== undefined) filters.push('from_publication_date:' + String(yearFrom).padStart(4, '0') + '-01-01')
@@ -169,7 +174,8 @@ export const openalexProvider: SearchProviderDeclaration = {
     if (filters.length) params.set('filter', filters.join(','))
     return { url: `https://api.openalex.org/works?${params}`, headers: {}, mediaType: 'json' }
   },
-  parseReply(reply) {
+  parseReply(reply, _limit, _query, match) {
+    if (match === 'doi') return { items: [project(jsonObject(reply), 0)], total: null, totalRelation: null }
     const { results, meta = {} } = jsonObject(reply)
     const total = reportedCount(requireRecord(meta).count)
     if (!Array.isArray(results) || results.length > MAX_PAGE || (total !== null && total < results.length)) {

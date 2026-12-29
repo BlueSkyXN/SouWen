@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import { SouWenError } from './errors.js'
 import { fetchPublicPage } from './fetch/index.js'
 import { getSearchProvider, SEARCH_SOURCE_IDS } from './providers/index.js'
+import { resolveSearch, normalizeSearchInput } from './search/validate.js'
 import {
   createProviderHealthState,
   DEFAULT_MAX_BYTES,
@@ -20,6 +21,9 @@ import type {
   FetchInput,
   FetchPage,
   HtmlExtractor,
+  IdentifierInput,
+  SearchMatch,
+  SearchPlan,
   SearchFilters,
   SearchInput,
   SearchResult,
@@ -87,19 +91,27 @@ export class SouWen {
     search: readonly SourceId[]
     fetch: readonly string[]
     searchFilters: Readonly<Partial<Record<SourceId, readonly (keyof SearchFilters)[]>>>
+    searchMatches: Readonly<Partial<Record<SourceId, readonly SearchMatch[]>>>
   } {
     return {
       search: [...SEARCH_SOURCE_IDS],
       fetch: this.allowPublicFetch ? ['builtin-fetch'] : [],
+      searchMatches: Object.fromEntries(SEARCH_SOURCE_IDS.map(id => [
+        id, [...(getSearchProvider(id)?.searchMatches ?? [])],
+      ])),
       searchFilters: Object.fromEntries(SEARCH_SOURCE_IDS.map(id => [
         id, [...(getSearchProvider(id)?.searchFilters ?? [])],
       ])),
     }
   }
 
+  explain(input: DetailedSearchInput | SearchInput | IdentifierInput): SearchPlan {
+    return resolveSearch(normalizeSearchInput(input)).plan
+  }
+
   async search(input: DetailedSearchInput): Promise<DetailedSearchResult>
-  async search(input: SearchInput): Promise<SearchResult>
-  async search(input: SearchInput | DetailedSearchInput): Promise<SearchResult> {
+  async search(input: SearchInput | IdentifierInput): Promise<SearchResult>
+  async search(input: SearchInput | DetailedSearchInput | IdentifierInput): Promise<SearchResult> {
     // performance.now() 是单调毫秒时钟：调度与限流状态不受系统时间回拨影响。
     const config: SearchRunConfig & { state: ProviderHealthState } = {
       budgetMs: this.budgetMs,

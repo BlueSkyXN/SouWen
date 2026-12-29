@@ -51,7 +51,7 @@ CommonJS 写法为 `const { SouWen, SouWenError } = require('souwen')`。两个�
 |---|---|---|
 | 论文 | `domain: 'paper'` | 默认 Crossref、OpenAlex，按标识符去重，综合排名后截取 |
 | 指定论文源 | `domain: 'paper', providers: ['crossref']` | 仅请求点名来源 |
-| RFC 和互联网草案 | `domain: 'paper', providers: ['ietf']` | 仅在点名时查询 IETF Datatracker |
+| RFC 和互联网草案 | `domain: 'paper', providers: ['ietf']` | 点名来源或明确指定 RFC 匹配时查询 IETF Datatracker |
 | 代码仓库 | `domain: 'code'` | GitHub 仓库检索。中文普通多词会扩展搜索范围，英文普通多词首查为空时最多补查一次 |
 
 - 常规模式下 `domain` 必填。`query` 在去除首尾空白前最多 4096 个 Unicode 码点。`limit` 默认为 8，取值 1–100。显式来源需非空、无重复、与领域一致。未知来源在请求前整体拒绝。
@@ -79,7 +79,16 @@ for (const hit of result.items) {
 
 `stats.received` 是各来源本页解析出的条数之和。`duplicates` 是合并掉的重复数，`unique` 是去重后条数，`omitted` 是超出交付上限的条数，`returned` 是实际返回的条数。另查 `counts` 中各来源报告的命中量。收到 `more_matches` 表示来源报告的命中量超过了本页条数，收到 `result_limit` 表示本次已取得的去重记录还有一部分超出返回上限。
 
-查看 `client.capabilities.searchFilters` 获取支持的条件。当前可以给 `providers: ['openalex']` 添加 `language: 'en'`、`yearFrom: 2020`、`yearTo: 2025`、`openAccess: false` 或 `resourceType: 'article'`。需要显式指定支持全部条件的来源。无法兑现的筛选会在请求前报错。
+查看 `client.capabilities.searchFilters` 获取支持的条件。当前可以给 `providers: ['openalex']` 添加 `language: 'en'`、`yearFrom: 2020`、`yearTo: 2025`、`openAccess: false` 或 `resourceType: 'article'`。也可以只给 `domain: 'paper'` 和筛选条件，自动选择支持全部条件的来源。手动点名时所有来源都要支持全部条件。详细消息 `filter_mismatch` 和 `filter_unverified` 的 `provider` 与 `count` 标明每个来源因条件冲突或缺少依据被排除的记录数。
+
+当前源码还提供同步的 `client.explain(input)` 和 `client.capabilities.searchMatches`。预览只查看本地能力，不请求上游。查单个 DOI 或 RFC 时可省略领域，保留默认的关键词模式时仍须按原规则选择领域。精确查询不能与文献筛选混用。
+
+```ts
+const lookup = { query: 'RFC 8200', match: 'rfc', detailed: true } as const
+console.log(client.explain(lookup).eligible)
+const document = await client.search(lookup)
+console.log(document.items[0]?.identifiers)
+```
 
 普通搜索和抓取会忽略宿主通过变量附带的上下文，如 `requestId`、`traceId` 和 `metadata`。详细模式拒绝未声明的字段。直接写 TypeScript 对象字面量时仍只传已声明的选项。两种模式都要求数字、布尔值使用原生类型，筛选字段使用 camelCase。把 HTTP 的 `open_access` 传给 Node 或把 `yearFrom` 写成 `yearForm` 都会在请求前报错。
 

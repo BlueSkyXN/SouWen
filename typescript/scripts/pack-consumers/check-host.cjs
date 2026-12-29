@@ -5,6 +5,17 @@ const { assertDetailedCase, assertRequestMatches, loadParityCase } = require('./
 module.exports = async function checkHost({ SouWen, SouWenError, createFetchTransport }, optional) {
   await assertDetailedCase(SouWen)
   console.log('detailed search parity: OK')
+  const { rfc } = loadParityCase('query.json')
+  const lookups = []
+  const lookup = new SouWen({ apiTransport: async ({ url }) => {
+    lookups.push(new URL(url).searchParams.get('name'))
+    return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(rfc.response)) }
+  } })
+  const exact = { query: rfc.query, match: 'rfc', detailed: true }
+  assert.deepEqual(lookup.explain(exact).eligible, ['ietf'])
+  assert.deepEqual(lookups, [])
+  assert.equal((await lookup.search(exact)).items[0].id, rfc.id)
+  assert.deepEqual(lookups, ['rfc8200'])
   // 导入独立入口无需安装增强库；只有调用所选工厂时才报告缺失能力。
   const unavailable = error => error instanceof SouWenError && error.code === 'unsupported_capability'
   assert.equal(typeof optional.createProxyTransport, 'function')

@@ -260,7 +260,7 @@ function project(draft: CrossrefDraft, rank: number): ProviderItem {
 }
 
 /** Python CrossrefClient.search/_project 的镜像。 */
-function parseReply(reply: ApiReply, limit: number): ProviderPage {
+function parseReply(reply: ApiReply, limit: number, exact: boolean): ProviderPage {
   let data: unknown
   try {
     data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(reply.body)) as unknown
@@ -271,8 +271,8 @@ function parseReply(reply: ApiReply, limit: number): ProviderPage {
   const message = data['message']
   if (!isPlainObject(message)) throw new InvalidUpstreamError('crossref message is not an object')
 
-  const total = normalizeTotal(message['total-results'])
-  const rawItems = message['items']
+  const total = exact ? null : normalizeTotal(message['total-results'])
+  const rawItems = exact ? [message] : message['items']
   if (!Array.isArray(rawItems)) {
     throw new InvalidUpstreamError('crossref items is not a list')
   }
@@ -295,24 +295,27 @@ function normalizeTotal(value: unknown): number | null {
 
 export const crossrefProvider: SearchProviderDeclaration = {
   id: 'crossref',
+  searchMatches: ['doi'],
   domains: ['paper'],
   // census paper 默认顺序（huggingface 之后）在 TS 已实现集合中的第 1 位。
   defaultPriority: 1,
   optInOnly: false,
   reportsTotals: true,
-  buildRequest({ query, limit }: ProviderQueryInput): ApiRequestSpec {
+  buildRequest({ query, limit, match }: ProviderQueryInput): ApiRequestSpec {
     // Python: query、rows=min(rows, 1000)、offset=0；无 mailto 配置时不附加。
     const params = new URLSearchParams()
     params.set('query', query)
     params.set('rows', String(Math.min(limit, CROSSREF_MAX_ROWS)))
     params.set('offset', '0')
     return {
-      url: `${CROSSREF_ORIGIN}/works?${params.toString()}`,
+      url: match === 'doi'
+        ? `${CROSSREF_ORIGIN}/works/${query.split('/').map(encodeURIComponent).join('/')}`
+        : `${CROSSREF_ORIGIN}/works?${params.toString()}`,
       headers: { 'user-agent': USER_AGENT },
       mediaType: 'json',
     }
   },
-  parseReply(reply: ApiReply, limit: number): ProviderPage {
-    return parseReply(reply, limit)
+  parseReply(reply, limit, _query, match): ProviderPage {
+    return parseReply(reply, limit, match === 'doi')
   },
 }
