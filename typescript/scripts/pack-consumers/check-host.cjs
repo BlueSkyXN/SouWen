@@ -5,7 +5,7 @@ const { assertDetailedCase, assertRequestMatches, loadParityCase } = require('./
 module.exports = async function checkHost({ SouWen, SouWenError, createFetchTransport }, optional) {
   await assertDetailedCase(SouWen)
   console.log('detailed search parity: OK')
-  const { rfc } = loadParityCase('query.json')
+  const { doi, rfc } = loadParityCase('query.json')
   const lookups = []
   const lookup = new SouWen({ apiTransport: async ({ url }) => {
     lookups.push(new URL(url).searchParams.get('name'))
@@ -16,6 +16,30 @@ module.exports = async function checkHost({ SouWen, SouWenError, createFetchTran
   assert.deepEqual(lookups, [])
   assert.equal((await lookup.search(exact)).items[0].id, rfc.id)
   assert.deepEqual(lookups, ['rfc8200'])
+  // 两种安装入口都经过默认传输，只在最后一步用离线响应代替网络。
+  const originalFetch = globalThis.fetch
+  try {
+    const client = new SouWen()
+    for (const [provider, url] of [
+      ['crossref', 'https://api.crossref.org/works/10.1234/Optics'],
+      ['openalex', 'https://api.openalex.org/works/https://doi.org/10.1234/Optics'],
+    ]) {
+      const requests = []
+      globalThis.fetch = async target => {
+        requests.push(target)
+        return Response.json(doi[provider])
+      }
+      for (const query of ['10.1234/Optics', doi.query]) {
+        const input = { query, match: 'doi', providers: [provider] }
+        assert.deepEqual(client.explain(input).eligible, [provider])
+        assert.equal((await client.search(input)).items[0].id, doi.id)
+      }
+      assert.deepEqual(requests, [url, url])
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  console.log('default DOI transport: OK')
   // 导入独立入口无需安装增强库；只有调用所选工厂时才报告缺失能力。
   const unavailable = error => error instanceof SouWenError && error.code === 'unsupported_capability'
   assert.equal(typeof optional.createProxyTransport, 'function')

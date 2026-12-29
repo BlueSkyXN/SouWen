@@ -6,6 +6,12 @@ export function doiFromLink(value: string): string | undefined {
   return link ? decodeURIComponent(link[1]!) : undefined
 }
 
+/** 校验已解码的单个查询编号。裸 DOI 中的百分号按字面保留。 */
+export function validDoiQuery(value: string): boolean {
+  return /^10\.[0-9]{4,9}\/[^\s\\\x00-\x1f\x7f]+$/.test(value)
+    && Array.from(value).length <= 500 && !value.split('/').some(s => !s || s === '.' || s === '..')
+}
+
 /** 从裸编号生成链接。字面百分号必须在问号和井号之前转义。 */
 export function doiUrl(doi: string): string {
   return 'https://doi.org/' + doi.replaceAll('%', '%25').replaceAll('?', '%3F').replaceAll('#', '%23')

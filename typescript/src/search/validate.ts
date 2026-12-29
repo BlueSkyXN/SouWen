@@ -1,7 +1,7 @@
 import { SouWenError } from '../errors.js'
 import { FILTERS, hasInvalidOption } from '../options.js'
 import { defaultSearchOrder, getSearchProvider, SEARCH_SOURCE_IDS } from '../providers/index.js'
-import { doiFromLink } from '../providers/text.js'
+import { doiFromLink, validDoiQuery } from '../providers/text.js'
 import type { Domain, SearchFilters, SearchMatch, SearchPlan, SourceId } from '../types.js'
 
 /** 输入校验与归一化，对照 Python `SearchRequest` 的字段约束。 */
@@ -109,10 +109,7 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
     } catch {
       throw invalidRequest('invalid percent encoding in DOI link')
     }
-    if (!/^10\.[0-9]{4,9}\/[^\s\\\x00-\x1f\x7f]+$/.test(query)
-      || Array.from(query).length > 500 || query.split('/').some(s => !s || s === '.' || s === '..')) {
-      throw invalidRequest('expected a single DOI')
-    }
+    if (!validDoiQuery(query)) throw invalidRequest('expected a single DOI')
   }
 
   // limit：1–100 的整数，默认 8。
