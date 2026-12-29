@@ -53,24 +53,85 @@ def _report(folder: Path, mode: str, queries: dict) -> dict:
     return report
 
 
-def _archive_stages(folder: Path, fetch: dict) -> dict[str, list[dict]]:
-    """按已核对的样本归集存档阶段。此前的报告没有阶段文件。"""
+_ARCHIVE_RESULTS = frozenset(
+    """content empty cancelled SourceUnavailableError RateLimitError HTTPStatusError ValueError
+    JSONDecodeError TimeoutError TimeoutException ConnectTimeout ReadTimeout WriteTimeout PoolTimeout
+    NetworkError ConnectError ReadError WriteError RemoteProtocolError ProxyError""".split()
+)
+
+
+def _fetch_failure(probe: dict, events: list[re.Match], has_archive_stages: bool) -> dict:
+    status = probe.get("http_status")
+    if type(status) is not int or not 100 <= status <= 599:
+        status = "unknown"
+    reason = {
+        200: "invalid_content",
+        401: "unauthorized",
+        403: "forbidden",
+        429: "rate_limited",
+        502: "bad_gateway",
+        504: "gateway_timeout",
+    }.get(status, "unknown")
+    if status == "unknown" and probe.get("error") in (
+        "request timed out",
+        "request failed: TimeoutError",
+    ):
+        reason = "client_timeout"
+    # 429 后可能重试。存档记录覆盖整个样本，源站状态只取唯一匹配最终响应的那次。
+    final = [e for e in events if e["final"] == str(status)]
+    archive = static = browser = "unknown"
+    if len(final) == 1:
+        event = final[0]
+        reason = event["reason"]
+        static = int(event["static"]) or "unknown"
+        browser = int(event["browser"]) or "unknown"
+        if event["archive"] == "0":
+            archive = "not_started"
+    if has_archive_stages or any(e["archive"] == "1" for e in events):
+        archive = "started"
+    return {
+        "final_http": status,
+        "reason": reason,
+        "static_http": static,
+        "browser_http": browser,
+        "archive": archive,
+    }
+
+
+def _fetch_evidence(folder: Path, fetch: dict) -> tuple[dict, dict]:
+    """只匹配已校验的冻结样本。旧报告没有请求级记录，服务状态不能反推出源站状态。"""
     path = folder / "archive-stages.txt"
-    if not path.is_file():
-        return {}
     labels = {sha256(p["query"].encode()).hexdigest()[:12]: p["label"] for p in fetch["probes"]}
     traces: dict[str, list[dict]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    attempts: dict[str, list[re.Match]] = {}
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else ()
+    for line in lines:
         match = re.fullmatch(
-            r"archive_fetch key=([a-f0-9]{12}) stage=(availability|index|retry|snapshot|extract) "
-            r"result=([a-zA-Z0-9_]{1,60}) ms=([0-9]{1,9})",
+            r"archive_fetch key=([a-f0-9]{12}) stage=(fetch|availability|index|retry|snapshot|extract) "
+            r"result=([a-zA-Z0-9_]{1,80}) ms=([0-9]{1,9})",
             line,
         )
-        if match and (label := labels.get(match[1])):
-            traces.setdefault(label, []).append(
-                {"stage": match[2], "result": match[3], "elapsed_ms": int(match[4])}
+        if not match or not (label := labels.get(match[1])):
+            continue
+        result = match[3]
+        if match[2] == "fetch":
+            event = re.fullmatch(
+                r"(?P<final>[45][0-9]{2})_(?P<reason>[a-z_]+)_static(?P<static>0|[1-5][0-9]{2})"
+                r"_browser(?P<browser>0|[1-5][0-9]{2})_archive(?P<archive>[01])",
+                result,
             )
-    return traces
+            if event and event["reason"] in census.PROVIDER_ERROR_CODES:
+                attempts.setdefault(label, []).append(event)
+        elif result in _ARCHIVE_RESULTS or re.fullmatch(r"http_[1-5][0-9]{2}", result):
+            traces.setdefault(label, []).append(
+                {"stage": match[2], "result": result, "elapsed_ms": int(match[4])}
+            )
+    failures = {
+        p["label"]: _fetch_failure(p, attempts.get(p["label"], []), p["label"] in traces)
+        for p in fetch["probes"]
+        if not p["valid"]
+    }
+    return traces, failures
 
 
 def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
@@ -109,6 +170,7 @@ def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
     counts = {v["label"]: v["valid_count"] for v in domains["verdicts"]}
     core = {domain: counts[domain] for domain in census.CORE_DOMAINS}
     archived = sum(p["valid"] and "wayback" in p["served_by"] for p in fetch["probes"])
+    stages, failures = _fetch_evidence(folder, fetch)
     outcome = "PASS" if domains["overall"] == fetch["overall"] == "PASS" else "FAIL"
     if label != f"warp-{leg}":
         outcome = "UNVERIFIED"
@@ -118,7 +180,8 @@ def assess_leg(root: Path, leg: str, sha: str, queries: dict) -> dict:
         "core": core,
         "fetch": fetch["valid_count"],
         "wayback": archived,
-        "archive_stages": _archive_stages(folder, fetch),
+        "archive_stages": stages,
+        "fetch_failures": failures,
         "continuation": fetch["continuation"],
         "sources": dict(Counter(v["outcome"] for v in statuses)),
         "skipped_sources": {v["label"]: v["detail"] for v in statuses if v["outcome"] == "SKIP"},
@@ -154,6 +217,20 @@ def render(summary: dict) -> str:
             notes.append(f"- {label} 未启用或缺配置的来源单列为 SKIP。{skipped}。")
         if data["failed_sources"]:
             notes.append(f"- {label} 单源失败包括 {', '.join(data['failed_sources'])}。")
+        if data.get("fetch_failures"):
+            notes += [
+                "",
+                f"<details><summary>{label} 抓取失败诊断</summary>",
+                "",
+                "| 样本 | 服务 HTTP | 终态 | 静态 HTTP | 浏览器 HTTP | 存档 |",
+                "|---|---|---|---|---|---|",
+            ]
+            for sample, failure in data["fetch_failures"].items():
+                notes.append(
+                    f"| `{sample}` | {failure['final_http']} | {failure['reason']} | "
+                    f"{failure['static_http']} | {failure['browser_http']} | {failure['archive']} |"
+                )
+            notes += ["", "</details>", ""]
         if data.get("archive_stages"):
             notes += ["", f"<details><summary>{label} 存档查询与读取记录</summary>", ""]
             for sample, events in data["archive_stages"].items():

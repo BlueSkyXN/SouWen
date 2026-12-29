@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import time
+from hashlib import sha256
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, StrictBool, TypeAdapter, model_validator
 from typing_extensions import NotRequired, TypedDict
 
 from souwen.agent import AgentRuntime, AgentSourceStatus
+from souwen.common_runtime.observability.request_context import fetch_stages
 from souwen.inputs import FetchInput, SearchInput
 from souwen.modules.search.application.projection import project_search_page
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
@@ -219,8 +223,12 @@ def create_agent_api_router(
         response_model=FetchResult | CompactFetch,
         responses=_error_schemas(),
     )
-    async def fetch(payload: FetchPayload):
+    async def fetch(payload: FetchPayload, request: Request):
         """紧凑模式兼容 start、max_chars 的旧字符串写法并忽略宿主上下文。detailed 还说明提取质量、存档时间和截断原因。"""
+        probe = not payload.detailed and request.headers.get("user-agent") == "SouWen-Census/1"
+        stages = {"archive": 0} if probe else None
+        token = fetch_stages.set(stages)
+        started = time.monotonic() if probe else 0.0
         try:
             if payload.detailed:
                 return await fetch_result(runtime, payload)
@@ -228,7 +236,22 @@ def create_agent_api_router(
         except ProviderError as exc:
             if payload.detailed:
                 return _detailed_error(exc)
-            raise _http_error(exc) from None
+            error = _http_error(exc)
+            if stages is not None:
+                # 沿用存档阶段记录的键和采集格式。0 表示没有观测到该阶段的 HTTP 响应。
+                logging.getLogger(__name__).info(
+                    "archive_fetch key=%s stage=fetch result=%d_%s_static%d_browser%d_archive%d ms=%d",
+                    sha256(payload.url.encode()).hexdigest()[:12],
+                    error.status_code,
+                    exc.code.value,
+                    stages.get("static", 0),
+                    stages.get("browser", 0),
+                    stages["archive"],
+                    (time.monotonic() - started) * 1000,
+                )
+            raise error from None
+        finally:
+            fetch_stages.reset(token)
         return PageContent.from_page(page).model_dump(
             exclude=set() if page.truncated else {"truncated"}
         )

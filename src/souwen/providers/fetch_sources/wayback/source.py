@@ -11,6 +11,7 @@ from hashlib import sha256
 
 import httpx
 from souwen.common_runtime.egress.httpx_network import network_options
+from souwen.common_runtime.observability.request_context import observe_fetch
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
@@ -110,11 +111,7 @@ def _transient(exc: httpx.HTTPStatusError) -> bool:
 
 
 class WaybackClient(BaseScraper):
-    """Wayback Machine 抓取客户端（无需 API Key）
-
-    继承 BaseScraper 获得 TLS 指纹伪装、WARP 代理、自适应退避等反反爬能力。
-    archive.org 限流 ~1 req/s，故采用较低的礼貌延迟与并发。
-    """
+    """按 Wayback Machine 的限流要求低并发查询和读取公开快照。"""
 
     ENGINE_NAME = "wayback"
     BASE_URL = "https://web.archive.org"
@@ -359,6 +356,7 @@ class WaybackClient(BaseScraper):
             )
 
         stage, started = "availability", time.monotonic()
+        observe_fetch("archive", 1)
         try:
             # Availability 有时返回空记录或网关错误，CDX 仍能查到同一 URL 的成功 HTML。
             try:

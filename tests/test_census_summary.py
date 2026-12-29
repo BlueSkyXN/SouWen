@@ -238,3 +238,79 @@ def test_archive_records_match_only_known_samples_and_never_change_the_score(tmp
     }
     md = (tmp_path / "step.md").read_text(encoding="utf-8")
     assert "retry http_503 (1300 ms)" in md and "ignored" not in md and "unsafe-detail" not in md
+
+
+def test_fetch_failures_separate_final_http_from_stage_evidence(tmp_path):
+    from hashlib import sha256
+
+    folder = _leg(tmp_path, "on", pages=23)
+    _leg(tmp_path, "off", pages=24)
+    path = folder / "fetch.json"
+    report = json.loads(path.read_text())
+    misses = report["probes"][23:]
+    for p, status in zip(misses, (403, 403, 502, 504, 403, 502, 403), strict=True):
+        p["http_status"] = status
+    _write(path, report)
+
+    def stage(i, name, result):
+        key = sha256(misses[i]["query"].encode()).hexdigest()[:12]
+        return f"archive_fetch key={key} stage={name} result={result} ms=42\n"
+
+    (folder / "archive-stages.txt").write_text(
+        stage(0, "fetch", "403_policy_blocked_static401_browser0_archive0")
+        + stage(1, "fetch", "403_policy_blocked_static404_browser403_archive0")
+        + stage(2, "snapshot", "SourceUnavailableError")
+        + stage(3, "fetch", "429_rate_limited_static429_browser0_archive0")
+        + stage(3, "snapshot", "cancelled")
+        + stage(3, "fetch", "504_deadline_exceeded_static0_browser0_archive1")
+        + stage(4, "fetch", "403_policy_blocked_static0_browser0_archive0")
+        + stage(5, "availability", "http_403")
+        + stage(6, "fetch", "403_secretCanary_static403_browser0_archive0")
+        + stage(6, "snapshot", "secretCanary")
+        + stage(6, "fetch", "403_policy_blocked_static403_browser0_archive0?unsafe=1")
+    )
+    summary = _run(tmp_path, 0)
+    on, off = (summary["legs"][k] for k in ("on", "off"))
+    assert (on["fetch"], on["outcome"], off["fetch"], off["outcome"]) == (23, "FAIL", 24, "PASS")
+    rows = on["fetch_failures"]
+    assert list(rows) == [p["label"] for p in misses]
+    static, browser, upstream, timeout, policy, archive, missing = rows.values()
+    assert static == {
+        "final_http": 403,
+        "reason": "policy_blocked",
+        "static_http": 401,
+        "browser_http": "unknown",
+        "archive": "not_started",
+    }
+    assert (browser["static_http"], browser["browser_http"]) == (404, 403)
+    assert upstream["reason"] == "bad_gateway" and upstream["archive"] == "started"
+    assert timeout["final_http"] == 504 and timeout["reason"] == "deadline_exceeded"
+    assert timeout["static_http"] == "unknown" and timeout["archive"] == "started"
+    assert policy["static_http"] == policy["browser_http"] == "unknown"
+    assert archive["static_http"] == "unknown" and archive["archive"] == "started"
+    assert missing["reason"] == "forbidden" and missing["archive"] == "unknown"
+    assert all(row["archive"] == "unknown" for row in off["fetch_failures"].values())
+    text = (tmp_path / "out/summary.md").read_text()
+    assert "policy_blocked" in text and "not_started" in text and "unknown" in text
+    for hidden in ("secretCanary", "unsafe", *(p["query"] for p in report["probes"])):
+        assert hidden not in text and hidden not in json.dumps(summary)
+
+
+def test_ambiguous_attempts_and_probe_timeout_never_invent_an_origin(tmp_path):
+    from hashlib import sha256
+
+    probe = {"label": "js[0]", "valid": False, "query": "synthetic", "http_status": 429}
+    key = sha256(probe["query"].encode()).hexdigest()[:12]
+    (tmp_path / "archive-stages.txt").write_text(
+        f"archive_fetch key={key} stage=fetch result=429_rate_limited_static429_browser0_archive0 ms=1\n"
+        f"archive_fetch key={key} stage=fetch result=429_rate_limited_static404_browser0_archive1 ms=9\n"
+    )
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [probe]})
+    row = failures["js[0]"]
+    assert row["static_http"] == row["browser_http"] == "unknown"
+    assert row["archive"] == "started"
+    probe.update(http_status=None, error="request timed out")
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [probe]})
+    row = failures["js[0]"]
+    assert row["final_http"] == row["static_http"] == "unknown"
+    assert row["reason"] == "client_timeout"

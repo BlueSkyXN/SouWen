@@ -1,8 +1,4 @@
-"""爬虫基类：curl_cffi/httpx 双引擎、礼貌延迟、自适应退避、出口阶梯。
-
-子类只实现解析；传输、重试、代理与 SSRF IP-pin 都在这里。
-集成 egress 阶梯（SPEC 5）与解析请求的 IP-pin 路径（SPEC 10）。
-"""
+"""爬虫传输基类：curl_cffi/httpx、限速重试、出口阶梯（SPEC 5）和 SSRF IP 固定（SPEC 10）。"""
 
 from __future__ import annotations
 
@@ -19,6 +15,7 @@ import httpx
 from souwen import __version__
 from souwen.common_runtime.egress.httpx_network import network_options
 from souwen.common_runtime.egress.network import current_network, network_scope
+from souwen.common_runtime.observability.request_context import observe_fetch
 from souwen.common_runtime.security import (
     ResolvedFetchTarget,
     resolve_fetch_target as resolve_fetch_target,
@@ -370,14 +367,7 @@ class BaseScraper:
         safe_httpx_clients.clear()
 
     async def _polite_delay(self) -> None:
-        """礼貌等待 — 随机间隔 + 自适应退避
-
-        在每次请求前等待一段随机时间（在 min_delay 到 max_delay 之间）。
-        当被限流（429）时，退避系数翻倍，延迟相应增加；
-        成功请求时，系数逐步回落 * 0.8，恢复到正常水平。
-
-        这样实现了 "被限流时退避、恢复时逐步加速" 的自适应策略。
-        """
+        """按随机间隔和退避系数等待。限流后系数翻倍，成功后逐次乘 0.8 回落。"""
         base_delay = random.uniform(self.min_delay, self.max_delay)
         actual_delay = base_delay * self._backoff_multiplier
         if self._last_response_at is not None and self._backoff_multiplier > 1:
@@ -403,25 +393,7 @@ class BaseScraper:
         _include_configured_headers: bool = True,
         _max_response_bytes: int | None = None,
     ) -> httpx.Response:
-        """带重试和礼貌延迟的请求方法
-
-        优先使用 curl_cffi（TLS 指纹模拟），回退到 httpx。
-        自动携带完整浏览器指纹头。
-
-        Args:
-            url: 目标 URL
-            method: HTTP 方法
-            params: 查询参数
-            headers: 额外请求头
-            data: POST 表单数据（application/x-www-form-urlencoded）
-
-        Returns:
-            httpx.Response（或 curl_cffi 兼容的响应对象）
-
-        Raises:
-            RateLimitError: 重试耗尽仍被限流
-            SourceUnavailableError: 服务不可用
-        """
+        """按出口预算限速和重试。耗尽后抛出 RateLimitError 或 SourceUnavailableError。"""
         # 使用浏览器指纹头 + 频道自定义头
         request_headers = dict(self._fingerprint.headers)
         if _wants_bot_user_agent(url):
@@ -491,6 +463,8 @@ class BaseScraper:
                             resp = await asyncio.wait_for(
                                 attempt, timeout=_EGRESS_PROBE_TIMEOUT_SECONDS
                             )
+                            if _max_response_bytes is not None:
+                                observe_fetch("static", resp.status_code)
                             if resp.status_code == 429:
                                 _respect_retry_after(resp)
                             if resp.status_code in (429, 401, 403) or resp.status_code >= 500:
@@ -577,6 +551,8 @@ class BaseScraper:
                         proxy_override=_proxy_override,
                         **resolved_kwargs,
                     )
+                    if _max_response_bytes is not None:
+                        observe_fetch("static", resp.status_code)
                 else:
                     resp = await self._do_request(method, url, params, request_headers, data=data)
 

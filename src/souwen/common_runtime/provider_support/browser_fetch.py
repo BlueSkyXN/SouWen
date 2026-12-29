@@ -1,13 +1,4 @@
-"""In-process browser acquisition over the shared Playwright pool (SPEC 5.6).
-
-The Browser Worker subprocess, its HMAC loopback protocol, and the worker
-client are gone; the acquisition logic they contained runs here instead:
-every browser request is resolved through the SSRF validator before it may
-proceed (route enforcement), the final URL is re-validated after navigation,
-and pages are bounded by the caller's timeout. Two entry points serve both
-sides of the product: ``fetch_page_content`` extracts readable text for the
-fetch ladder, ``fetch_page_html`` returns raw HTML for search parsers.
-"""
+"""进程内 Playwright 池。抓取读取正文，搜索读取 HTML，共用逐跳校验和超时限制。"""
 
 from __future__ import annotations
 
@@ -20,6 +11,7 @@ from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
 from souwen.common_runtime.content import is_full_response, parse_content_type
+from souwen.common_runtime.observability.request_context import observe_fetch
 from souwen.common_runtime.security import resolve_fetch_target_async
 
 logger = logging.getLogger("souwen.common_runtime.provider_support.browser_fetch")
@@ -165,6 +157,8 @@ async def _validated_page(
                 raise BrowserAcquisitionError("browser_unavailable") from exc
             if policy_blocked:
                 raise BrowserAcquisitionError("policy_blocked")
+            if response is not None:
+                observe_fetch("browser", response.status)
             if response is not None and response.status in (401, 403):
                 raise BrowserAcquisitionError("policy_blocked")
             if response is not None and response.status == 404:
