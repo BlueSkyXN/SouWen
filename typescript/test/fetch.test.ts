@@ -241,7 +241,9 @@ test('invalid fetch arguments and a pre-aborted caller never initiate DNS', asyn
     null, {}, { url: 1 }, { url: ' ' }, { url, start: -1 }, { url, start: 0.5 }, { url, maxChars: 0 },
     { url, maxChars: null }, { url, maxChars: Infinity }, { url, signal: {} },
   ]) await assertRejectsCode(client.fetch(input as FetchInput), 'invalid_request')
-  await assertRejectsCode(client.fetch({ url, signal: AbortSignal.abort() }), 'cancelled')
+  const cancelled = await assertRejectsCode(client.fetch({ url, signal: AbortSignal.abort() }), 'cancelled')
+  assert.equal(cancelled.fetchProvider, undefined)
+  assert.equal(cancelled.provider, undefined)
   assert.equal(lookup.mock.callCount(), 0)
   assert.equal(calls.length, 0)
 })
@@ -539,23 +541,38 @@ test('aborting or expiring during DNS prevents all late connections', async (t) 
     const pending = client.fetch({ url, signal: controller.signal })
     if (code === 'cancelled') controller.abort()
     else t.mock.timers.tick(400)
-    await assertRejectsCode(pending, code)
+    const error = await assertRejectsCode(pending, code)
+    assert.equal(error.fetchProvider, undefined)
+    assert.equal(error.provider, undefined)
     release(answers(address))
     await setImmediate()
   }
   assert.equal(calls.length, 0)
 })
 
-test('caller cancellation closes the pending connection without waiting for headers', async (t) => {
-  const { client, calls } = offline(t, [null])
-  const controller = new AbortController()
-  const pending = client.fetch({ url, signal: controller.signal })
-  await setImmediate()
-  assert.equal(calls.length, 1)
-  controller.abort()
-  await assertRejectsCode(pending, 'cancelled')
-  assert.equal(calls[0]!.socket.destroyed, true)
-})
+for (const code of ['cancelled', 'deadline_exceeded']) {
+  test('shared detailed fetch attributes an in-flight ' + code + ' in both modes', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { client, calls } = offline(t, [null, null], { timeoutMs: 1000 })
+    for (const detailed of [false, true]) {
+      const controller = new AbortController()
+      const pending = client.fetch({ url, detailed, provider: 'builtin-fetch', signal: controller.signal })
+      await setImmediate()
+      const call = calls.at(-1)!
+      assert.match(call.request, /^GET /)
+      assert.equal(call.socket.destroyed, false)
+      if (code === 'cancelled') controller.abort()
+      else t.mock.timers.tick(1000)
+      const error = await assertRejectsCode(pending, code)
+      assert.equal(call.socket.destroyed, true)
+      assert.equal(error.fetchProvider, 'builtin-fetch')
+      assert.equal(error.provider, undefined)
+      assert.equal(error.retryable, code === 'deadline_exceeded')
+      assert.equal(error.retryAfterSeconds, undefined)
+    }
+    assert.equal(calls.length, 2)
+  })
+}
 
 test('P13 fails closed when direct TLS socket control is unavailable', async (t) => {
   const { client, calls, lookup } = offline(t)
@@ -579,7 +596,8 @@ test('P13 all redirect lookups use one monotonic deadline', async (t) => {
     return answers(address)
   })
   const client = new SouWen({ allowPublicFetch: true, timeoutMs: 100 })
-  await assertRejectsCode(client.fetch({ url }), 'deadline_exceeded')
+  const error = await assertRejectsCode(client.fetch({ url }), 'deadline_exceeded')
+  assert.equal(error.fetchProvider, 'builtin-fetch')
   assert.equal(lookup.mock.callCount(), 3)
   assert.equal(calls.length, 2)
 })
@@ -591,7 +609,8 @@ test('P14 aborting during body streaming tears down the socket', async (t) => {
   await setImmediate()
   assert.equal(calls[0]!.socket.destroyed, false)
   controller.abort()
-  await assertRejectsCode(pending, 'cancelled')
+  const error = await assertRejectsCode(pending, 'cancelled')
+  assert.equal(error.fetchProvider, 'builtin-fetch')
   assert.equal(calls[0]!.socket.destroyed, true)
 })
 
@@ -732,7 +751,8 @@ for (const code of ['cancelled', 'deadline_exceeded']) {
     const signal = await started
     if (code === 'cancelled') caller.abort()
     else t.mock.timers.tick(1000)
-    await assertRejectsCode(pending, code)
+    const error = await assertRejectsCode(pending, code)
+    assert.equal(error.fetchProvider, 'builtin-fetch')
     assert.equal(signal.aborted, true)
     finish()
     await setImmediate()

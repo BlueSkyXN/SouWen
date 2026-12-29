@@ -61,11 +61,13 @@ export async function fetchPublicPage(
   const deadline = started + timeoutMs
   const controller = new AbortController()
   const signal = caller ? AbortSignal.any([controller.signal, caller]) : controller.signal
+  let fetchProvider: FetchInput['provider']
+  const onDispatch = () => { fetchProvider = 'builtin-fetch' }
   function checkTime(): void {
-    if (caller?.aborted) throw new SouWenError('cancelled', 'Page reading was cancelled.')
+    if (caller?.aborted) throw new SouWenError('cancelled', 'Page reading was cancelled.', { fetchProvider })
     if (signal.aborted || performance.now() >= deadline) {
       controller.abort()
-      throw new SouWenError('deadline_exceeded', 'Page reading exceeded the time limit.')
+      throw new SouWenError('deadline_exceeded', 'Page reading exceeded the time limit.', { fetchProvider })
     }
   }
   checkTime()
@@ -85,7 +87,7 @@ export async function fetchPublicPage(
   })
   schedule()
   try {
-    const response = await Promise.race([download(initial, signal, checkTime, dnsServers, detailed), aborted])
+    const response = await Promise.race([download(initial, signal, checkTime, onDispatch, dnsServers, detailed), aborted])
     checkTime()
     const retrievedAt = new Date().toISOString()
     const normalizedPlainText = detailed && !response.html

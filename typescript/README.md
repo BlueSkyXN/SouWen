@@ -160,6 +160,7 @@ try {
 ## 传输和取消
 
 - `timeoutMs` 默认 25000 毫秒，`providerTimeoutMs` 默认 10000 毫秒，只用于单个搜索源。GitHub 补查共用首次预算。将 `AbortSignal` 作为 `signal` 传入任一动作可取消调用。
+- 内置抓取器发出请求后，超时（`deadline_exceeded`）或取消（`cancelled`）时 `error.fetchProvider` 为 `'builtin-fetch'`，`error.provider` 仍为 `undefined`。请求发出前取消或超时，包括首次 DNS 等待期间，两者都为 `undefined`。超时可重试，调用方主动取消不可重试。
 - 固定搜索接口使用 Node 内置 `fetch`，不跟随跳转，3xx 返回 `invalid_upstream_response`。读取超过 4 MiB 的响应会返回 `payload_too_large`。
 - 已有兼容 Fetch 的服务端客户端时，可从 `souwen` 导入 `createFetchTransport`，用 `apiTransport: createFetchTransport((url, init) => host.fetch(url, init))`。宿主须兑现 `signal` 和 `redirect: 'manual'`，并提供可取消的字节流。SDK 按流限制大小，无法撤回第三方库自行跟随的请求，也无法限制第三方库在返回流之前的内部缓冲。
 - 直接实现 `ApiTransport` 时，宿主负责按 `request.maxBytes` 限制读取、传递取消信号、禁用自动跳转和释放连接。可抛出 `SouWenError` 报告策略拒绝等分类。SDK 会停止等待并忽略迟到结果。

@@ -24,7 +24,7 @@ function unsupported(): never {
 
 /** 不指定 agent；Node 的 agent:false 会创建新 Agent，绕开这里的 createConnection。 */
 async function open(
-  url: URL, signal: AbortSignal, checkTime: () => void, dnsServers?: readonly string[],
+  url: URL, signal: AbortSignal, checkTime: () => void, onDispatch: () => void, dnsServers?: readonly string[],
 ): Promise<IncomingMessage> {
   const secure = url.protocol === 'https:'
   const request = secure ? httpsRequest : httpRequest
@@ -66,6 +66,8 @@ async function open(
       reject(new SouWenError('unsupported_media_type', 'Protocol upgrades are not supported.'))
     })
     req.end()
+    // 首次 DNS 等待期间还没有发出请求。重定向后继续沿用首次请求的来源。
+    onDispatch()
   })
 }
 
@@ -119,13 +121,13 @@ async function readBody(response: IncomingMessage, signal: AbortSignal): Promise
 }
 
 export async function download(
-  initial: URL, signal: AbortSignal, checkTime: () => void, dnsServers?: readonly string[],
-  detailed = false,
+  initial: URL, signal: AbortSignal, checkTime: () => void, onDispatch: () => void,
+  dnsServers?: readonly string[], detailed = false,
 ) {
   let url = initial
   for (let hops = 0; ; hops++) {
     checkTime()
-    const response = await open(url, signal, checkTime, dnsServers)
+    const response = await open(url, signal, checkTime, onDispatch, dnsServers)
     try {
       checkTime()
       const status = response.statusCode ?? 0
