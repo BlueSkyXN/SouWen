@@ -17,7 +17,7 @@ from souwen.config import ensure_config_file, get_config
 from souwen.common_runtime.observability import get_request_id
 from souwen.common_runtime.provider_support.redaction import redact_secret_text, redact_secret_value
 from souwen.logging_config import setup_logging
-from souwen.server.agent_api import create_agent_api_router
+from souwen.server.agent_api import DetailedError, create_agent_api_router
 from souwen.server.auth import McpAuthMiddleware, check_target_user_auth
 from souwen.server.limiter import rate_limit_target_data
 from souwen.server.middleware import RequestIDMiddleware
@@ -176,13 +176,27 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     """请求验证错误处理器 — 处理 Pydantic 验证失败（422）"""
     fields = []
     for err in exc.errors():
+        if err.get("type") == "extra_forbidden":
+            fields.append("包含不支持的请求参数，请检查接口文档")
+            continue
         loc = ".".join(str(part) for part in err.get("loc", []))
         fields.append(f"{loc}: {err.get('msg', '')}")
+    detail = _safe_error_detail("; ".join(fields) if fields else "请求参数无效")
+    if isinstance(exc.body, dict) and exc.body.get("detailed") is True:
+        problem = DetailedError(
+            code="invalid_request",
+            detail=detail,
+            retryable=False,
+            provider=None,
+            retry_after_seconds=None,
+            failed=(),
+        )
+        return JSONResponse(status_code=422, content=problem.model_dump(mode="json"))
     return JSONResponse(
         status_code=422,
         content=ErrorResponse(
             error="validation_error",
-            detail=_safe_error_detail("; ".join(fields) if fields else exc),
+            detail=detail,
             request_id=get_request_id(),
         ).model_dump(),
     )

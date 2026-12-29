@@ -37,7 +37,13 @@ from souwen.providers.runtime_clients.metrics import (
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_date,
+    paper_doi,
+)
 from typing import Any, Protocol
 
 
@@ -180,17 +186,12 @@ class OpenAireClient:
 
         title = text(item.get("mainTitle"))
         ident = text(item.get("id"))
-        doi = next(
-            (
-                text(pid.get("value"))
-                for pid in _as_list(item.get("pids"))
-                if isinstance(pid, dict)
-                and text(pid.get("scheme")).lower() == "doi"
-                and _DOI.fullmatch(text(pid.get("value")))
-                and len(text(pid.get("value"))) <= 508
-            ),
-            None,
-        )
+        doi = None
+        for pid in _as_list(item.get("pids")):
+            if isinstance(pid, dict) and text(pid.get("scheme")).lower() == "doi":
+                doi = paper_doi(pid.get("value"), max_length=508)
+                if doi:
+                    break
         if not title or (not doi and (not _PID.fullmatch(ident) or len(ident) > 503)):
             raise ParseError("OpenAIRE 记录缺少题名或有效标识符")
         names = dict.fromkeys(
@@ -402,14 +403,13 @@ class OpenAireClient:
         return SearchResponse(
             query=query,
             total_results=reported_count(total),
+            dropped_records=len(data["results"]) - len(results),
             page=1,
             per_page=size,
             results=results,
             source="openaire",
         )
 
-
-_DOI = re.compile(r"^10\.\d{4,9}/\S+$", re.I)
 
 _PID = re.compile(r"^[A-Za-z0-9._:-]+$")
 
@@ -441,6 +441,7 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
         raise ValueError("invalid OpenAIRE response")
     return SearchPage(
         items=tuple(_item(item, rank) for rank, item in enumerate(results, 1)),
+        dropped_records=getattr(response, "dropped_records", 0),
         page=PageInfo(limit=limit, total=total),
         meta=SearchMeta(requested=("openaire",), succeeded=("openaire",)),
         context=context,
@@ -454,30 +455,34 @@ def _item(paper: Any, rank: int) -> SearchItem:
         or not paper.title.strip()
     ):
         raise ValueError("invalid OpenAIRE item")
-    doi = getattr(paper, "doi", None)
-    if isinstance(doi, str) and _DOI.fullmatch(doi):
-        identifier, scheme, url = doi.lower(), "doi", f"https://doi.org/{doi}"
+    doi = paper_doi(getattr(paper, "doi", None), max_length=508)
+    raw = getattr(paper, "raw", None)
+    native = raw.get("openaire_id") if isinstance(raw, Mapping) else None
+    identifiers = []
+    if doi:
+        identifiers.append(SearchIdentifier(scheme="doi", value=doi))
+    if isinstance(native, str) and len(native) <= 503 and _PID.fullmatch(native):
+        identifiers.append(SearchIdentifier(scheme="openaire", value=native))
+    if not identifiers:
+        raise ValueError("invalid OpenAIRE identifier")
+    if identifiers[0].scheme == "doi":
+        item_id, url = f"doi:{doi.lower()}", f"https://doi.org/{doi}"
     else:
-        raw = getattr(paper, "raw", None)
-        openaire_id = raw.get("openaire_id") if isinstance(raw, Mapping) else None
-        if not isinstance(openaire_id, str) or _PID.fullmatch(openaire_id) is None:
-            raise ValueError("invalid OpenAIRE identifier")
-        identifier, scheme, url = (
-            openaire_id,
-            "openaire",
-            f"https://explore.openaire.eu/search/publication?pid={openaire_id}",
-        )
+        item_id = f"openaire:{native}"
+        url = f"https://explore.openaire.eu/search/publication?pid={native}"
     return SearchItem(
-        id=f"{scheme}:{identifier}",
+        id=item_id,
         title=paper.title.strip(),
         url=url,
         snippet=_text(paper.abstract),
         rank=rank,
         provenance=(Provenance(provider="openaire", attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=paper_date(paper),
+            journal=getattr(paper, "journal", None),
             year=_year(paper.year),
             authors=_authors(paper),
-            identifiers=(SearchIdentifier(scheme=scheme, value=identifier),),
+            identifiers=tuple(identifiers),
             resource_type=_text(getattr(paper, "raw", {}).get("result_type")),
             language=_text(getattr(paper, "raw", {}).get("language")),
         ),

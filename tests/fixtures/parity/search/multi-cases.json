@@ -328,6 +328,25 @@
     "expectedFailures": [{"provider": "crossref", "code": "provider_unavailable"}, {"provider": "openalex", "code": "rate_limited"}]
   },
   {
+    "case": "P07-error-objects-with-http-200",
+    "synthetic": true,
+    "input": {"domain": "paper", "query": "mixed", "providers": ["crossref", "openalex"], "limit": 2},
+    "exchanges": [
+      {
+        "provider": "crossref",
+        "request": {"method": "GET", "origin": "https://api.crossref.org", "path": "/works", "query": {"query": "mixed", "rows": "2", "offset": "0"}},
+        "response": {"status": 200, "headers": {"content-type": "application/json"}, "body": {"error": "not available"}}
+      },
+      {
+        "provider": "openalex",
+        "request": {"method": "GET", "origin": "https://api.openalex.org", "path": "/works", "query": {"search": "mixed", "page": "1", "per_page": "2"}},
+        "response": {"status": 200, "headers": {"content-type": "application/json"}, "body": {"error": "not available"}}
+      }
+    ],
+    "expectedError": "provider_unavailable",
+    "expectedFailures": [{"provider": "crossref", "code": "provider_unavailable"}, {"provider": "openalex", "code": "provider_unavailable"}]
+  },
+  {
     "case": "P09-duplicate-provider-rejected-before-request",
     "synthetic": true,
     "input": {"domain": "paper", "query": "duplicate", "providers": ["openalex", "openalex"], "limit": 2},

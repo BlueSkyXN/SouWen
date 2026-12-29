@@ -83,11 +83,27 @@ def build_parser(*, standalone: bool = False) -> argparse.ArgumentParser:
     )
     search.add_argument("--limit", type=int, default=8, help="最多返回 1–50 条，默认 8")
     search.add_argument("--stats", action="store_true", help="显示本次请求中各源报告的命中量")
+    search.add_argument(
+        "--detailed", action="store_true", help="输出详细 JSON，含来源统计、补全字段和提示"
+    )
+    filters = search.add_argument_group("按来源能力筛选，需用 --provider 明确指定支持的源")
+    filters.add_argument("--language", help="两字母语言代码，如 zh、en")
+    filters.add_argument("--year-from", type=int, help="起始年份（含）")
+    filters.add_argument("--year-to", type=int, help="结束年份（含）")
+    filters.add_argument(
+        "--open-access",
+        action=argparse.BooleanOptionalAction,
+        help="只保留开放获取或非开放获取记录",
+    )
+    filters.add_argument("--resource-type", help="来源定义的资源类型，如 article")
     _options(search)
 
     fetch = sub.add_parser("fetch", help="读取一个公开 URL 的正文")
     fetch.add_argument("url")
     fetch.add_argument("--provider", metavar="ID", help="只用指定的抓取源")
+    fetch.add_argument(
+        "--detailed", action="store_true", help="输出详细 JSON，含正文质量、存档和续读提示"
+    )
     fetch.add_argument(
         "--max-chars", type=int, default=20_000, help="本页字符上限，默认 20000，最大 200000"
     )
@@ -197,7 +213,7 @@ def main(argv: list[str] | None = None, *, standalone: bool = False) -> int:
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = parser.parse_args(argv)
-        args.json = getattr(args, "json", False)
+        args.json = getattr(args, "json", False) or getattr(args, "detailed", False)
         config = getattr(args, "config", None)
         if args.command in {"mcp", "serve"} and args.json:
             parser.error("--json 只用于单次命令")
@@ -207,7 +223,12 @@ def main(argv: list[str] | None = None, *, standalone: bool = False) -> int:
         ):
             parser.error("skill 不读取 --config 或网络选项")
     except _UsageError as exc:
-        return error(f"{exc}。请用 --help 查看用法", 2, "--json" in argv)
+        return error(
+            f"{exc}。请用 --help 查看用法",
+            2,
+            "--json" in argv or "--detailed" in argv,
+            code="invalid_request",
+        )
     try:
         if args.command == "skill":
             from souwen.skill import run_skill
@@ -218,16 +239,18 @@ def main(argv: list[str] | None = None, *, standalone: bool = False) -> int:
         with _config_overrides(args):
             return run(args)
     except _UsageError as exc:
-        return error(str(exc), 2, args.json)
+        return error(str(exc), 2, args.json, code="invalid_request")
     except ModuleNotFoundError as exc:
         extra = {"serve": "server", "mcp": "mcp"}.get(args.command)
         if extra and exc.name in {"fastapi", "uvicorn", "mcp", "starlette"}:
-            return error(f"请在当前环境安装 souwen[{extra}] 后重试", 2, args.json)
-        return error("运行依赖缺失，请检查 SouWen 安装", 1, args.json)
+            return error(
+                f"请在当前环境安装 souwen[{extra}] 后重试", 2, args.json, code="missing_dependency"
+            )
+        return error("运行依赖缺失，请检查 SouWen 安装", 1, args.json, code="missing_dependency")
     except FileExistsError:
-        return error("目标已存在，请选择新位置", 2, args.json)
+        return error("目标已存在，请选择新位置", 2, args.json, code="file_exists")
     except OSError:
-        return error("读写失败，请检查路径和权限", 1, args.json)
+        return error("读写失败，请检查路径和权限", 1, args.json, code="io_error")
     except KeyboardInterrupt:
         return 130
 

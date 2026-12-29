@@ -26,7 +26,6 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
-    SearchIdentifier,
     SearchItem,
     SearchMeta,
     SearchPage,
@@ -38,7 +37,13 @@ from souwen.providers.runtime_clients.metrics import (
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_date,
+    paper_identifiers,
+)
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -232,7 +237,8 @@ class EuropePmcClient:
                 source_url = "https://europepmc.org/"
 
             # 开放获取与关键词
-            is_open_access = (item.get("isOpenAccess") or "").upper() == "Y"
+            access = str(item.get("isOpenAccess") or "").strip().upper()
+            is_open_access = {"Y": True, "N": False}.get(access)
             keyword_list = item.get("keywordList") or {}
             keywords = keyword_list.get("keyword", []) if isinstance(keyword_list, dict) else []
 
@@ -391,9 +397,11 @@ def _item(paper: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider="europepmc", attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=paper_date(paper),
+            journal=getattr(paper, "journal", None),
             year=paper.year,
             authors=tuple(dict.fromkeys(author.name.strip() for author in paper.authors)),
-            identifiers=(SearchIdentifier(scheme="europepmc", value=identifier),),
+            identifiers=paper_identifiers("europepmc", identifier, getattr(paper, "doi", None)),
             open_access=paper.raw.get("is_open_access"),
             citation_count=paper.citation_count,
         ),

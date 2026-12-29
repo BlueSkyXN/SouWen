@@ -124,6 +124,7 @@ def _book_item(result: Any, provider_id: str, rank: int) -> SearchItem:
         else getattr(result, "copyright_year", None)
     )
     language = _language(getattr(result, "languages", None))
+    publishers = getattr(result, "publishers", None)
     return SearchItem(
         id=f"{provider_id}:{source_record_id}",
         title=title,
@@ -137,6 +138,9 @@ def _book_item(result: Any, provider_id: str, rank: int) -> SearchItem:
             identifiers=identifiers,
             resource_type="book",
             language=language,
+            publisher=publishers[0]
+            if isinstance(publishers, (tuple, list)) and publishers
+            else None,
             open_access=_open_access(getattr(result, "access", None)),
         ),
     )

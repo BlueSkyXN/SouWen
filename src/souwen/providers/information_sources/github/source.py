@@ -1,9 +1,4 @@
-"""github（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""GitHub 仓库检索、统计和仓库属性。"""
 
 from __future__ import annotations
 
@@ -24,6 +19,8 @@ from souwen.platform.provider_spec import (
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
+    RepositoryMetadata,
+    SearchMetadata,
     SearchRequest,
 )
 from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
@@ -74,12 +71,7 @@ logger = logging.getLogger("souwen.providers.runtime_clients.web.github")
 
 
 class GitHubClient(SouWenHttpClient):
-    """GitHub REST API 搜索客户端
-
-    Args:
-        token: GitHub Personal Access Token，默认从 SOUWEN_GITHUB_TOKEN /
-               配置 ``github_token`` 读取；为空则使用未认证免费额度（10 req/min）
-    """
+    """GitHub 仓库搜索。未传 token 时读取配置，空字符串明确选择匿名访问。"""
 
     ENGINE_NAME = "github"
     BASE_URL = "https://api.github.com"
@@ -128,15 +120,7 @@ class GitHubClient(SouWenHttpClient):
         sort: str | None = None,
         order: str = "desc",
     ) -> WebSearchResponse:
-        """通过 GitHub Search API 搜索仓库
-
-        Args:
-            query: 搜索关键词，支持 GitHub 搜索语法
-                  （如 ``"machine learning language:python stars:>1000"``）
-            max_results: 最大返回结果数（API 单页上限 100）
-            sort: 默认按相关性排序，可选 ``stars`` / ``forks`` / ``help-wanted-issues`` / ``updated``
-            order: 排序方向，``desc`` 或 ``asc``
-        """
+        """支持 GitHub 检索表达式和排序参数，例如 language:python stars:>1000，单页上限 100 条。"""
         # GitHub Search API 单页上限 100，超出需要翻页（这里只取首页）
         per_page = min(max_results, 100)
         # 匿名搜索配额有限。中文多词检索一次覆盖简介和 README，避免重复请求。
@@ -162,14 +146,22 @@ class GitHubClient(SouWenHttpClient):
 
             raise ParseError("GitHub 未返回仓库列表")
         # 普通多词查询无结果时只扩大一次范围，保留用户指定的 GitHub 语法。
+        incomplete = data.get("incomplete_results") is True
         if not data["items"] and plain and not extended:
             expanded = await self.search(f"{query} in:name,description,readme", max_results)
-            return expanded.model_copy(update={"query": query})
+            return expanded.model_copy(
+                update={
+                    "query": query,
+                    "incomplete_results": incomplete or expanded.incomplete_results,
+                }
+            )
 
         results: list[WebSearchResult] = []
+        examined = 0
         for item in data["items"]:
             if len(results) >= max_results:
                 break
+            examined += 1
             # 仓库标题使用 owner/repo 全名，URL 使用 html_url（用户访问页）
             if not isinstance(item, dict):
                 continue
@@ -198,7 +190,7 @@ class GitHubClient(SouWenHttpClient):
                 "owner": item["owner"].get("login")
                 if isinstance(item.get("owner"), dict)
                 else None,
-                "archived": item.get("archived", False),
+                "archived": item.get("archived"),
             }
 
             results.append(
@@ -209,6 +201,7 @@ class GitHubClient(SouWenHttpClient):
                     snippet=snippet,
                     engine=self.ENGINE_NAME,
                     raw=raw,
+                    metadata=SearchMetadata(repository=_repository_metadata(raw)),
                 )
             )
 
@@ -224,10 +217,30 @@ class GitHubClient(SouWenHttpClient):
             source="github",
             results=results,
             total_results=total_count,
+            incomplete_results=incomplete,
+            dropped_records=examined - len(results),
         )
 
 
 _PROVIDER_ID = "github"
+
+
+def _repository_metadata(raw: dict[str, Any]) -> RepositoryMetadata:
+    def text(value: object) -> str | None:
+        return value.strip()[:256] or None if isinstance(value, str) else None
+
+    topics = raw["topics"]
+    return RepositoryMetadata(
+        stars=reported_count(raw["stars"]),
+        forks=reported_count(raw["forks"]),
+        programming_language=text(raw["language"]),
+        updated_at=text(raw["updated_at"]),
+        license=text(raw["license"]),
+        topics=tuple(t for item in topics[:100] if (t := text(item)))
+        if isinstance(topics, list)
+        else (),
+        archived=raw["archived"] if isinstance(raw["archived"], bool) else None,
+    )
 
 
 class GitHubClientProtocol(Protocol):
@@ -245,8 +258,6 @@ async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
 
 _project = web_search_projection(_PROVIDER_ID, skip_invalid=True, snippet_limit=500)
 _SPEC = ClientSearchSpec(_PROVIDER_ID, "code", _invoke, _project)
-
-__all__ = ["GitHubClientProtocol", "GitHubSearchProvider"]
 
 
 def build_provider(

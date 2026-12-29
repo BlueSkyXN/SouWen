@@ -5,7 +5,7 @@ import pytest
 
 
 def test_new_public_import_surface():
-    """Root public entry is the agent surface: search, fetch, __version__."""
+    """包根同时支持原文本入口和原生结构化客户端。"""
     import souwen
 
     from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
@@ -14,7 +14,22 @@ def test_new_public_import_surface():
     from souwen.providers.runtime_clients.web.fetch import validate_fetch_url
     from souwen.providers.fetch_sources.wayback.source import WaybackClient
 
-    assert souwen.__all__ == ["__version__", "fetch", "get_agent_runtime", "search"]
+    assert set(souwen.__all__) == {
+        "__version__",
+        "fetch",
+        "get_agent_runtime",
+        "search",
+        "SouWen",
+        "SouWenError",
+        "SouWenConfig",
+        "SearchResult",
+        "FetchResult",
+        "SearchHit",
+        "Message",
+        "SourceStat",
+        "AgentSourceStatus",
+    }
+    assert all(getattr(souwen, name) is not None for name in souwen.__all__)
     assert callable(souwen.search)
     assert callable(souwen.fetch)
     assert callable(validate_fetch_url)

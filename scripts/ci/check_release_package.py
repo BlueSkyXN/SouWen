@@ -1,10 +1,11 @@
-"""先验证基础 wheel 和 Skill，再验证可选 MCP 入口。"""
+"""先验证基础 wheel 中的 SDK、CLI 和 Skill，再验证可选 MCP 入口。"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import socket
 import subprocess
 import sys
 import tarfile
@@ -13,6 +14,7 @@ from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -45,7 +47,7 @@ def check_files(root: Path, expected: str) -> None:
                 or name.endswith(".tgz")
             ):
                 raise ValueError("发布包包含开发目录或本地配置，请检查构建排除项")
-        for path in [*files, *resources, queries]:
+        for path in [*files, root / "src/souwen/py.typed", *resources, queries]:
             relative = path.relative_to(root).as_posix()
             target = (
                 "souwen/server/census_queries.json"
@@ -59,6 +61,82 @@ def check_files(root: Path, expected: str) -> None:
             if name not in source_files or source.extractfile(name).read() != data:
                 raise ValueError(f"源码包缺少 {relative} 或内容与源码不一致")
     print(f"Verified {len(files)} Python files, {len(resources)} Skill files and census queries")
+
+
+async def check_sdk(sources: list[dict]) -> None:
+    """只装基础 wheel 时也能使用公开 SDK，错误路径无需联网。"""
+    from souwen import SouWen, SouWenError
+
+    async with SouWen() as client:
+        expected = {row["id"]: tuple(row["search_filters"]) for row in sources}
+        if {item.id: item.search_filters for item in client.sources()} != expected:
+            raise ValueError("Python SDK 和 CLI 的来源或筛选能力不一致")
+        for action in (client.search, client.fetch):
+            try:
+                await action("")
+            except SouWenError as exc:
+                if exc.code == "invalid_request" and not exc.retryable:
+                    continue
+                raise
+            raise ValueError("Python SDK 未拒绝空输入")
+        await check_detailed_results(client)
+
+
+async def check_detailed_results(client) -> None:
+    """在基础安装环境回放和 Node 共用的搜索、抓取及限流样本。"""
+    import httpx
+
+    from souwen import SouWenError
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+
+    fixtures = ROOT / "tests/fixtures/parity"
+    search = json.loads((fixtures / "search/detailed.json").read_text(encoding="utf-8"))
+    page = json.loads((fixtures / "fetch/detailed.json").read_text(encoding="utf-8"))
+    limited = json.loads((fixtures / "fetch/rate-limited.json").read_text(encoding="utf-8"))
+    replies = {e["request"]["origin"]: e["response"] for e in search["exchanges"]}
+
+    async def send(_client, request, **kwargs):
+        reply = replies.pop(f"{request.url.scheme}://{request.url.host}")
+        return httpx.Response(
+            reply["status"], headers=reply["headers"], json=reply["body"], request=request
+        )
+
+    delay = next(c for c in limited["cases"] if c["header"] == "31")
+    target = httpx.Request("GET", page["input"]["url"])
+    reads = [
+        httpx.Response(429, headers={"Retry-After": delay["header"]}, request=target),
+        httpx.Response(
+            200,
+            headers={"Content-Type": page["response"]["content_type"]},
+            content=page["response"]["body"].encode(),
+            request=target,
+        ),
+    ]
+    address = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("1.1.1.1", 443))
+    with (
+        patch.object(socket.socket, "connect", side_effect=AssertionError("安装验收禁止联网")),
+        patch.object(socket, "getaddrinfo", return_value=[address]),
+        patch.object(httpx.AsyncClient, "send", send),
+        patch.object(BaseScraper, "_do_resolved_request", side_effect=reads),
+        patch.object(BaseScraper, "_polite_delay", AsyncMock()),
+    ):
+        data = (await client.search(**search["input"])).model_dump(mode="json")
+        if data["stats"].pop("duration_ms") < 0 or replies or data != search["expected"]:
+            raise ValueError("安装后的多源归并、日期或统计与共享样本不一致")
+        try:
+            await client.fetch(**limited["input"])
+        except SouWenError as exc:
+            expected = {**limited["error"], "retry_after_seconds": delay["seconds"]}
+            if exc.info.model_dump(mode="json") != expected:
+                raise ValueError("安装后的限流信息与共享样本不一致") from exc
+        else:
+            raise ValueError("安装后的 SDK 未报告抓取限流")
+        data = (await client.fetch(**page["input"])).model_dump(mode="json")
+        if data["stats"].pop("duration_ms") < 0 or not data["meta"].pop("retrieved_at"):
+            raise ValueError("安装后的抓取缺少有效时间")
+        if data != page["expected"]:
+            raise ValueError("安装后的正文或续读位置与共享样本不一致")
+    print("Installed Python SDK matched shared search, fetch and 429 fixtures")
 
 
 def check_cli(expected: str) -> None:
@@ -88,6 +166,7 @@ def check_cli(expected: str) -> None:
             m.id for m in builtin_provider_manifests()
         ):
             raise ValueError("CLI 来源清单与安装包中的来源声明不一致")
+        asyncio.run(check_sdk(sources))
         target = Path(temp) / "skills"
         run("skill", "install", "--dir", str(target))
         installed = target / "souwen"
@@ -95,7 +174,9 @@ def check_cli(expected: str) -> None:
             encoding="utf-8"
         ).strip() != str(executable):
             raise ValueError("安装 Skill 失败或 CLI 定位文件不正确")
-        print(f"Installed CLI-only souwen {expected}, {len(sources)} sources and Agent Skill")
+        print(
+            f"Installed souwen {expected} Python SDK, CLI, {len(sources)} sources and Agent Skill"
+        )
 
 
 async def check_install(expected: str) -> None:

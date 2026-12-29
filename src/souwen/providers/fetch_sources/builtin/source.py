@@ -1,9 +1,4 @@
-"""builtin 通用抓取源（SPEC 7 单模块形态：声明 + Provider + 注册）。
-
-通用抓取的"请求构造与解析"是共享底座（egress 阶梯、IP-pin、提取器链、
-robots、大小限制都在其中），位于 runtime_clients/web/builtin.py 并同
-时服务 fetch 编排层；本模块声明源身份并注册它。
-"""
+"""通用网页正文抓取及来源元数据投影。"""
 
 from __future__ import annotations
 
@@ -17,7 +12,7 @@ from souwen.common_runtime.channel_overrides import without_source_channel_overr
 from souwen.common_runtime.errors import SouWenError
 from souwen.common_runtime.transport.errors import RateLimitError, SourceUnavailableError
 from souwen.config import SouWenConfig
-from souwen.platform.manifest_registry import ProviderManifest
+from souwen.platform.provider_spec import provider_manifest
 from souwen.platform.provider_spi import (
     ContentMetadata,
     ExecutionContext,
@@ -32,36 +27,15 @@ from souwen.platform.provider_spi import (
 from souwen.providers.runtime_clients.web._extractor_chain import content_quality
 from souwen.providers.runtime_clients.web.builtin import BuiltinFetcherClient
 
-BUILTIN_FETCH_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "builtin-fetch",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["fetch"],
-        "adapters": [
-            {
-                "id": "builtin-fetch",
-                "capability": "fetch",
-                "export": "BuiltinFetchProvider",
-                "availability": "always",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "builtin-fetch-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        # Targets are request-specific and validated before every connection.
-        "network": {"egress_hosts": [], "proxy_supported": True, "browser_required": False},
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["builtin-fetch-provider-config-v1"],
-        },
-    }
+# 通用抓取没有预设主机，每次建立连接前单独验证目标。
+BUILTIN_FETCH_MANIFEST = provider_manifest(
+    "builtin-fetch",
+    "BuiltinFetchProvider",
+    [],
+    capability="fetch",
+    adapter_id="builtin-fetch",
+    availability="always",
+    max_egress="proxy",
 )
 
 
@@ -212,6 +186,7 @@ def _canonical_result(
             "response_too_large": ProviderErrorCode.PAYLOAD_TOO_LARGE,
             "unsupported_media_type": ProviderErrorCode.UNSUPPORTED_MEDIA_TYPE,
             "empty_content": ProviderErrorCode.INVALID_UPSTREAM_RESPONSE,
+            "invalid_upstream_response": ProviderErrorCode.INVALID_UPSTREAM_RESPONSE,
         }.get(error_code, ProviderErrorCode.PROVIDER_UNAVAILABLE)
         raise ProviderError(code, provider_id=_PROVIDER_ID)
 
@@ -235,6 +210,11 @@ def _canonical_result(
         content=content,
         content_metadata=ContentMetadata(
             media_type=media_type,
+            format=getattr(receipt, "content_format", None),
+            author=getattr(receipt, "author", None),
+            published_date=getattr(receipt, "published_date", None),
+            language=raw.get("language") if isinstance(raw.get("language"), str) else None,
+            site_name=raw.get("sitename") if isinstance(raw.get("sitename"), str) else None,
             charset=raw.get("charset") if isinstance(raw.get("charset"), str) else None,
             retrieved_at=retrieved_at,
             truncated=bool(getattr(receipt, "content_truncated", False)),
@@ -257,9 +237,6 @@ def _canonical_result(
             ),
         ),
     )
-
-
-__all__ = ["BuiltinFetchProvider", "BuiltinFetchClientProtocol"]
 
 
 def build_provider(

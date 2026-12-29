@@ -81,6 +81,8 @@ def _item(
             resource_type=_first(_path(item, mapping.resource_type_path)),
             language=_first(_path(item, mapping.language_path)),
             open_access=access,
+            journal=getattr(item, "journal", None),
+            published_date=getattr(item, "publication_date", None),
         ),
     )
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.check_release_package import check_files
+from scripts.ci.check_release_package import check_detailed_results, check_files
 
 VERSION = "3.0.0a6"
 STEM = f"souwen-{VERSION}"
@@ -18,6 +18,7 @@ STEM = f"souwen-{VERSION}"
 def _archives(root: Path, *, omit="", alter="", extra=""):
     files = {
         "src/souwen/cli.py": b"# CLI",
+        "src/souwen/py.typed": b"",
         "src/souwen/skills/souwen/SKILL.md": b"# SouWen",
         "src/souwen/skills/souwen/references/verification.md": b"# Verification",
         "src/souwen/providers/example/source.py": b"# source",
@@ -53,10 +54,19 @@ def test_release_packages_match_checkout(tmp_path):
     check_files(tmp_path, VERSION)
 
 
+async def test_release_replays_shared_results_outside_checkout(tmp_path, monkeypatch):
+    from souwen import SouWen, SouWenConfig
+
+    monkeypatch.chdir(tmp_path)
+    async with SouWen(SouWenConfig()) as client:
+        await check_detailed_results(client)
+
+
 @pytest.mark.parametrize(
     "path",
     [
         "src/souwen/providers/example/source.py",
+        "src/souwen/py.typed",
         "scripts/census/queries.json",
         "src/souwen/skills/souwen/SKILL.md",
         "src/souwen/skills/souwen/references/verification.md",

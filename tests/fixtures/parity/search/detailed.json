@@ -1,0 +1,88 @@
+{
+  "case": "detailed-merge-counts-and-attribution",
+  "synthetic": true,
+  "input": {"query": "  optics  ", "domain": "paper", "providers": ["crossref", "openalex"], "limit": 2},
+  "exchanges": [
+    {
+      "provider": "crossref",
+      "request": {
+        "method": "GET", "origin": "https://api.crossref.org", "path": "/works",
+        "query": {"query": "optics", "rows": "2", "offset": "0"}
+      },
+      "response": {
+        "status": 200, "headers": {"content-type": "application/json"},
+        "body": {"message": {"total-results": 7, "items": [
+          {"DOI": "10.1234/shared", "title": ["Original title"], "issued": null, "created": {"date-parts": [[2026, 1, 1]]}, "publisher": "Test Press", "is-referenced-by-count": 0},
+          {"DOI": "10.1234/second", "title": ["Second"], "published-print": {"date-parts": [[2025, 2, 29]]}, "published": null, "issued": {"date-parts": [[2024, 4]]}}
+        ]}}
+      }
+    },
+    {
+      "provider": "openalex",
+      "request": {
+        "method": "GET", "origin": "https://api.openalex.org", "path": "/works",
+        "query": {"search": "optics", "page": "1", "per_page": "2"}
+      },
+      "response": {
+        "status": 200, "headers": {"content-type": "application/json"},
+        "body": {"meta": {"count": 11}, "results": [
+          {
+            "id": "https://openalex.org/W123", "doi": "https://doi.org/10.1234/SHARED", "display_name": "Another title",
+            "publication_year": 2025, "publication_date": "2025-03-20",
+            "authorships": [{"author": {"display_name": "Ada Example"}}],
+            "abstract_inverted_index": {"In": [0], "full": [1]},
+            "language": "en", "type": "article", "open_access": {"is_oa": false}, "cited_by_count": 23,
+            "primary_location": {"source": {"display_name": "Example Journal"}}
+          },
+          {"id": "https://openalex.org/W222", "doi": "10.1234/third", "display_name": "Second", "publication_year": 2024}
+        ]}
+      }
+    }
+  ],
+  "expected": {
+    "items": [
+      {
+        "id": "doi:10.1234/shared", "title": "Original title", "url": "https://doi.org/10.1234/shared",
+        "snippet": "In full", "rank": 1, "authors": ["Ada Example"], "year": 2025,
+        "sources": ["crossref", "openalex"],
+        "identifiers": [
+          {"scheme": "doi", "value": "10.1234/shared"},
+          {"scheme": "doi", "value": "10.1234/SHARED"},
+          {"scheme": "openalex", "value": "https://openalex.org/W123"}
+        ],
+        "metadata": {
+          "resource_type": "article", "language": "en", "open_access": false, "citation_count": 0,
+          "publisher": "Test Press", "journal": "Example Journal", "published_date": "2025-03-20", "repository": null
+        },
+        "field_sources": {
+          "snippet": "openalex", "year": "openalex", "authors": "openalex", "language": "openalex",
+          "open_access": "openalex", "resource_type": "openalex", "journal": "openalex", "published_date": "openalex"
+        },
+        "citation_counts": {"crossref": 0, "openalex": 23}
+      },
+      {
+        "id": "doi:10.1234/second", "title": "Second", "url": "https://doi.org/10.1234/second",
+        "snippet": null, "rank": 2, "authors": [], "year": 2024, "sources": ["crossref"],
+        "identifiers": [{"scheme": "doi", "value": "10.1234/second"}],
+        "metadata": {
+          "resource_type": null, "language": null, "open_access": null, "citation_count": null,
+          "publisher": null, "journal": null, "published_date": "2024-04", "repository": null
+        },
+        "field_sources": {}, "citation_counts": {}
+      }
+    ],
+    "meta": {
+      "domain": "paper", "limit": 2, "requested": ["crossref", "openalex"], "attempted": ["crossref", "openalex"],
+      "succeeded": ["crossref", "openalex"], "failed": [], "skipped": [], "cancelled": [], "partial": false
+    },
+    "counts": [
+      {"provider": "crossref", "returned": 2, "matched": 7, "status": "reported", "relation": "eq"},
+      {"provider": "openalex", "returned": 2, "matched": 11, "status": "reported", "relation": "eq"}
+    ],
+    "stats": {"received": 4, "unique": 3, "duplicates": 1, "returned": 2, "omitted": 1},
+    "messages": [
+      {"code": "more_matches", "level": "info", "message": "有来源报告的命中量高于本页取得的条数，请查看 counts。"},
+      {"code": "result_limit", "level": "info", "message": "部分去重后的记录超出本次返回上限。"}
+    ]
+  }
+}

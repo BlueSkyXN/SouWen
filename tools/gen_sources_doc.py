@@ -53,8 +53,8 @@ def declared_sources() -> dict[str, tuple[str, ...]]:
 
     Parsed statically so the generator stays offline and does not import the
     runtime (a source module may require optional extras). The id comes from
-    the manifest literal, not the directory name — `builtin/` declares
-    `builtin-fetch`.
+    the manifest builder or dictionary literal. For example, `builtin/`
+    declares `builtin-fetch`.
     """
     declared: dict[str, tuple[str, ...]] = {}
     for namespace in _NAMESPACES:
@@ -62,6 +62,28 @@ def declared_sources() -> dict[str, tuple[str, ...]]:
             refs: tuple[str, ...] = ()
             manifest_id: str | None = None
             for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id
+                    in {"provider_manifest", "search_manifest", "scraper_search_manifest"}
+                ):
+                    options = {kw.arg: kw.value for kw in node.keywords}
+                    identity = node.args[0] if node.args else options.get("provider_id")
+                    if not isinstance(identity, ast.Constant) or not isinstance(
+                        identity.value, str
+                    ):
+                        raise ValueError(f"{module}: expected a literal provider ID")
+                    manifest_id = identity.value
+                    required = options.get("required_secrets")
+                    if required is not None:
+                        names = ast.literal_eval(required)
+                        if not isinstance(names, (list, tuple)) or not all(
+                            isinstance(name, str) for name in names
+                        ):
+                            raise ValueError(f"{module}: expected literal secret references")
+                        refs = tuple(names)
+                    break
                 if not isinstance(node, ast.Dict):
                     continue
                 keys = [

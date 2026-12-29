@@ -1,9 +1,4 @@
-"""arxiv_fulltext（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""读取 arXiv 的 HTML 论文正文。"""
 
 from __future__ import annotations
 
@@ -12,6 +7,7 @@ import re
 from bs4 import BeautifulSoup
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from souwen.common_runtime.content import is_full_response
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.provider_support.rate_limiter import TokenBucketLimiter
 from souwen.config import SouWenConfig
@@ -20,6 +16,7 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     ClientFetchProvider,
     ClientFetchSpec,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spi import (
@@ -37,48 +34,9 @@ from urllib.parse import urlsplit
 from souwen.platform.provider_spi import FetchResult as ProviderFetchResult
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-ARXIV_FULLTEXT_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "arxiv_fulltext",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["fetch"],
-        "adapters": [
-            {
-                "id": "arxiv_fulltext-fetch",
-                "capability": "fetch",
-                "export": "ArxivFulltextFetchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "arxiv-fulltext-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["arxiv.org"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["arxiv-fulltext-provider-config-v1"],
-        },
-    }
+ARXIV_FULLTEXT_PROVIDER_MANIFEST = provider_manifest(
+    "arxiv_fulltext", "ArxivFulltextFetchProvider", ["arxiv.org"], capability="fetch"
 )
-
-__all__ = ["ARXIV_FULLTEXT_PROVIDER_MANIFEST"]
-
 
 ARXIV_FULLTEXT_FETCH_PROFILE = ClientFetchProviderSpec(
     provider_id="arxiv_fulltext",
@@ -93,9 +51,6 @@ ARXIV_FULLTEXT_FETCH_PROFILE = ClientFetchProviderSpec(
     target_contract="arxiv_publication_url",
     configuration_keys=("enabled",),
 )
-
-__all__ = ["ARXIV_FULLTEXT_FETCH_PROFILE"]
-
 
 logger = logging.getLogger(__name__)
 
@@ -164,14 +119,7 @@ class ArxivFulltextClient:
     # ------------------------------------------------------------------
 
     async def get_fulltext(self, paper_id: str) -> FetchResult:
-        """按 arXiv ID 获取论文全文。
-
-        Args:
-            paper_id: arXiv ID（如 ``2301.00001`` 或 ``2301.00001v2``）。
-
-        Returns:
-            FetchResult。失败时 ``error`` 字段被填充，``content`` 为空。
-        """
+        """读取指定 arXiv ID 的 HTML 版本，可带版本号。失败时 error 有值且正文为空。"""
         abs_url = f"{_ABS_BASE}/{paper_id}"
         html_url = f"{_HTML_BASE}/{paper_id}"
         error = "arXiv HTML 请求失败"
@@ -183,7 +131,7 @@ class ArxivFulltextClient:
             logger.warning("arXiv HTML 请求失败: %s", exc)
             html_resp = None
 
-        if html_resp is not None and html_resp.status_code == 200:
+        if html_resp is not None and is_full_response(html_resp.status_code, html_resp.headers):
             try:
                 title, text = self._extract_html_text(html_resp.text)
                 return FetchResult(
@@ -256,6 +204,7 @@ def _project(
         content=content,
         content_metadata=ContentMetadata(
             media_type="text/plain",
+            format="text",
             retrieved_at=retrieved_at,
             truncated=False,
             content_length=len(content.encode()),
@@ -307,8 +256,6 @@ def _final_url(receipt: Any, paper_id: str) -> str:
 
 
 _FETCH_SPEC = ClientFetchSpec(ARXIV_FULLTEXT_FETCH_PROFILE.provider_id, _invoke, _project)
-
-__all__ = ["ArxivFulltextClientProtocol", "ArxivFulltextFetchProvider"]
 
 
 def build_provider(

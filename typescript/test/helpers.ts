@@ -31,6 +31,28 @@ export function loadParityCase(name = 'crossref-paper.json'): ParityCase {
   return JSON.parse(readFileSync(join(PARITY_DIR, name), 'utf8')) as ParityCase
 }
 
+/** 只将 TS 字段改成共享样本使用的下划线写法，值和数组顺序原样核对。 */
+export function wireKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(wireKeys)
+  if (value === null || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+    key.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), wireKeys(item),
+  ]))
+}
+
+export async function assertDetailedCase(Client: typeof SouWen): Promise<void> {
+  const fixture = loadParityCase('detailed.json')
+  const { transport, requests } = fixtureTransport(fixture)
+  const result = await new Client({ apiTransport: transport }).search({ ...fixture.input, detailed: true })
+  const { durationMs, ...stats } = result.stats
+  assert.ok(Number.isInteger(durationMs) && durationMs >= 0)
+  assert.deepStrictEqual(wireKeys({ ...result, stats }), fixture.expected)
+  assert.equal(requests.length, fixture.exchanges.length)
+  for (const x of fixture.exchanges) {
+    assertRequestMatches(requests.find(r => r.provider === x.provider)!, x.request)
+  }
+}
+
 /** 变体只复用 P01 请求和 HTTP 外层，每份 message 与预期均独立给出。 */
 export function loadCrossrefCases(): ParityCase[] {
   const base = loadParityCase()

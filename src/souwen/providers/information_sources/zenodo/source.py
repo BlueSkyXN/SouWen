@@ -26,14 +26,19 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
-    SearchIdentifier,
     SearchItem,
     SearchMeta,
     SearchPage,
     SearchRequest,
 )
 from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_date,
+    paper_identifiers,
+)
 from typing import Any, Protocol
 
 
@@ -379,9 +384,10 @@ def _item(paper: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider="zenodo", attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=paper_date(paper),
             year=_year(paper.year),
             authors=_authors(paper),
-            identifiers=(SearchIdentifier(scheme="zenodo", value=identifier),),
+            identifiers=paper_identifiers("zenodo", identifier, getattr(paper, "doi", None)),
             resource_type=_text(getattr(paper, "raw", {}).get("resource_subtype")),
         ),
     )

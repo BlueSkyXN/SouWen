@@ -5,11 +5,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from importlib.util import find_spec
+from codecs import lookup
 from collections.abc import Mapping
+from contextlib import suppress
+from importlib.util import find_spec
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
+import httpx
+
+from souwen.common_runtime.content import is_full_response, parse_content_type
 from souwen.common_runtime.security import resolve_fetch_target_async
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
 from souwen.common_runtime.transport.errors import RateLimitError
@@ -29,18 +34,6 @@ _ROBOTS_USER_AGENT = "SouWen/1.0 (+https://github.com/BlueSkyXN/SouWen)"
 _CJK_PATTERN = r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\u3040-\u30ff\u31f0-\u31ff\uac00-\ud7af]"
 _TARGET_JSON_MEDIA_TYPES = frozenset({"application/json"})
 _TARGET_XML_MEDIA_TYPES = frozenset({"application/xml", "text/xml"})
-
-
-def _target_media_type(value: str | None) -> tuple[str, str | None]:
-    """Parse a bounded response content type for the canonical Fetch contract."""
-    raw_value = value if isinstance(value, str) else ""
-    parts = [part.strip() for part in raw_value.split(";")]
-    media_type = parts[0].lower()
-    charset = None
-    for part in parts[1:]:
-        if part.lower().startswith("charset="):
-            charset = part.split("=", 1)[1].strip().strip('"') or None
-    return media_type, charset
 
 
 def _target_media_type_allowed(media_type: str) -> bool:
@@ -412,14 +405,25 @@ class BuiltinFetcherClient(BaseScraper):
 
             final_url = current_url
 
-            if enforce_target_contract and resp.status_code >= 400:
+            def reject(code: str, message: str, **details: Any) -> FetchResult:
+                if enforce_target_contract:
+                    details["target_error_code"] = code
                 return FetchResult(
                     url=url,
                     final_url=final_url,
                     source=self.PROVIDER_NAME,
-                    error=f"目标页面返回 HTTP {resp.status_code}",
-                    raw={"status_code": resp.status_code, "target_error_code": "upstream_error"},
+                    error=message,
+                    raw={"status_code": resp.status_code, **details},
                 )
+
+            if enforce_target_contract:
+                status = resp.status_code
+                if status in (401, 403):
+                    return reject("policy_blocked", f"目标页面拒绝访问 (HTTP {status})")
+                if status >= 500 or status == 429:
+                    return reject("upstream_error", f"目标页面返回 HTTP {status}")
+                if not is_full_response(status, resp.headers):
+                    return reject("invalid_upstream_response", "目标页面未返回完整正文")
             # 大小保护一：响应头声明的 Content-Length
             content_length_header = resp.headers.get("content-length") or resp.headers.get(
                 "Content-Length"
@@ -436,59 +440,40 @@ class BuiltinFetcherClient(BaseScraper):
                         declared_size,
                         self.MAX_RESPONSE_SIZE,
                     )
-                    return FetchResult(
-                        url=url,
-                        final_url=final_url,
-                        source=self.PROVIDER_NAME,
-                        error=(
-                            f"响应体过大: Content-Length={declared_size} "
-                            f"> 上限 {self.MAX_RESPONSE_SIZE}"
-                        ),
-                        raw={
-                            "provider": "builtin",
-                            "status_code": resp.status_code,
-                            "content_length": declared_size,
-                            "oversized": True,
-                            **(
-                                {"target_error_code": "response_too_large"}
-                                if enforce_target_contract
-                                else {}
-                            ),
-                        },
+                    return reject(
+                        "response_too_large",
+                        f"响应体过大: Content-Length={declared_size} > 上限 {self.MAX_RESPONSE_SIZE}",
+                        provider="builtin",
+                        content_length=declared_size,
+                        oversized=True,
                     )
 
-            media_type, charset = _target_media_type(resp.headers.get("content-type"))
+            content_type = resp.headers.get("content-type", "")
+            media_type, charset = parse_content_type(content_type)
             if enforce_target_contract and not _target_media_type_allowed(media_type):
-                return FetchResult(
-                    url=url,
-                    final_url=final_url,
-                    source=self.PROVIDER_NAME,
-                    error="响应媒体类型不受支持",
-                    raw={
-                        "provider": "builtin",
-                        "status_code": resp.status_code,
-                        "media_type": media_type or "unknown",
-                        "target_error_code": "unsupported_media_type",
-                    },
+                return reject(
+                    "unsupported_media_type",
+                    "响应媒体类型不受支持",
+                    provider="builtin",
+                    media_type=media_type or "unknown",
                 )
 
             body = getattr(resp, "content", b"")
             body_size = len(body) if isinstance(body, bytes | bytearray) else 0
             if enforce_target_contract and body_size > self.MAX_RESPONSE_SIZE:
-                return FetchResult(
-                    url=url,
-                    final_url=final_url,
-                    source=self.PROVIDER_NAME,
-                    error="解压后响应体超过上限",
-                    raw={
-                        "provider": "builtin",
-                        "status_code": resp.status_code,
-                        "content_length": body_size,
-                        "oversized": True,
-                        "target_error_code": "response_too_large",
-                    },
+                return reject(
+                    "response_too_large",
+                    "解压后响应体超过上限",
+                    provider="builtin",
+                    content_length=body_size,
+                    oversized=True,
                 )
 
+            # HTTPX 可能把成对反斜杠后的结束引号当成转义引号，漏读后面的真实声明。
+            if enforce_target_contract and "\\" in content_type:
+                if isinstance(resp, httpx.Response) and charset != resp.charset_encoding:
+                    with suppress(LookupError):
+                        resp.encoding = lookup(charset or "utf-8").name
             html = resp.text
 
             # 大小保护二：实际正文长度（防御 Content-Length 缺失或撒谎）
@@ -499,39 +484,28 @@ class BuiltinFetcherClient(BaseScraper):
                     len(html),
                     self.MAX_RESPONSE_SIZE,
                 )
-                return FetchResult(
-                    url=url,
-                    final_url=final_url,
-                    source=self.PROVIDER_NAME,
-                    error=(f"响应体过大: 实际 {len(html)} 字节 > 上限 {self.MAX_RESPONSE_SIZE}"),
-                    raw={
-                        "provider": "builtin",
-                        "status_code": resp.status_code,
-                        "content_length": len(html),
-                        "oversized": True,
-                        **(
-                            {"target_error_code": "response_too_large"}
-                            if enforce_target_contract
-                            else {}
-                        ),
-                    },
+                return reject(
+                    "response_too_large",
+                    f"响应体过大: 实际 {len(html)} 字节 > 上限 {self.MAX_RESPONSE_SIZE}",
+                    provider="builtin",
+                    content_length=len(html),
+                    oversized=True,
+                )
+
+            if (
+                enforce_target_contract
+                and html
+                and (html.startswith("%PDF-") or re.search(r"[\x00-\x08\x0b\x0e-\x1f]", html))
+            ):
+                return reject(
+                    "unsupported_media_type", "响应中包含非文本内容", media_type=media_type
                 )
 
             if not html or (not enforce_target_contract and len(html.strip()) < 100):
-                return FetchResult(
-                    url=url,
-                    final_url=final_url,
-                    source=self.PROVIDER_NAME,
-                    error="页面内容过短或为空",
-                    raw={
-                        "status_code": resp.status_code,
-                        "content_length": body_size if enforce_target_contract else len(html),
-                        **(
-                            {"target_error_code": "empty_content"}
-                            if enforce_target_contract
-                            else {}
-                        ),
-                    },
+                return reject(
+                    "empty_content",
+                    "页面内容过短或为空",
+                    content_length=body_size if enforce_target_contract else len(html),
                 )
 
             # 提取正文：CSS 选择器优先，否则 trafilatura 全页提取
@@ -611,6 +585,10 @@ class BuiltinFetcherClient(BaseScraper):
                 from souwen.providers.runtime_clients.web._extractor_chain import extract_body
 
                 extracted = await extract_body(html, url)
+            if media_type in {"text/html", "application/xhtml+xml"}:
+                from souwen.providers.runtime_clients.web._extractor_chain import with_page_metadata
+
+                extracted = with_page_metadata(html, extracted)
             content = extracted["content"]
 
             # 更好的内容验证：检查长度和词数（基于完整提取结果）
@@ -622,22 +600,12 @@ class BuiltinFetcherClient(BaseScraper):
                 not enforce_target_contract
                 and (len(content) < MIN_CONTENT_LENGTH or word_count < MIN_WORD_COUNT)
             ):
-                return FetchResult(
-                    url=url,
-                    final_url=final_url,
-                    source=self.PROVIDER_NAME,
-                    error=f"提取内容过短 (长度:{len(content) if content else 0}, 词数:{word_count})",
-                    raw={
-                        "status_code": resp.status_code,
-                        "content_length": len(html),
-                        "extracted_length": len(content) if content else 0,
-                        "word_count": word_count,
-                        **(
-                            {"target_error_code": "empty_content"}
-                            if enforce_target_contract
-                            else {}
-                        ),
-                    },
+                return reject(
+                    "empty_content",
+                    f"提取内容过短 (长度:{len(content or '')}, 词数:{word_count})",
+                    content_length=len(html),
+                    extracted_length=len(content or ""),
+                    word_count=word_count,
                 )
 
             # 分页切片：start_index / max_length

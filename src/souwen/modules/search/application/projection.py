@@ -49,7 +49,9 @@ def project_search_page(page: SearchPage) -> CompactSearchSummary:
             title=item.title,
             url=str(item.url) if item.url is not None else None,
             snippet=(item.snippet or "").strip() or None,
-            year=item.attributes.year if item.attributes is not None else None,
+            year=item.attributes.year
+            if item.attributes is not None and item.attributes.year is not None
+            else item.legacy_year,
             authors=item.attributes.authors if item.attributes is not None else (),
         )
         for item in page.items

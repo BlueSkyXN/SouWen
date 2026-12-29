@@ -1,9 +1,4 @@
-"""coolapk（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""酷安社区检索。"""
 
 from __future__ import annotations
 
@@ -15,54 +10,16 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     CnScraperBinding,
     CnScraperSearchProvider,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.providers.runtime_clients.web._ddg_site_search import DdgSiteSearchClient
 from souwen.providers.runtime_clients.web.duckduckgo import DuckDuckGoClient
 from typing import Any, Protocol
 
-
-from souwen.platform.manifest_registry import ProviderManifest
-
-COOLAPK_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "coolapk",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "coolapk-search",
-                "capability": "search",
-                "export": "CoolapkSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "coolapk-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["html.duckduckgo.com"],
-            "min_egress": "impersonate",
-            "max_egress": "browser",
-            "proxy_supported": True,
-            "browser_required": True,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["coolapk-provider-config-v1"],
-        },
-    }
+COOLAPK_PROVIDER_MANIFEST = provider_manifest(
+    "coolapk", "CoolapkSearchProvider", ["html.duckduckgo.com"], max_egress="browser"
 )
-__all__ = ["COOLAPK_PROVIDER_MANIFEST"]
-
-
 COOLAPK_PROVIDER_SPEC = ClientSearchProviderSpec(
     provider_id="coolapk",
     adapter_id="coolapk-search",
@@ -75,7 +32,6 @@ COOLAPK_PROVIDER_SPEC = ClientSearchProviderSpec(
     ),
     configuration_keys=("enabled",),
 )
-__all__ = ["COOLAPK_PROVIDER_SPEC"]
 
 
 class CoolapkClient(DdgSiteSearchClient):
@@ -101,9 +57,6 @@ def create_coolapk_client() -> Any:
     from souwen.providers.runtime_clients.web.coolapk import CoolapkClient
 
     return CoolapkClient()
-
-
-__all__ = ["CoolapkClientProtocol", "CoolapkSearchProvider", "create_coolapk_client"]
 
 
 def build_provider(

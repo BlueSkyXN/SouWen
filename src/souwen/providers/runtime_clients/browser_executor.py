@@ -58,6 +58,7 @@ class InProcessBrowserFetchExecutor:
         except BrowserAcquisitionError as exc:
             code = {
                 "policy_blocked": ProviderErrorCode.POLICY_BLOCKED,
+                "invalid_upstream_response": ProviderErrorCode.INVALID_UPSTREAM_RESPONSE,
                 "browser_timeout": ProviderErrorCode.DEADLINE_EXCEEDED,
             }.get(exc.code, ProviderErrorCode.PROVIDER_UNAVAILABLE)
             raise ProviderError(code, provider_id="builtin-fetch") from None
@@ -70,6 +71,7 @@ class InProcessBrowserFetchExecutor:
             content=outcome.content,
             content_metadata=ContentMetadata(
                 media_type=outcome.media_type,
+                format="text",
                 charset=outcome.charset,
                 retrieved_at=retrieved_at,
                 truncated=outcome.truncated,

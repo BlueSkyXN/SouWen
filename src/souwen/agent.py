@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from souwen.config import SouWenConfig, get_config
+from souwen.inputs import InputError, check_filters, supported_filters
 from souwen.modules.fetch.application.reader import (
     DEFAULT_MAX_CHARS,
     FetchReaderService,
@@ -34,6 +35,7 @@ from souwen.platform.provider_spi import (
     ProviderErrorCode,
     ProviderRef,
     RequestContext,
+    SearchFilters,
     SearchPageRequest,
     SearchRequest,
 )
@@ -55,6 +57,7 @@ class AgentSourceStatus:
     missing_fields: tuple[str, ...] = ()
     supports_stats: bool = False
     stats_modes: tuple[str, ...] = ()
+    search_filters: tuple[str, ...] = ()
 
 
 class AgentRuntime:
@@ -97,22 +100,31 @@ class AgentRuntime:
         domain: str = "web",
         limit: int = 8,
         providers: tuple[str, ...] | None = None,
+        filters: SearchFilters | None = None,
     ) -> SearchRun:
         """一次搜索保留每条结果的来源、标识符和各源计数。"""
         return await self._runtime.services.search.search_with_counts(
-            self._search_request(query, domain, limit, providers),
+            self._search_request(query, domain, limit, providers, filters),
             self._context(),
             ExecutionContext.with_timeout(_AGENT_EXECUTION_TIMEOUT_SECONDS),
         )
 
     @staticmethod
     def _search_request(
-        query: str, domain: str, limit: int, providers: tuple[str, ...] | None
+        query: str,
+        domain: str,
+        limit: int,
+        providers: tuple[str, ...] | None,
+        filters: SearchFilters | None = None,
     ) -> SearchRequest:
         try:
+            if filters is not None:
+                filters = SearchFilters.model_validate(filters)
+                check_filters(providers, filters)
             return SearchRequest(
                 query=query,
                 domains=(domain,),
+                filters=filters,
                 page=SearchPageRequest(limit=limit),
                 providers=(
                     tuple(ProviderRef(id=provider_id, kind="search") for provider_id in providers)
@@ -120,7 +132,7 @@ class AgentRuntime:
                     else None
                 ),
             )
-        except ValidationError:
+        except (ValidationError, InputError):
             raise ProviderError(ProviderErrorCode.INVALID_REQUEST) from None
 
     async def fetch(
@@ -156,6 +168,7 @@ class AgentRuntime:
                     missing_fields=item.missing_fields,
                     supports_stats=bool(metrics and metrics.modes),
                     stats_modes=metrics.modes if metrics else (),
+                    search_filters=supported_filters(item.provider),
                 )
             )
         return tuple(items)
@@ -169,6 +182,12 @@ class AgentRuntime:
         refresh: bool = False,
     ) -> tuple[SourceStat, ...]:
         """读取支持计数的源，点名不支持的源时返回明确的 unsupported。"""
+        if (
+            (domain is not None and domain not in self._domains_by_provider.values())
+            or (query is not None and not isinstance(query, str))
+            or not isinstance(refresh, bool)
+        ):
+            raise ProviderError(ProviderErrorCode.INVALID_REQUEST)
         sources = tuple(
             item
             for item in self.sources()

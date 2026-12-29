@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from souwen.common_runtime.content import is_interstitial
 from souwen.platform.provider_spi import (
+    ContentMetadata,
     FetchContentOptions,
     ExecutionContext,
     FetchBatch,
@@ -55,6 +56,10 @@ class FetchPage:
     egress: str
     sources: tuple[str, ...]
     truncated: bool = False
+    metadata: ContentMetadata | None = None
+    partial: bool = False
+    attempted: tuple[str, ...] = ()
+    cached: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +78,9 @@ class FetchPageSource:
     providers: tuple[str, ...]
     egress: str = "direct"
     truncated: bool = False
+    metadata: ContentMetadata | None = None
+    partial: bool = False
+    attempted: tuple[str, ...] = ()
 
 
 class FetchReaderService:
@@ -122,9 +130,11 @@ class FetchReaderService:
             execution.raise_if_cancelled_or_expired()
             cached = self._cache.get(cache_key)
             if not refresh and cached is not None and cached.expires_at > self._clock():
+                cache_hit = True
                 self._cache.move_to_end(cache_key)
                 source = cached.page_source
             else:
+                cache_hit = False
                 if cached is not None:
                     self._cached_chars -= len(self._cache.pop(cache_key).page_source.content)
                 source = await self._fetch_full(url, provider, context, execution)
@@ -152,6 +162,10 @@ class FetchReaderService:
             egress=source.egress,
             sources=source.providers,
             truncated=source.truncated,
+            metadata=source.metadata,
+            partial=source.partial,
+            attempted=source.attempted,
+            cached=cache_hit,
         )
 
     async def _fetch_full(
@@ -192,6 +206,9 @@ class FetchReaderService:
             final_url=str(result.final_url) if result.final_url is not None else url,
             content=result.content,
             providers=providers,
+            metadata=result.content_metadata,
+            partial=batch.meta.partial,
+            attempted=tuple(dict.fromkeys(p.provider for p in result.provenance)),
             truncated=bool(result.content_metadata and result.content_metadata.truncated),
             egress=(
                 result.content_metadata.egress

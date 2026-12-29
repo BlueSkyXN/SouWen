@@ -22,6 +22,7 @@ from souwen.platform.provider_spi.dto import (
     ProviderProvenance,
     ProviderRef,
     Provenance,
+    RepositoryMetadata,
     RequestContext,
     SearchDomain,
     SearchAttributes,
@@ -29,9 +30,12 @@ from souwen.platform.provider_spi.dto import (
     SearchIdentifier,
     SearchItem,
     SearchMeta,
+    SearchMetadata,
     SearchPage,
     SearchPageRequest,
+    SearchQuery,
     SearchRequest,
+    SourceFailure,
 )
 from souwen.platform.provider_spi.errors import ProviderError, ProviderErrorCode
 from souwen.platform.provider_spi.execution import ExecutionContext, MAX_EXECUTION_SECONDS
@@ -64,6 +68,7 @@ __all__ = [
     "ProviderProvenance",
     "ProviderRef",
     "Provenance",
+    "RepositoryMetadata",
     "RequestContext",
     "SearchDomain",
     "SearchAttributes",
@@ -71,8 +76,11 @@ __all__ = [
     "SearchIdentifier",
     "SearchItem",
     "SearchMeta",
+    "SearchMetadata",
     "SearchPage",
     "SearchPageRequest",
+    "SearchQuery",
     "SearchProvider",
     "SearchRequest",
+    "SourceFailure",
 ]

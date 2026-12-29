@@ -9,7 +9,15 @@ export type SourceId = 'crossref' | 'openalex' | 'ietf' | 'github'
 /** 首批领域。通用网页搜索源尚未移植，禁止把 `paper` 当作默认领域。 */
 export type Domain = 'paper' | 'code'
 
-export interface SearchInput {
+export interface SearchFilters {
+  language?: string
+  yearFrom?: number
+  yearTo?: number
+  openAccess?: boolean
+  resourceType?: string
+}
+
+export interface SearchInput extends SearchFilters {
   /** 检索文本；先检查原始长度（1–4096 个码点）再去除首尾空白，空白文本拒绝。 */
   query: string
   /** 显式必填；未实现的领域返回 `unsupported_capability`。 */
@@ -18,8 +26,43 @@ export interface SearchInput {
   limit?: number
   /** 点名来源；须非空、无重复且与领域相符。缺省按领域默认顺序。 */
   providers?: readonly SourceId[]
+  /** 详细模式与 CLI、HTTP 共享 1–50 条的范围。 */
+  detailed?: boolean
   /** 取消信号；取消后立即中止请求并返回 `cancelled`。 */
   signal?: AbortSignal
+}
+
+export type DetailedSearchInput = { detailed: true } & (
+  SearchInput | (Omit<SearchInput, 'domain'> & { providers: readonly SourceId[] })
+)
+
+export interface Message {
+  code: 'partial_results' | 'early_stop' | 'more_matches' | 'result_limit' | 'no_results'
+    | 'incomplete_results' | 'records_dropped'
+    | 'archive_snapshot' | 'low_quality' | 'source_truncated' | 'more_content'
+  level: 'info' | 'warning'
+  message: string
+}
+
+export interface RepositoryMetadata {
+  stars: number | null
+  forks: number | null
+  programmingLanguage: string | null
+  updatedAt: string | null
+  license: string | null
+  topics: string[]
+  archived: boolean | null
+}
+
+export interface SearchMetadata {
+  resourceType: string | null
+  language: string | null
+  openAccess: boolean | null
+  citationCount: number | null
+  journal: string | null
+  publisher: string | null
+  publishedDate: string | null
+  repository: RepositoryMetadata | null
 }
 
 export interface SearchItem {
@@ -53,6 +96,7 @@ export type ErrorCode =
 export interface Failure {
   provider: SourceId
   code: ErrorCode
+  retryAfterSeconds?: number | null
 }
 
 export interface SearchResult {
@@ -75,11 +119,64 @@ export interface SearchResult {
   }[]
 }
 
+export interface SearchHit extends SearchItem {
+  metadata: SearchMetadata
+  /** 首条记录缺失、由其他记录补全的字段名及其来源。 */
+  fieldSources: Record<string, SourceId>
+  citationCounts: Partial<Record<SourceId, number>>
+}
+
+export interface DetailedSearchResult extends SearchResult {
+  items: SearchHit[]
+  meta: Omit<SearchResult['meta'], 'failed'> & {
+    domain: Domain
+    limit: number
+    attempted: SourceId[]
+    failed: (Failure & { retryAfterSeconds: number | null })[]
+    skipped: SourceId[]
+    cancelled: SourceId[]
+  }
+  stats: {
+    received: number
+    unique: number
+    duplicates: number
+    returned: number
+    omitted: number
+    durationMs: number
+  }
+  messages: Message[]
+}
+
 export interface FetchInput {
   url: string
   maxChars?: number
   start?: number
+  provider?: 'builtin-fetch'
+  detailed?: boolean
   signal?: AbortSignal
+}
+
+export interface DetailedFetchResult extends FetchPage {
+  meta: {
+    requestedUrl: string
+    attempted: string[]
+    cached: false
+    partial: boolean
+    quality: 'high' | 'low'
+    format: 'text' | 'markdown' | null
+    mediaType: string
+    charset: string | null
+    retrievedAt: string
+    author: string | null
+    publishedDate: string | null
+    language: string | null
+    siteName: string | null
+    archived: false
+    archivedAt: null
+    archiveUrl: null
+  }
+  stats: { returnedChars: number, durationMs: number }
+  messages: Message[]
 }
 
 export interface FetchPage {

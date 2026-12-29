@@ -3,6 +3,21 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from email.policy import default as email_policy
+
+
+def parse_content_type(value: str | None) -> tuple[str, str | None]:
+    """按带引号的参数边界读取 charset，保留缺失或无效的媒体类型供调用方判断。"""
+    raw = value if isinstance(value, str) else ""
+    charset = email_policy.header_factory("Content-Type", raw).params.get("charset")
+    return raw.partition(";")[0].strip().lower(), charset.lower() if charset else None
+
+
+def is_full_response(status: int, headers: Iterable[str]) -> bool:
+    """正文读取没有发出范围请求，不能把返回的某段字节当成完整页面。"""
+    return status == 200 and not any(name.lower() == "content-range" for name in headers)
+
 
 # 只匹配页首提示，避免把正文讨论验证码、登录或 HTTP 错误的文章整篇丢弃。
 _NOTICE = re.compile(

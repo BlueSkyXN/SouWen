@@ -1,4 +1,4 @@
-import type { ApiReply, Domain, SourceId } from '../types.js'
+import type { ApiReply, Domain, SearchFilters, SearchMetadata, SourceId } from '../types.js'
 
 /** 来源适配器解析出的规范化条目；合并前的内部形态。 */
 export interface ProviderItem {
@@ -13,6 +13,9 @@ export interface ProviderItem {
   identifiers: { scheme: string, value: string }[]
   authors: string[]
   year: number | null
+  /** 仅供旧模式展示，不参与去重或元数据补全。 */
+  legacyYear?: number
+  metadata?: Partial<SearchMetadata>
 }
 
 export interface ProviderPage {
@@ -20,11 +23,13 @@ export interface ProviderPage {
   /** 有依据的上游命中总量；无字段或字段非法时为 null（表现为 unknown）。 */
   total: number | null
   totalRelation: 'eq' | 'gte' | 'estimate' | null
+  incompleteResults?: boolean
+  droppedRecords?: number
   /** 来源协议明确允许的补查，沿用本次调用的预算，最多一次。 */
   followUp?: ApiRequestSpec
 }
 
-export interface ProviderQueryInput {
+export interface ProviderQueryInput extends SearchFilters {
   query: string
   limit: number
 }
@@ -49,6 +54,7 @@ export interface SearchProviderDeclaration {
   readonly optInOnly: boolean
   /** 上游是否声明可采信的命中总量字段。 */
   readonly reportsTotals: boolean
+  readonly searchFilters?: readonly (keyof SearchFilters)[]
   buildRequest(input: ProviderQueryInput): ApiRequestSpec
   /** 解析响应并投影为内部条目；结构畸形时抛出 InvalidUpstreamError。 */
   parseReply(reply: ApiReply, limit: number, query?: string): ProviderPage

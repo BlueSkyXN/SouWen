@@ -1,9 +1,4 @@
-"""huggingface（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""Hugging Face Papers 检索。"""
 
 from __future__ import annotations
 
@@ -13,7 +8,11 @@ from souwen.common_runtime.provider_support.exceptions import ParseError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.provider_support.rate_limiter import TokenBucketLimiter
 from souwen.config import SouWenConfig
-from souwen.platform.provider_spec import RestJsonProviderSpec, RestJsonSearchProvider
+from souwen.platform.provider_spec import (
+    RestJsonProviderSpec,
+    RestJsonSearchProvider,
+    provider_manifest,
+)
 from souwen.platform.provider_spec.models import (
     HttpOperation,
     SearchRequestMapping,
@@ -23,44 +22,8 @@ from souwen.providers.runtime_clients.models import Author, PaperResult, SearchR
 from typing import Any, Protocol
 from urllib.parse import quote
 
-
-from souwen.platform.manifest_registry import ProviderManifest
-
-HUGGINGFACE_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "huggingface",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "huggingface-search",
-                "capability": "search",
-                "export": "HuggingFaceSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "huggingface-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["huggingface.co"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["huggingface-provider-config-v1"],
-        },
-    }
+HUGGINGFACE_PROVIDER_MANIFEST = provider_manifest(
+    "huggingface", "HuggingFaceSearchProvider", ["huggingface.co"]
 )
 
 
@@ -103,14 +66,7 @@ _HF_PAPERS_URL = "https://huggingface.co/papers"
 
 
 class HuggingFaceClient:
-    """HuggingFace Papers 语义搜索客户端。
-
-    特点:
-        - 语义搜索（自然语言或关键词均可）
-        - upvotes 字段反映社区热度，是独特的排名信号
-        - 每篇论文均对应 arXiv，可获取 arxiv_id 和 PDF 链接
-        - 无需 API Key，零配置即用
-    """
+    """Hugging Face Papers 免密钥检索，作品关联 arXiv，upvotes 表示社区热度。"""
 
     def __init__(self) -> None:
         """初始化 HuggingFace Papers 客户端。"""
@@ -139,29 +95,7 @@ class HuggingFaceClient:
 
     @staticmethod
     def _parse_paper(item: dict) -> PaperResult:
-        """将 HuggingFace API 响应中的单篇论文转换为 PaperResult。
-
-        HuggingFace 搜索 API 返回的顶层对象包含 "paper" 子键：
-        {
-            "paper": {
-                "id": "2503.01469",          # arXiv ID
-                "title": "...",
-                "summary": "...",
-                "upvotes": 42,
-                "authors": [{"name": "..."}],
-                ...
-            }
-        }
-
-        Args:
-            item: HuggingFace API 响应中的单条搜索结果（含 paper 子键）。
-
-        Returns:
-            统一的 PaperResult 模型。
-
-        Raises:
-            ParseError: 解析关键字段失败时抛出。
-        """
+        """从搜索结果的 paper 对象读取 arXiv ID、摘要、作者及热度。"""
         try:
             paper = item.get("paper", item)
 
@@ -224,18 +158,7 @@ class HuggingFaceClient:
         query: str,
         top_n: int = 10,
     ) -> SearchResponse:
-        """使用 HuggingFace 语义搜索查找论文。
-
-        HuggingFace 会自动判断是关键词搜索还是自然语言语义搜索，
-        upvotes 字段反映社区热度，可作为额外排序/筛选信号。
-
-        Args:
-            query: 搜索查询词，支持自然语言或关键词。
-            top_n: 返回结果数量（API 无严格上限，但建议 <= 50）。
-
-        Returns:
-            SearchResponse 包含结果列表及分页信息。
-        """
+        """支持自然语言或关键词查询，建议单次取回不超过 50 条。"""
         await self._limiter.acquire()
 
         # HuggingFace 搜索端点：/api/papers/search?q=<query>

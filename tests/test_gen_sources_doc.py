@@ -39,6 +39,15 @@ def test_declared_sources_covers_every_retained_module_with_manifest_ids():
     assert declared["arxiv"] == ()
 
 
+def test_static_listing_matches_runtime_ids_and_required_secret_references():
+    from souwen.providers.catalog import source_modules
+
+    assert gen_sources_doc.declared_sources() == {
+        source_id: module.MANIFEST.secrets.references
+        for source_id, module in source_modules().items()
+    }
+
+
 def test_merge_best_keeps_the_stronger_leg_and_records_it():
     on = _report(
         "warp-on", [_verdict("arxiv", "PASS", 3, 3, "ok"), _verdict("yahoo", "FAIL", 0, 3)]

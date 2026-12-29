@@ -6,16 +6,19 @@ import {
   type ProviderPage,
   type SearchProviderDeclaration,
 } from '../providers/provider.js'
-import { replyHeaders } from '../transport/headers.js'
-import { mergeProviderPages, type MergePage, type MergedItem } from './merge.js'
+import { parseRetryAfter, replyHeaders } from '../transport/headers.js'
+import { mergeProviderPages, uniqueCount, type MergePage, type MergedItem } from './merge.js'
 import { normalizeSearchInput, type NormalizedSearchInput } from './validate.js'
 import type {
   ApiRequest,
   ApiReply,
   ApiTransport,
+  DetailedSearchInput,
+  DetailedSearchResult,
   Domain,
   ErrorCode,
   Failure,
+  Message,
   SearchInput,
   SearchItem,
   SearchResult,
@@ -146,18 +149,8 @@ function resolveDefault(domain: Domain): SearchProviderDeclaration[] {
   return order
 }
 
-/** Python `HttpTransport._parse_retry_after` 的镜像：秒数或 HTTP-date（epoch 时钟）。 */
-function parseRetryAfter(value: string | undefined, nowMs: number): number | undefined {
-  if (value === undefined || value === '') return undefined
-  const seconds = Number(value)
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds
-  const at = Date.parse(value)
-  if (!Number.isNaN(at)) return Math.max(0, (at - nowMs) / 1000)
-  return undefined
-}
-
 /** Python `_all_fail_error` 的镜像；单源保留原始分类，不携带失败列表。 */
-function allFailError(errors: readonly ProviderFailure[], providers: readonly SourceId[]): never {
+function allFailError(errors: readonly ProviderFailure[], providers: readonly SourceId[], detailed: boolean): never {
   if (errors.length === 1) {
     const error = errors[0]!
     const provider = providers[0]!
@@ -169,6 +162,8 @@ function allFailError(errors: readonly ProviderFailure[], providers: readonly So
   const failures: Failure[] = providers.map((provider, index) => ({
     provider,
     code: canonicalFailureCode(errors[index]!.code),
+    ...(detailed && errors[index]!.retryAfterSeconds !== undefined
+      ? { retryAfterSeconds: errors[index]!.retryAfterSeconds } : {}),
   }))
   if (errors.every((error) => error.code === 'rate_limited')) {
     const waits = errors
@@ -198,6 +193,8 @@ interface BatchContext {
   config: SearchRunConfig
   deadline: number
   state: ProviderHealthState
+  cancelled: SourceId[]
+  attempted: SourceId[]
 }
 
 /** Node 会把超出有符号 32 位范围的延时改成 1 ms。按单调时钟分段，保留当前定时器供清理。 */
@@ -238,6 +235,7 @@ async function executeSelection(
     return { provider, error: { code: 'deadline_exceeded' } }
   }
   if (expired()) return timeout()
+  ctx.attempted.push(provider.id)
 
   // 先监听中止，再调用可能同步抛错或忽略 signal 的宿主。迟到的响应不进入解析和健康统计。
   let onAbort!: () => void
@@ -269,7 +267,9 @@ async function executeSelection(
     outcome = await requestPage(provider.buildRequest(ctx.input))
     // 协议允许的一次补查和首个请求共用信号、时限及所有传输检查。
     if ('page' in outcome && outcome.page.followUp) {
+      const incomplete = outcome.page.incompleteResults
       outcome = await requestPage(outcome.page.followUp)
+      if (incomplete && 'page' in outcome) outcome.page.incompleteResults = true
     }
   } catch (error) {
     outcome = { provider, error: transportFailure(error) }
@@ -396,7 +396,7 @@ async function runBatch(
     if (ctx.input.signal?.aborted || ctx.config.now() >= localDeadline) break
     // 默认补源：去重后的唯一结果数足够时，本批最多再等 0.5 秒。
     if (!satisfied && ctx.input.providers === null && (controllers.size || reserve.length)) {
-      const got = mergeProviderPages([...previous, ...collectedPages(pages, batch)]).length
+      const got = uniqueCount([...previous, ...collectedPages(pages, batch)])
       if (got >= ctx.input.limit) {
         satisfied = true
         reserve = []
@@ -406,6 +406,7 @@ async function runBatch(
   }
 
   // 未完成任务：取消请求并释放连接；提前满足时不算失败，其余按截止处理。
+  if (satisfied) ctx.cancelled.push(...controllers.keys())
   for (const controller of controllers.values()) controller.abort()
   controllers.clear()
   const outcomes: Outcome[] = []
@@ -464,7 +465,7 @@ function rememberHealth(
   }
 }
 
-function toSearchItem(item: MergedItem): SearchItem {
+function toSearchItem(item: MergedItem, compact = false): SearchItem {
   const snippet = item.snippet.trim()
   return {
     id: item.id,
@@ -475,7 +476,7 @@ function toSearchItem(item: MergedItem): SearchItem {
     sources: [...item.providers],
     identifiers: item.identifiers.map((identifier) => ({ ...identifier })),
     authors: [...item.authors],
-    year: item.year,
+    year: item.year ?? (compact ? item.legacyYear ?? null : null),
   }
 }
 
@@ -493,7 +494,7 @@ function sanitizeUrl(url: string | null): string | null {
 }
 
 export async function runSearch(
-  input: SearchInput,
+  input: SearchInput | DetailedSearchInput,
   config: SearchRunConfig & { state: ProviderHealthState },
 ): Promise<SearchResult> {
   return runNormalized(normalizeSearchInput(input), config)
@@ -545,7 +546,7 @@ export async function runNormalized(
   }
 
   const deadline = config.now() + config.budgetMs
-  const ctx: BatchContext = { input, config, deadline, state: config.state }
+  const ctx: BatchContext = { input, config, deadline, state: config.state, cancelled: [], attempted: [] }
   const callerAborted = (): boolean => input.signal?.aborted === true
   const outcomes: Outcome[] = []
   const pages: MergePage[] = []
@@ -569,7 +570,7 @@ export async function runNormalized(
     for (const result of current) {
       if ('page' in result) pages.push({ priority: result.provider.defaultPriority, page: result.page })
     }
-    if (batches.length === 1 || mergeProviderPages(pages).length >= input.limit) break
+    if (batches.length === 1 || uniqueCount(pages) >= input.limit) break
   }
 
   const successes: { selection: SearchProviderDeclaration, page: ProviderPage }[] = []
@@ -585,12 +586,12 @@ export async function runNormalized(
   }
 
   if (successes.length === 0) {
-    allFailError(errors, errorProviders)
+    allFailError(errors, errorProviders, input.detailed)
   }
 
   // 按原先选源顺序合并，不按网络返回先后排序；合并后才截取 limit。
   const merged = mergeProviderPages(pages)
-  const items = merged.slice(0, input.limit).map(toSearchItem)
+  const delivered = merged.slice(0, input.limit)
 
   // counts 只列成功源；returned 是合并前的本页条数，不能跨源相加。
   const counts = successes.map(({ selection, page }) => {
@@ -618,14 +619,55 @@ export async function runNormalized(
     code: canonicalFailureCode(error.code),
   }))
 
-  return {
-    items,
+  const succeeded = successes.map(({ selection }) => selection.id)
+  const meta = { requested, succeeded, failed, partial: failed.length > 0 }
+  if (!input.detailed) return { items: delivered.map(item => toSearchItem(item, true)), meta, counts }
+
+  const received = counts.reduce((n, row) => n + row.returned, 0)
+  const reported = new Set([...succeeded, ...errorProviders, ...ctx.cancelled])
+  const skipped = requested.filter(id => !reported.has(id))
+  const messages: Message[] = []
+  if (meta.partial) messages.push({ code: 'partial_results', level: 'warning', message: '部分来源失败，请查看 meta.failed。' })
+  if (skipped.length || ctx.cancelled.length) {
+    messages.push({ code: 'early_stop', level: 'info', message: '结果已足够，部分候选来源未执行或已取消。' })
+  }
+  for (const { selection: { id }, page } of successes) {
+    if (page.incompleteResults) {
+      messages.push({ code: 'incomplete_results', level: 'warning', message: `${id} 明确报告检索结果不完整。` })
+    }
+  }
+  for (const { selection: { id }, page } of successes) {
+    if (page.droppedRecords) {
+      messages.push({ code: 'records_dropped', level: 'warning', message: `${id} 有 ${page.droppedRecords} 条记录未能解析。` })
+    }
+  }
+  if (counts.some((row, i) => row.matched !== null && row.matched > row.returned + (successes[i]!.page.droppedRecords ?? 0))) {
+    messages.push({ code: 'more_matches', level: 'info', message: '有来源报告的命中量高于本页取得的条数，请查看 counts。' })
+  }
+  if (merged.length > delivered.length) {
+    messages.push({ code: 'result_limit', level: 'info', message: '部分去重后的记录超出本次返回上限。' })
+  }
+  if (!delivered.length && !successes.some(({ page }) => page.incompleteResults || page.droppedRecords)) {
+    messages.push({ code: 'no_results', level: 'info', message: '成功响应的来源未返回记录。' })
+  }
+  const result: DetailedSearchResult = {
+    items: delivered.map(item => ({
+      ...toSearchItem(item), metadata: item.metadata,
+      fieldSources: item.fieldSources, citationCounts: item.citationCounts,
+    })),
     meta: {
-      requested,
-      succeeded: successes.map(({ selection }) => selection.id),
-      failed,
-      partial: failed.length > 0,
+      ...meta, domain: input.domain, limit: input.limit, skipped, cancelled: ctx.cancelled, attempted: ctx.attempted,
+      failed: failed.map((failure, i) => ({
+        ...failure, retryAfterSeconds: errors[i]!.retryAfterSeconds ?? null,
+      })),
     },
     counts,
+    stats: {
+      received, unique: merged.length, duplicates: received - merged.length,
+      returned: delivered.length, omitted: merged.length - delivered.length,
+      durationMs: Math.max(0, Math.trunc(config.now() - now)),
+    },
+    messages,
   }
+  return result
 }

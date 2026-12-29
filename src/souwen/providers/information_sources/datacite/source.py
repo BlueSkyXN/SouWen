@@ -335,6 +335,7 @@ class DataCiteClient:
             query=query,
             source="datacite",
             total_results=total,
+            dropped_records=len(payload["data"]) - len(results),
             results=results,
             page=page,
             per_page=per_page,

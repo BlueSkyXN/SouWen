@@ -59,12 +59,13 @@ _BOT_USER_AGENT = (
 )
 
 
-def _respect_retry_after(response: Any) -> None:
+def _respect_retry_after(response: Any) -> float | None:
     """把明确的等待时间交给编排层，避免在重试等待期间耗尽单源预算。"""
     value = response.headers.get("Retry-After")
     delay = HttpTransport._parse_retry_after(value) if value else None
     if delay is not None and delay > 0:
         raise RateLimitError("目标暂时限制请求", retry_after=delay)
+    return delay
 
 
 def _wants_bot_user_agent(url: str) -> bool:
@@ -581,12 +582,16 @@ class BaseScraper:
 
                 self._last_response_at = time.monotonic()
                 if resp.status_code == 429:
-                    _respect_retry_after(resp)
+                    retry_after = _respect_retry_after(resp)
                     # 被限流：退避系数翻倍（上限 16x），大幅增加后续请求间隔
                     self._backoff_multiplier = min(self._backoff_multiplier * 2, 16.0)
                     wait = min(2**attempt, 120.0)
                     if attempt >= budget:
-                        raise RateLimitError("目标暂时限制请求", retry_after=wait)
+                        # 网页抓取只报告目标站给出的时间，内部重试间隔不能代替 Retry-After。
+                        raise RateLimitError(
+                            "目标暂时限制请求",
+                            retry_after=retry_after if _resolved_target is not None else wait,
+                        )
                     logger.warning("被限流 (429)，第 %d 次重试，等待 %.1fs", attempt, wait)
                     await asyncio.sleep(wait)
                     continue

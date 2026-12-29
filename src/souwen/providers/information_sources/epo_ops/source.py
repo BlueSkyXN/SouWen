@@ -1,9 +1,4 @@
-"""epo_ops（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""欧洲专利局 OPS 文献检索。"""
 
 from __future__ import annotations
 
@@ -21,6 +16,7 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     ClientSearchProvider,
     ClientSearchSpec,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
@@ -39,48 +35,12 @@ from typing import Any, Protocol
 from urllib.parse import parse_qs, urlsplit
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-EPO_OPS_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "epo_ops",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "epo_ops-search",
-                "capability": "search",
-                "export": "EpoOpsSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "epo-ops-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": ["EPO_CONSUMER_KEY", "EPO_CONSUMER_SECRET"]},
-        "network": {
-            "egress_hosts": ["ops.epo.org"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": True, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["epo-ops-provider-config-v1"],
-        },
-    }
+EPO_OPS_PROVIDER_MANIFEST = provider_manifest(
+    "epo_ops",
+    "EpoOpsSearchProvider",
+    ["ops.epo.org"],
+    required_secrets=("EPO_CONSUMER_KEY", "EPO_CONSUMER_SECRET"),
 )
-
-__all__ = ["EPO_OPS_PROVIDER_MANIFEST"]
-
 
 EPO_OPS_BRIDGE_SPEC = ClientSearchProviderSpec(
     provider_id="epo_ops",
@@ -109,9 +69,6 @@ EPO_OPS_BRIDGE_SPEC = ClientSearchProviderSpec(
     configuration_keys=("enabled",),
 )
 
-__all__ = ["EPO_OPS_BRIDGE_SPEC"]
-
-
 logger = logging.getLogger(__name__)
 
 _NS = {
@@ -122,15 +79,7 @@ _NS = {
 
 
 class EpoOpsClient:
-    """EPO OPS (Open Patent Services) 客户端
-
-    访问欧洲专利局数据，支持 CQL 查询语法。
-    需要 OAuth 2.0 客户端凭证 (consumer_key / consumer_secret)。
-
-    Attributes:
-        BASE_URL: EPO OPS API 基础地址
-        TOKEN_URL: OAuth 2.0 令牌端点
-    """
+    """使用 OAuth 2.0 客户端凭据访问 EPO OPS，检索条件采用 CQL。"""
 
     BASE_URL = "https://ops.epo.org/3.2"
     TOKEN_URL = "https://ops.epo.org/3.2/auth/accesstoken"
@@ -187,16 +136,7 @@ class EpoOpsClient:
         range_begin: int = 1,
         range_end: int = 10,
     ) -> SearchResponse:
-        """使用 CQL 查询搜索专利
-
-        Args:
-            cql_query: CQL 查询表达式，例如 ``"ta=electric vehicle and pd>=2020"``
-            range_begin: 结果起始位置（从 1 开始）
-            range_end: 结果结束位置
-
-        Returns:
-            SearchResponse 封装的搜索结果
-        """
+        """用 CQL 检索专利，结果区间从 1 开始。"""
         await self._limiter.acquire()
         # Range 参数指定返回结果的范围（1-based，包含两端）
         resp = await self._http.get(
@@ -225,19 +165,7 @@ class EpoOpsClient:
         doc_type: str = "publication",
         format: str = "epodoc",
     ) -> PatentResult:
-        """获取出版物详情
-
-        Args:
-            doc_id: 文档标识符，例如 ``"EP1000000"``
-            doc_type: 文档类型 (``publication`` / ``application``)
-            format: 标识符格式 (``epodoc`` / ``docdb`` / ``original``)
-
-        Returns:
-            PatentResult 模型
-
-        Raises:
-            NotFoundError: 未找到该出版物
-        """
+        """按 publication 或 application 查询详情，支持 epodoc、docdb、original 格式。找不到时抛出 NotFoundError。"""
         await self._limiter.acquire()
         url = f"/rest-services/published-data/{doc_type}/{format}/{doc_id}"
         resp = await self._http.get(
@@ -251,14 +179,7 @@ class EpoOpsClient:
         return self._extract_publication(root, doc_id)
 
     async def get_family(self, doc_id: str) -> list[PatentResult]:
-        """获取专利族信息
-
-        Args:
-            doc_id: 文档标识符
-
-        Returns:
-            专利族成员列表
-        """
+        """按文档标识符查询专利族。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             f"/rest-services/family/publication/epodoc/{doc_id}",
@@ -271,14 +192,7 @@ class EpoOpsClient:
         return self._extract_family_members(root)
 
     async def get_legal_status(self, doc_id: str) -> list[dict[str, Any]]:
-        """获取 INPADOC 法律状态
-
-        Args:
-            doc_id: 文档标识符
-
-        Returns:
-            法律事件列表
-        """
+        """按文档标识符查询 INPADOC 法律状态。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             f"/rest-services/legal/publication/epodoc/{doc_id}",
@@ -301,14 +215,7 @@ class EpoOpsClient:
         return events
 
     async def get_claims(self, doc_id: str) -> str | None:
-        """获取权利要求书
-
-        Args:
-            doc_id: 文档标识符
-
-        Returns:
-            权利要求文本，若无则返回 None
-        """
+        """读取权利要求书，缺失时返回 None。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             f"/rest-services/published-data/publication/epodoc/{doc_id}/claims",
@@ -326,14 +233,7 @@ class EpoOpsClient:
         return "\n\n".join(claims_parts) if claims_parts else None
 
     async def get_description(self, doc_id: str) -> str | None:
-        """获取说明书
-
-        Args:
-            doc_id: 文档标识符
-
-        Returns:
-            说明书文本，若无则返回 None
-        """
+        """读取说明书，缺失时返回 None。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             f"/rest-services/published-data/publication/epodoc/{doc_id}/description",
@@ -508,16 +408,7 @@ class EpoOpsClient:
 
 
 def _safe_date(value: str | None) -> date | None:
-    """安全解析 EPO 日期格式 (YYYYMMDD 或 YYYY-MM-DD)
-
-    处理两种常见 EPO 日期格式，失败时返回 None。
-
-    Args:
-        value: 日期字符串或 None
-
-    Returns:
-        date 对象，解析失败返回 None
-    """
+    """解析 YYYYMMDD 或 YYYY-MM-DD 日期，无效时返回 None。"""
     if not value:
         return None
     value = value.strip()
@@ -602,6 +493,7 @@ def _item(value: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider=_PROVIDER_ID, attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=getattr(value, "publication_date", None),
             year=year,
             identifiers=(SearchIdentifier(scheme="epo_ops", value=identifier),),
             resource_type="patent",
@@ -627,8 +519,6 @@ def _text(value: Any) -> str:
 _BRIDGE = ClientSearchSpec(_PROVIDER_ID, "patent", _invoke, _project)
 
 assert EPO_OPS_BRIDGE_SPEC.adapter_kind == "client_adapter"
-
-__all__ = ["EpoOpsClientProtocol", "EpoOpsSearchProvider"]
 
 
 def build_provider(

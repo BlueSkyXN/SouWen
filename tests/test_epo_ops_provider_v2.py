@@ -53,6 +53,7 @@ async def test_epo_ops_oauth_bridge_preserves_cql_range_mapping() -> None:
         ExecutionContext.with_timeout(5),
     )
     assert client.calls == [("ta=battery", 1, 10)] and page.items[0].id == "epo_ops:EP123"
+    assert page.items[0].attributes.published_date == "2024-01-01"
     assert EPO_OPS_PROVIDER_MANIFEST.secrets.references == (
         "EPO_CONSUMER_KEY",
         "EPO_CONSUMER_SECRET",

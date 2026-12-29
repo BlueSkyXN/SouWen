@@ -13,6 +13,7 @@ from defusedxml.common import DefusedXmlException
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
 from souwen.common_runtime.transport.errors import SourceUnavailableError
 from souwen.platform.provider_spec.search_scraper import canonical_public_url
+from souwen.platform.provider_spi import SearchMetadata
 from souwen.providers.runtime_clients.models import WebSearchResponse, WebSearchResult
 
 
@@ -55,6 +56,9 @@ def parse_feed(
                 title=title[:2048],
                 url=url,
                 snippet=" | ".join(filter(None, (publisher[:200], published))),
+                metadata=SearchMetadata(
+                    publisher=publisher[:200] or None, published_date=published or None
+                ),
             )
         )
         if len(results) >= limit:

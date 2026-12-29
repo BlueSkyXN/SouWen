@@ -79,6 +79,21 @@ souwen fetch "https://arxiv.org/stats/monthly_submissions" --max-chars 200 --jso
 
 各来源的用途、默认候选、免 Key 情况、凭据申请和网络实测见[内置来源说明](source-guide.md)。
 
+## 读取详细 JSON
+
+以下选项需要从当前源码安装。使用 `--detailed` 时自动输出 JSON，一次检索就能拿到合并前的条数、去重和截取统计、单条记录的来源和附加消息。
+
+```bash
+souwen sources openalex --json
+souwen search "optics" --provider crossref,openalex --limit 2 --detailed
+souwen search "optics" --provider openalex --year-from 2020 --year-to 2025 --language en --open-access --resource-type article --detailed
+souwen fetch "https://arxiv.org/abs/1706.03762" --max-chars 1000 --detailed
+```
+
+查看 `sources` 中的 `search_filters` 再选择筛选条件。当前支持这些条件的是 OpenAlex。`--open-access` 限定开放获取，`--no-open-access` 限定非开放获取。省略该选项时不限制开放获取状态。点名多个来源时，每个来源都必须支持全部条件。
+
+详细搜索读 `items`、`meta`、`counts`、`stats` 和 `messages`。原有 `--json` 仍读 `results`。详细抓取保留原有正文和续读字段，增加 `meta`、`stats` 和 `messages`。配合 `--output` 时，正文只写入新文件，标准输出保留 `output`、`written_chars` 和其余字段。参见[结果字段、统计和消息码](search-fetch.md)。
+
 ## 查收录量和命中量
 
 ```bash
@@ -192,7 +207,7 @@ general:
 
 ## 脚本调用
 
-`--json` 将命令结果写到标准输出，诊断写到标准错误。一次性命令退出码如下。
+`--json` 和 `--detailed` 将命令结果写到标准输出，诊断写到标准错误。搜索和抓取失败时根据 `code` 处理。限流时可读 `retry_after_seconds`，目标文件已存在时返回 `file_exists`。一次性命令退出码如下。
 
 | 退出码 | 含义 |
 |---|---|

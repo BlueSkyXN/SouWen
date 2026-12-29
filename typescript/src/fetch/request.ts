@@ -4,12 +4,14 @@ import { connect, isIP } from 'node:net'
 import { connect as connectTLS, checkServerIdentity } from 'node:tls'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { TextDecoder } from 'node:util'
+import { MIMEType, TextDecoder } from 'node:util'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import { SouWenError } from '../errors.js'
+import { parseRetryAfter } from '../transport/headers.js'
 import { publicUrl, resolveTarget } from './target.js'
 
 const MAX_BYTES = 4 * 1024 * 1024
+const UTF8_BOM = Buffer.from('\ufeff')
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
 function invalid(): never {
@@ -22,7 +24,7 @@ function unsupported(): never {
 
 /** 不指定 agent；Node 的 agent:false 会创建新 Agent，绕开这里的 createConnection。 */
 async function open(
-  url: URL, signal: AbortSignal, checkTime: () => void, dnsServers?: readonly string[],
+  url: URL, signal: AbortSignal, checkTime: () => void, onDispatch: () => void, dnsServers?: readonly string[],
 ): Promise<IncomingMessage> {
   const secure = url.protocol === 'https:'
   const request = secure ? httpsRequest : httpRequest
@@ -64,6 +66,8 @@ async function open(
       reject(new SouWenError('unsupported_media_type', 'Protocol upgrades are not supported.'))
     })
     req.end()
+    // 首次 DNS 等待期间还没有发出请求。重定向后继续沿用首次请求的来源。
+    onDispatch()
   })
 }
 
@@ -117,12 +121,13 @@ async function readBody(response: IncomingMessage, signal: AbortSignal): Promise
 }
 
 export async function download(
-  initial: URL, signal: AbortSignal, checkTime: () => void, dnsServers?: readonly string[],
+  initial: URL, signal: AbortSignal, checkTime: () => void, onDispatch: () => void,
+  dnsServers?: readonly string[], detailed = false,
 ) {
   let url = initial
   for (let hops = 0; ; hops++) {
     checkTime()
-    const response = await open(url, signal, checkTime, dnsServers)
+    const response = await open(url, signal, checkTime, onDispatch, dnsServers)
     try {
       checkTime()
       const status = response.statusCode ?? 0
@@ -132,31 +137,55 @@ export async function download(
         url = publicUrl(location, url)
         continue
       }
-      if (status === 429) throw new SouWenError('rate_limited', 'Please try this site again later.')
+      if (status === 429) {
+        const values = response.headersDistinct['retry-after']
+        throw new SouWenError('rate_limited', 'Please try this site again later.', {
+          retryAfterSeconds: values?.length === 1 ? parseRetryAfter(values[0], Date.now()) : undefined,
+        })
+      }
       if (status === 401 || status === 403) {
         throw new SouWenError('policy_blocked', 'Choose a page that does not require authentication.')
       }
-      if (status !== 200 || header(response, 'content-range')) invalid()
+      if (status >= 500 && status < 600) {
+        throw new SouWenError('provider_unavailable', 'This site is temporarily unavailable.')
+      }
+      if (status !== 200 || response.headersDistinct['content-range'] !== undefined) invalid()
       const contentType = header(response, 'content-type')
       const media = contentType.split(';')[0]!.trim().toLowerCase()
       if (media !== 'text/plain' && media !== 'text/html') unsupported()
-      const charset = /;\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType)?.[1] ?? 'utf-8'
+      // MIMEType 识别引号内的分号和转义引号。先兼容已有的参数等号两侧空白。
+      const declared = detailed && contentType.includes('"')
+        ? new MIMEType(contentType.replace(/;\s*([^;="\s]+)\s*=\s*/g, ';$1=')).params.get('charset')
+        : /;\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType)?.[1]
+      const charset = declared?.toLowerCase() || null
       let textDecoder: TextDecoder
       try {
-        textDecoder = new TextDecoder(charset, { fatal: true })
+        textDecoder = new TextDecoder(charset ?? 'utf-8', { fatal: true })
       } catch {
         unsupported()
       }
       const bytes = await readBody(response, signal)
       checkTime()
+      const detailedText = detailed && media === 'text/plain'
+      const bigEndianMark = bytes[0] === 0xfe && bytes[1] === 0xff
       let text: string
       try {
+        // TextDecoder 默认把 UTF-16 当作小端。未指定字节序时，让大端标记决定解码方式。
+        if (detailedText && charset === 'utf-16' && bigEndianMark) {
+          textDecoder = new TextDecoder('utf-16be', { fatal: true })
+        }
         text = textDecoder.decode(bytes)
       } catch {
         invalid()
       }
       if (/[\x00-\x08\x0b\x0e-\x1f]/.test(text) || text.startsWith('%PDF-')) unsupported()
-      return { url, text, html: media === 'text/html' }
+      // 通用 UTF-16 用 BOM 标识字节序。UTF-8 和明确指定字节序的 UTF-16 按 Python 把它计入正文。
+      if (detailedText && (
+        (textDecoder.encoding === 'utf-8' && bytes.subarray(0, UTF8_BOM.length).equals(UTF8_BOM))
+        || (charset === 'utf-16be' && bigEndianMark)
+        || (charset === 'utf-16le' && bytes[0] === 0xff && bytes[1] === 0xfe)
+      )) text = '\ufeff' + text
+      return { url, text, html: media === 'text/html', media, charset }
     } finally {
       response.destroy()
     }

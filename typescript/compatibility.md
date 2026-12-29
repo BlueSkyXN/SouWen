@@ -18,12 +18,28 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 1. 从仓库根在 Python 开发环境运行 `python3 -m pytest tests/test_typescript_parity.py -q`。[参考测试](../tests/test_typescript_parity.py)从 `AgentRuntime.search_detailed` 进入，在 HTTPX 层返回合成响应，保留客户端请求构造、模型校验、投影、归并和计数。
 2. 在 `typescript/` 运行 `npm ci --ignore-scripts`、`npm run typecheck`、`npm test` 和 `npm run test:pack`。最后一步将真实归档独立安装，分别用 `require` 和静态 `import` 回放同一批样本。运行及声明文件均从安装包解析。
 3. [基准样本](../tests/fixtures/parity/search/crossref-paper.json)提供请求、响应和完整预期。[边界样本](../tests/fixtures/parity/search/crossref-cases.json)沿用基准请求和 HTTP 外层，逐项替换 `message` 和预期。其他来源和[多源样本](../tests/fixtures/parity/search/multi-cases.json)逐一列出所有 HTTP 交换。按来源和各自的请求顺序核对次数、方法、路径、参数、结果及错误。两端分别验证，不用一端的输出生成另一端的预期。
+4. `python3 -m pytest tests/test_sdk.py -q` 从 Python SDK、CLI 和 HTTP 三个入口分别回放[搜索样本](../tests/fixtures/parity/search/detailed.json)和[抓取样本](../tests/fixtures/parity/fetch/detailed.json)。Node 的源码及安装包测试使用相同样本。比较时只转换字段命名并单独检查耗时和实际取得时间，来源和值均保留。
+
+## 详细模式
+
+[共用输入和结果](../docs/search-fetch.md)以 Python 的 snake_case 为准，Node 的属性名和 `fieldSources` 中的字段名使用 camelCase。来源 ID、消息码、错误码保持一致。归并时保留首个有效值，其他来源只补缺失字段，保留零和布尔假值。不同来源的引用量分别存放。
+
+| 行为 | Python SDK、HTTP 和 CLI | Node.js SDK |
+|---|---|---|
+| 选择结果 | SDK 直接返回详细结果，HTTP 用 `detailed`，CLI 用 `--detailed` | `detailed: true` 选择详细返回类型。常规搜索仍要求领域且上限为 100 |
+| 搜索与筛选 | 详细模式 1–50 条。点名时推断领域，未点名默认 `web` | 同一上限，点名时可推断领域，未点名时必须指定已实现的领域 |
+| 统计 | 详细搜索提供逐源命中量和本次合并统计。CLI 和 Python 可另查收录量 | 详细搜索使用同一统计口径，未实现独立的全库统计调用 |
+| 抓取 | 可复用同一实例内的缓存，标注历史快照和上游截断 | 仅支持内置静态抓取，`meta.cached`、`meta.archived` 恒为假。超过响应大小限制会报错 |
+| 指定 `builtin-fetch` 的目标站响应 | 206、带 `Content-Range` 的 200、404 和空正文归为无效响应。401、403 归为策略拒绝，5xx 可重试 | 对照[同一组失败样本](../tests/fixtures/parity/fetch/rejected.json)检查错误码、来源和重试标记。下表中的搜索 API 状态处理只适用于搜索请求 |
+| 指定 `builtin-fetch` 的 429 | `provider` 标明抓取源，`retry_after_seconds` 取目标站的等待时间，未知时为 `None`。未给出正数等待时间时，抓取器可按原有策略在内部重试 | 同一[限流样本](../tests/fixtures/parity/fetch/rate-limited.json)，`fetchProvider` 为 `'builtin-fetch'`，`provider` 为 `undefined`。搜索错误的 `provider` 仍为 `SourceId \| undefined`。`retryAfterSeconds` 未知时为 `undefined`。不自动重试 |
+
+普通搜索和抓取沿用 v3.4.0 忽略宿主上下文的行为，如 `requestId`、`traceId` 和 `metadata`。详细模式拒绝未声明的选项。两种模式都拒绝跨入口参数、`cursor`、`filter`、`filters` 和已知错拼（`detaled`、`yearForm`、`maxChar`）。例如误把 HTTP 的 `open_access` 传给 Node 会报 `invalid_request`，请改用 `openAccess`。Node 不转换数字或布尔字符串。参见[普通 HTTP 输入兼容范围](../docs/search-fetch.md#兼容边界)。
 
 ## Crossref 的判断顺序
 
 | 阶段 | 可观察结果 | 例子和验证位置 |
 |---|---|---|
-| HTTP 响应与集合 | 不能解析的 JSON、非空字符串 `items`、非对象条目会使整页报 `invalid_upstream_response` | `P03-string-items`、`P03-null-item`、[客户端测试](test/client.test.ts) |
+| HTTP 响应与集合 | JSON 解析失败、`message.items` 缺失或不是数组、数组中有非对象条目时，单源查询报 `invalid_upstream_response`。空数组有效 | [共享样本](../tests/fixtures/parity/search/crossref-cases.json)、[客户端测试](test/client.test.ts) |
 | 单条解析 | Python `PaperResult` 接受空引用次数。单条的作者列表为 `null` 等错误会丢弃该条，其余记录重新连排 | `null-citation-keeps-item-without-abstract`、`null-author-drops-only-that-item` |
 | 结果字段校验 | 对已解析的记录，缺失、为 `null` 或格式错误的 DOI、重复作者、年份越界、负引用次数、过长题名等会使整页失败。先检查 Python 的模型约束，再转换展示文本 | [Python 投影](../src/souwen/providers/information_sources/crossref/source.py)、[模型约束](../src/souwen/platform/provider_spi/dto.py)、[TS 适配器](src/providers/crossref/source.ts) |
 | 合并与计数 | `returned` 统计通过解析的本页条数，先于合并。零命中与未知分开，`matched` 不跨源求和。限定在已验证的 JSON 数值样本 | `P02-empty-reported-zero`、`P02-empty-unknown-total`、`duplicate-doi-retains-first-record-and-counts-both` |
@@ -32,11 +48,11 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 
 | 场景 | 支持范围与取舍 | 复查入口 |
 |---|---|---|
-| OpenAlex | 默认论文第二源，支持无 DOI 的 OpenAlex 标识、倒排摘要、作者与年份。单页超过 200 条或异常展开的摘要会被拒绝，避免不受限的归并和内存开销 | [共享样本](../tests/fixtures/parity/search/openalex-cases.json) |
-| IETF | 只在点名时执行。按 RFC 编号、草案名或标题构造请求。未知修订号回退文档页，忽略不可信的上游直链 | [共享样本](../tests/fixtures/parity/search/ietf-cases.json) |
+| OpenAlex | 默认论文第二源，支持无 DOI 的 OpenAlex 标识、倒排摘要、作者与年份。`results` 必须是数组，允许空数组。单页超过 200 条或异常展开的摘要会被拒绝，避免不受限的归并和内存开销 | [共享样本](../tests/fixtures/parity/search/openalex-cases.json) |
+| IETF | 只在点名时执行。按 RFC 编号、草案名或标题构造请求。有效 RFC 和草案的 `metadata.openAccess` 为 `true`，表示文档公开可读，具体许可需查原文。未知修订号回退文档页，忽略不可信的上游直链 | [共享样本](../tests/fixtures/parity/search/ietf-cases.json) |
 | GitHub | 搜仓库，保留中文多词扩展和普通多词初查无结果时的一次补查。仅在 `incomplete_results` 明确为假时采用总数。凭据型链接被过滤 | [共享样本](../tests/fixtures/parity/search/github-cases.json) |
 | 归并与回退 | 复用 Python 的 DOI 冲突优先规则、标识符补齐和 RRF 排序。仅默认选源允许提前收齐，点名多源等待全部或到期。限流从收到响应开始，普通失败连续三次后延后 600 秒 | [调度测试](test/multi.test.ts)、[归并代码](src/search/merge.ts) |
-| 静态正文 | 需要显式开启，公开目标逐跳复核并绑定 IP。按 Unicode 码点续读，每次重新请求，不复用 Python 的多出口和缓存。HTML 解析器不同，段落空白可能不同 | [连接、正文与分页测试](test/fetch.test.ts)。站点或宿主环境变化时应另做实测 |
+| 静态正文 | 需要显式开启，公开目标逐跳复核并绑定 IP。按 Unicode 码点续读，每次重新请求，不复用 Python 的多出口和缓存。纯文本在详细模式下先去掉首尾空白，普通模式保留原始偏移。HTML 解析器不同，段落空白可能不同 | [连接、正文与分页测试](test/fetch.test.ts)。站点或宿主环境变化时应另做实测 |
 | 正文 DNS | TS 默认使用系统解析，拒绝含保留地址的结果。可在实例上设置 `fetchDnsServers`，仅用于公开网页读取。Python 的网卡、源 IP、DNS 和 Hosts 选项由 Python 运行时管理 | [Fake-IP 配置示例](README.md#在-fake-ip-网络中读取网页)及[解析测试](test/fetch.test.ts)。复查混合地址、重定向、取消和超时 |
 
 ## 有意保留的差异和复查条件

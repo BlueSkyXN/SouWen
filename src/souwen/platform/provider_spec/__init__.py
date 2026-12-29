@@ -8,6 +8,7 @@ from .factory import (
     RestJsonSearchProvider,
 )
 from .cn_scraper import CnScraperBinding, CnScraperSearchProvider, cn_scraper_search_spec
+from .manifest import provider_manifest
 from .search_scraper import (
     ScraperSearchProvider,
     canonical_public_url,
@@ -55,6 +56,7 @@ __all__ = [
     "SelfHostedTransportDeclaration",
     "canonical_public_url",
     "client_scraper_spec",
+    "provider_manifest",
     "scraper_search_manifest",
     "search_manifest",
     "web_search_projection",

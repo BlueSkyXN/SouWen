@@ -95,6 +95,26 @@
     "expectedError": "invalid_upstream_response"
   },
   {
+    "case": "P03-missing-items-even-with-zero-total",
+    "message": { "total-results": 0 },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-empty-object-items",
+    "message": { "items": {} },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-empty-string-items",
+    "message": { "items": "" },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
+    "case": "P03-null-items",
+    "message": { "items": null },
+    "expectedError": "invalid_upstream_response"
+  },
+  {
     "case": "P03-string-items",
     "message": { "items": "nope", "total-results": 1 },
     "expectedError": "invalid_upstream_response"

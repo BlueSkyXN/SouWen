@@ -1,9 +1,4 @@
-"""juejin（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""掘金社区文章检索。"""
 
 from __future__ import annotations
 
@@ -19,53 +14,15 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     CnScraperBinding,
     CnScraperSearchProvider,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.providers.runtime_clients.models import WebSearchResult, WebSearchResponse
 from typing import Any, Protocol
 
-
-from souwen.platform.manifest_registry import ProviderManifest
-
-JUEJIN_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "juejin",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "juejin-search",
-                "capability": "search",
-                "export": "JuejinSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "juejin-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["api.juejin.cn"],
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["juejin-provider-config-v1"],
-        },
-    }
+JUEJIN_PROVIDER_MANIFEST = provider_manifest(
+    "juejin", "JuejinSearchProvider", ["api.juejin.cn"], max_egress="proxy"
 )
-__all__ = ["JUEJIN_PROVIDER_MANIFEST"]
-
-
 JUEJIN_PROVIDER_SPEC = ClientSearchProviderSpec(
     provider_id="juejin",
     adapter_id="juejin-search",
@@ -78,9 +35,6 @@ JUEJIN_PROVIDER_SPEC = ClientSearchProviderSpec(
     ),
     configuration_keys=("enabled",),
 )
-__all__ = ["JUEJIN_PROVIDER_SPEC"]
-
-
 logger = logging.getLogger("souwen.providers.runtime_clients.web.juejin")
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -94,14 +48,7 @@ def _clean_html(text: str) -> str:
 
 
 class JuejinClient(BaseScraper):
-    """稀土掘金搜索客户端
-
-    中国热门技术社区，通过内部搜索 API 获取文章结果。
-    无需 API Key，零配置即可使用。
-
-    API 返回结构化数据，包含：文章标题、摘要、分类、标签、
-    点赞数、阅读数、作者信息等。
-    """
+    """通过掘金的搜索接口检索社区文章。"""
 
     ENGINE_NAME = "juejin"
     BASE_URL = "https://api.juejin.cn/search_api/v1/search"
@@ -110,15 +57,7 @@ class JuejinClient(BaseScraper):
         super().__init__(min_delay=1.0, max_delay=3.0, max_retries=3, **kwargs)
 
     async def search(self, query: str, max_results: int = 20) -> WebSearchResponse:
-        """搜索稀土掘金文章
-
-        Args:
-            query: 搜索关键词
-            max_results: 最大返回结果数（默认 20）
-
-        Returns:
-            WebSearchResponse 包含搜索结果
-        """
+        """按关键词检索，使用上游游标补齐结果。"""
         results: list[WebSearchResult] = []
         cursor = "0"
 
@@ -254,9 +193,6 @@ def create_juejin_client() -> Any:
     from souwen.providers.runtime_clients.web.juejin import JuejinClient
 
     return JuejinClient(follow_redirects=False)
-
-
-__all__ = ["JuejinClientProtocol", "JuejinSearchProvider", "create_juejin_client"]
 
 
 def build_provider(

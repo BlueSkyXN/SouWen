@@ -1,9 +1,4 @@
-"""uspto_odp（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""USPTO 开放数据门户专利检索。"""
 
 from __future__ import annotations
 
@@ -20,6 +15,7 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     ClientSearchProvider,
     ClientSearchSpec,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
@@ -38,48 +34,9 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-USPTO_ODP_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "uspto_odp",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "uspto_odp-search",
-                "capability": "search",
-                "export": "UsptoOdpSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "uspto-odp-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": ["USPTO_API_KEY"]},
-        "network": {
-            "egress_hosts": ["data.uspto.gov"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": True, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["uspto-odp-provider-config-v1"],
-        },
-    }
+USPTO_ODP_PROVIDER_MANIFEST = provider_manifest(
+    "uspto_odp", "UsptoOdpSearchProvider", ["data.uspto.gov"], required_secrets=("USPTO_API_KEY",)
 )
-
-__all__ = ["USPTO_ODP_PROVIDER_MANIFEST"]
-
 
 USPTO_ODP_BRIDGE_SPEC = ClientSearchProviderSpec(
     provider_id="uspto_odp",
@@ -96,21 +53,11 @@ USPTO_ODP_BRIDGE_SPEC = ClientSearchProviderSpec(
     configuration_keys=("enabled",),
 )
 
-__all__ = ["USPTO_ODP_BRIDGE_SPEC"]
-
-
 logger = logging.getLogger(__name__)
 
 
 class UsptoOdpClient:
-    """USPTO Open Data Portal 客户端
-
-    访问 USPTO 开放数据门户，支持专利申请、转让、PTAB 等数据。
-    需要 API Key (通过 ``X-API-Key`` 请求头传递)。
-
-    Attributes:
-        BASE_URL: USPTO ODP API 基础地址
-    """
+    """通过 X-API-Key 访问 USPTO 开放数据门户的申请、转让及审判记录。"""
 
     BASE_URL = "https://data.uspto.gov/api/v1"
 
@@ -161,20 +108,7 @@ class UsptoOdpClient:
         per_page: int = 10,
         offset: int = 0,
     ) -> SearchResponse:
-        """搜索专利申请
-
-        Args:
-            query: 搜索关键词
-            per_page: 每页结果数
-            offset: 偏移量
-
-        Returns:
-            SearchResponse 封装的搜索结果（自动转换为 PatentResult）
-
-        说明：
-            响应体中可能包含 results 或 patents 两种字段，取决于 API 版本。
-            同样，总数字段可能是 recordTotalQuantity 或 totalCount。
-        """
+        """检索专利申请，兼容 results / patents 和 recordTotalQuantity / totalCount 两套字段。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             "/patent/applications",
@@ -203,23 +137,7 @@ class UsptoOdpClient:
         self,
         app_number: str,
     ) -> list[dict[str, Any]]:
-        """获取申请事务历史
-
-        记录申请的重要日期和状态变更，例如：
-        - 申请受理日期
-        - 审查意见发出日期
-        - 驳回或授权日期
-        等。
-
-        Args:
-            app_number: 申请号
-
-        Returns:
-            事务记录列表，每项为原始字典（不转换为 PatentResult）
-
-        Raises:
-            NotFoundError: 未找到该申请
-        """
+        """按申请号读取原始事务历史，未找到时抛出 NotFoundError。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             f"/patent/applications/{app_number}/transactions",
@@ -234,16 +152,7 @@ class UsptoOdpClient:
         self,
         patent_id: str,
     ) -> list[dict[str, Any]]:
-        """获取专利转让/所有权变更记录
-
-        查询专利的转让、抵押、许可等权益变更历史。
-
-        Args:
-            patent_id: 专利号
-
-        Returns:
-            转让记录列表，每项为原始字典
-        """
+        """按专利号查询转让、抵押及许可等原始记录。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             "/patent/assignments",
@@ -257,17 +166,7 @@ class UsptoOdpClient:
         self,
         query: str,
     ) -> list[dict[str, Any]]:
-        """获取 PTAB 审判决定
-
-        PTAB（Patent Trial and Appeal Board）是美国专利的再审和上诉机构。
-        此方法查询与给定案件号或关键词相关的审判决定。
-
-        Args:
-            query: 搜索关键词或案件号
-
-        Returns:
-            PTAB 决定记录列表，每项为原始字典
-        """
+        """按案号或关键词查询 PTAB 审判决定，保留原始记录。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             "/patent/ptab",
@@ -280,20 +179,7 @@ class UsptoOdpClient:
         self,
         app_number: str,
     ) -> list[dict[str, Any]]:
-        """获取审查意见通知书 (Office Actions)
-
-        Office Actions 是 USPTO 审查员在审查过程中向申请人发出的通知，
-        包括驳回理由、申请人答辩期限等重要信息。
-
-        Args:
-            app_number: 申请号
-
-        Returns:
-            审查意见列表，每项为原始字典
-
-        Raises:
-            NotFoundError: 未找到该申请
-        """
+        """按申请号查询原始审查意见，找不到申请时抛出 NotFoundError。"""
         await self._limiter.acquire()
         resp = await self._http.get(
             f"/patent/applications/{app_number}/office-actions",
@@ -458,6 +344,7 @@ def _item(value: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider=_PROVIDER_ID, attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            published_date=getattr(value, "publication_date", None),
             year=year,
             identifiers=(SearchIdentifier(scheme="uspto_odp", value=identifier),),
             resource_type="patent",
@@ -483,8 +370,6 @@ def _text(value: Any) -> str:
 _BRIDGE = ClientSearchSpec(_PROVIDER_ID, "patent", _invoke, _project)
 
 assert USPTO_ODP_BRIDGE_SPEC.adapter_kind == "client_adapter"
-
-__all__ = ["UsptoOdpClientProtocol", "UsptoOdpSearchProvider"]
 
 
 def build_provider(

@@ -54,10 +54,36 @@ CommonJS 写法为 `const { SouWen, SouWenError } = require('souwen')`。两个�
 | RFC 和互联网草案 | `domain: 'paper', providers: ['ietf']` | 仅在点名时查询 IETF Datatracker |
 | 代码仓库 | `domain: 'code'` | GitHub 仓库检索。中文普通多词会扩展搜索范围，英文普通多词首查为空时最多补查一次 |
 
-- `domain` 必填。`query` 在去除首尾空白前最多 4096 个 Unicode 码点。`limit` 默认为 8，取值 1–100。显式来源需非空、无重复、与领域一致。未知来源在请求前整体拒绝。
+- 常规模式下 `domain` 必填。`query` 在去除首尾空白前最多 4096 个 Unicode 码点。`limit` 默认为 8，取值 1–100。显式来源需非空、无重复、与领域一致。未知来源在请求前整体拒绝。
 - `items` 是合并后的结果。`counts` 按成功来源给出合并前的 `returned` 和上游命中量 `matched`。零表示来源报告零命中，`null` 表示缺少可信命中量。各源命中量不能相加作为去重总数。
 - 部分来源失败时读取 `meta.failed`。全败会抛出 `SouWenError`，按 `code` 分类，必要时检查 `failures`。遇到 `rate_limited` 可读取 `retryAfterSeconds`，复用实例以遵守冷却时间。
+- 搜索错误的 `error.provider` 保持 `SourceId | undefined`。当前源码构建的 SDK 用 `error.fetchProvider` 单独标明抓取来源。网页抓取遇到 429 时，`error.fetchProvider` 为 `'builtin-fetch'`，`error.provider` 为 `undefined`。等待时间为 `0` 表示已到重试时间，`undefined` 表示没有可用的等待时间。
 - 标题、作者、摘要和网页正文都来自外部。显示时使用文本节点或框架的文本插值，不要直接写入 `innerHTML`。
+
+## 结构化统计和附加信息
+
+以下功能使用当前源码构建的归档。传入字面量 `detailed: true` 时，TypeScript 会推断出 `DetailedSearchResult` 或 `DetailedFetchResult`。搜索上限与 HTTP 和 CLI 的详细模式相同，默认 8 条，可选 1–50 条。点名来源后可以省略领域。
+
+```ts
+import { SouWen } from 'souwen'
+
+const client = new SouWen()
+const result = await client.search({
+  query: 'optics', providers: ['crossref', 'openalex'], limit: 2, detailed: true,
+})
+console.log(result.counts, result.stats, result.messages)
+for (const hit of result.items) {
+  console.log(hit.metadata, hit.fieldSources, hit.citationCounts)
+}
+```
+
+`stats.received` 是各来源本页解析出的条数之和。`duplicates` 是合并掉的重复数，`unique` 是去重后条数，`omitted` 是超出交付上限的条数，`returned` 是实际返回的条数。另查 `counts` 中各来源报告的命中量。收到 `more_matches` 表示来源报告的命中量超过了本页条数，收到 `result_limit` 表示本次已取得的去重记录还有一部分超出返回上限。
+
+查看 `client.capabilities.searchFilters` 获取支持的条件。当前可以给 `providers: ['openalex']` 添加 `language: 'en'`、`yearFrom: 2020`、`yearTo: 2025`、`openAccess: false` 或 `resourceType: 'article'`。需要显式指定支持全部条件的来源。无法兑现的筛选会在请求前报错。
+
+普通搜索和抓取会忽略宿主通过变量附带的上下文，如 `requestId`、`traceId` 和 `metadata`。详细模式拒绝未声明的字段。直接写 TypeScript 对象字面量时仍只传已声明的选项。两种模式都要求数字、布尔值使用原生类型，筛选字段使用 camelCase。把 HTTP 的 `open_access` 传给 Node 或把 `yearFrom` 写成 `yearForm` 都会在请求前报错。
+
+在已开启网页读取的实例上使用 `fetch({ url, detailed: true, maxChars: 1000 })`。详细模式的 `maxChars` 范围为 1–200,000。`meta` 包含网页可提供的语言、作者、站点和日期，`stats.returnedChars` 按 Unicode 码点统计本页长度。质量根据整份正文判断，续读查看 `nextStart`。处理附加消息时使用 `messages[].code`。
 
 ## 读取公开静态正文
 
@@ -134,6 +160,7 @@ try {
 ## 传输和取消
 
 - `timeoutMs` 默认 25000 毫秒，`providerTimeoutMs` 默认 10000 毫秒，只用于单个搜索源。GitHub 补查共用首次预算。将 `AbortSignal` 作为 `signal` 传入任一动作可取消调用。
+- 内置抓取器发出请求后，超时（`deadline_exceeded`）或取消（`cancelled`）时 `error.fetchProvider` 为 `'builtin-fetch'`，`error.provider` 仍为 `undefined`。请求发出前取消或超时，包括首次 DNS 等待期间，两者都为 `undefined`。超时可重试，调用方主动取消不可重试。
 - 固定搜索接口使用 Node 内置 `fetch`，不跟随跳转，3xx 返回 `invalid_upstream_response`。读取超过 4 MiB 的响应会返回 `payload_too_large`。
 - 已有兼容 Fetch 的服务端客户端时，可从 `souwen` 导入 `createFetchTransport`，用 `apiTransport: createFetchTransport((url, init) => host.fetch(url, init))`。宿主须兑现 `signal` 和 `redirect: 'manual'`，并提供可取消的字节流。SDK 按流限制大小，无法撤回第三方库自行跟随的请求，也无法限制第三方库在返回流之前的内部缓冲。
 - 直接实现 `ApiTransport` 时，宿主负责按 `request.maxBytes` 限制读取、传递取消信号、禁用自动跳转和释放连接。可抛出 `SouWenError` 报告策略拒绝等分类。SDK 会停止等待并忽略迟到结果。

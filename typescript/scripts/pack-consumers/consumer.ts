@@ -2,6 +2,7 @@
 import { SouWen, SouWenError, createFetchTransport } from 'souwen'
 import type { ApiFetch, ApiTransport, HtmlExtractor, SearchResult, SouWenOptions, SourceId } from 'souwen'
 import * as optional from 'souwen/optional'
+import type { DetailedFetchResult, DetailedSearchResult, SearchHit } from 'souwen'
 
 optional satisfies {
   createProxyTransport(url: string): Promise<{ apiTransport: ApiTransport, close(): Promise<void> }>
@@ -23,14 +24,20 @@ const options: SouWenOptions = {
 const client: SouWen = new SouWen(options)
 
 const sourceIds: readonly SourceId[] = client.capabilities.search
-const pending: Promise<SearchResult> = client.search({
+const hostInput = {
   domain: 'paper',
   query: 'retrieval augmented generation',
   providers: ['crossref'],
   limit: 5,
-})
+  requestId: 'host-only',
+} as const
+const pending: Promise<SearchResult> = client.search(hostInput)
 
 async function checkTypes(): Promise<void> {
+  const full: DetailedSearchResult = await client.search({ query: 'sample', providers: ['openalex'], detailed: true })
+  const hit: SearchHit | undefined = full.items[0]
+  const page: DetailedFetchResult = await client.fetch({ url: 'https://example.org/', detailed: true })
+  console.log(hit?.metadata.citationCount, full.stats.unique, page.meta.quality)
   const result = await pending
   const first = result.items[0]
   if (first !== undefined) {
@@ -49,6 +56,9 @@ async function checkTypes(): Promise<void> {
 
 function checkErrorNarrowing(error: unknown): string {
   if (error instanceof SouWenError) {
+    const searchProvider: SourceId | undefined = error.provider
+    if (error.fetchProvider === 'builtin-fetch') return 'fetch'
+    void searchProvider
     const code = error.code
     const retryAfter = error.retryAfterSeconds
     return `${code}:${retryAfter === undefined ? 'none' : Math.ceil(retryAfter)}`

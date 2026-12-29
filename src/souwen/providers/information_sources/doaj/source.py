@@ -26,7 +26,6 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
-    SearchIdentifier,
     SearchItem,
     SearchMeta,
     SearchPage,
@@ -38,7 +37,14 @@ from souwen.providers.runtime_clients.metrics import (
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import (
+    Author,
+    PaperResult,
+    SearchResponse,
+    paper_date,
+    paper_identifiers,
+    publication_parts,
+)
 from typing import Any, Protocol
 from urllib.parse import quote
 
@@ -211,16 +217,7 @@ class DoajClient:
                 except (ValueError, TypeError):
                     pass
 
-            pub_date: str | None = None
-            raw_month = bibjson.get("month")
-            if year:
-                month_int = 1
-                if raw_month:
-                    try:
-                        month_int = max(1, min(12, int(str(raw_month))))
-                    except (ValueError, TypeError):
-                        month_int = 1
-                pub_date = f"{year:04d}-{month_int:02d}-01"
+            pub_date = publication_parts(year, bibjson.get("month"))
 
             # 期刊
             journal_obj = bibjson.get("journal") or {}
@@ -393,9 +390,11 @@ def _item(paper: Any, rank: int) -> SearchItem:
         rank=rank,
         provenance=(Provenance(provider="doaj", attempt=1, outcome="success"),),
         attributes=SearchAttributes(
+            journal=getattr(paper, "journal", None),
             year=_year(paper.year),
             authors=_authors(paper),
-            identifiers=(SearchIdentifier(scheme="doaj", value=identifier),),
+            published_date=paper_date(paper),
+            identifiers=paper_identifiers("doaj", identifier, getattr(paper, "doi", None)),
         ),
     )
 

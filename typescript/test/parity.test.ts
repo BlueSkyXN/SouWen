@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import { SouWen, SouWenError } from 'souwen'
-import { assertSearchCase, loadSearchCases, loadParityCase } from './helpers.js'
+import { assertDetailedCase, assertSearchCase, loadSearchCases, loadParityCase } from './helpers.js'
+
+test('shared detailed result preserves attributes, citations and count boundaries', () => assertDetailedCase(SouWen))
 
 for (const fixture of loadSearchCases()) {
   test(`Search parity: ${fixture.case}`, async () => {

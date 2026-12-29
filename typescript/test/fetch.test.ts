@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import dns from 'node:dns/promises'
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,7 +11,7 @@ import { test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
 import { SouWen, SouWenError, type FetchInput, type HtmlExtractor, type SouWenOptions } from 'souwen'
-import { assertRejectsCode, jsonReply } from './helpers.js'
+import { assertRejectsCode, jsonReply, wireKeys } from './helpers.js'
 
 const url = 'https://example.org/article'
 const address = '1.1.1.1'
@@ -241,9 +241,205 @@ test('invalid fetch arguments and a pre-aborted caller never initiate DNS', asyn
     null, {}, { url: 1 }, { url: ' ' }, { url, start: -1 }, { url, start: 0.5 }, { url, maxChars: 0 },
     { url, maxChars: null }, { url, maxChars: Infinity }, { url, signal: {} },
   ]) await assertRejectsCode(client.fetch(input as FetchInput), 'invalid_request')
-  await assertRejectsCode(client.fetch({ url, signal: AbortSignal.abort() }), 'cancelled')
+  const cancelled = await assertRejectsCode(client.fetch({ url, signal: AbortSignal.abort() }), 'cancelled')
+  assert.equal(cancelled.fetchProvider, undefined)
+  assert.equal(cancelled.provider, undefined)
   assert.equal(lookup.mock.callCount(), 0)
   assert.equal(calls.length, 0)
+})
+
+test('shared detailed fetch matches the Python SDK, CLI and HTTP page', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'detailed.json')
+  const fixture = JSON.parse(readFileSync(path, 'utf8'))
+  const { max_chars: maxChars, ...input } = fixture.input
+  const { client, calls } = offline(t, [reply(fixture.response.body, fixture.response.content_type)])
+  const page = await client.fetch({ ...input, maxChars, detailed: true })
+  const { retrievedAt, ...meta } = page.meta
+  const { durationMs, ...stats } = page.stats
+  assert.equal(calls.length, 1)
+  assert.ok(Number.isFinite(Date.parse(retrievedAt)))
+  assert.ok(Number.isInteger(durationMs) && durationMs >= 0)
+  assert.deepEqual(wireKeys({ ...page, stats, meta }), fixture.expected)
+})
+
+test('shared detailed fetch trims only outer plain text whitespace before paging', async (t) => {
+  const body = '  甲😀乙\n'
+  const { client } = offline(t, Array.from({ length: 5 }, () => reply(body)))
+  const options = { url, detailed: true, maxChars: 2 } as const
+  const first = await client.fetch(options)
+  assert.deepEqual([first.content, first.totalChars, first.nextStart, first.stats.returnedChars], ['甲😀', 3, 2, 2])
+  const last = await client.fetch({ ...options, start: first.nextStart! })
+  assert.deepEqual([last.content, last.start, last.nextStart, last.stats.returnedChars], ['乙', 2, null, 1])
+  const beyond = await client.fetch({ ...options, start: 4 })
+  assert.deepEqual([beyond.content, beyond.start, beyond.nextStart], ['', 3, null])
+  const compact = await client.fetch({ url, maxChars: 2 })
+  assert.deepEqual([compact.content, compact.totalChars, compact.nextStart], ['  ', 6, 2])
+  assert.equal((await client.fetch({ url, start: compact.nextStart! })).content, '甲😀乙\n')
+})
+
+test('shared detailed fetch keeps internal Unicode line breaks and preserves compact offsets', async (t) => {
+  const body = '\u0085甲\u0085😀乙\u0085'
+  const { client } = offline(t, [reply(body), reply(body), reply(body)])
+  const options = { url, detailed: true, maxChars: 2 } as const
+  const first = await client.fetch(options)
+  assert.deepEqual([first.content, first.totalChars, first.nextStart], ['甲\u0085', 4, 2])
+  const last = await client.fetch({ ...options, start: first.nextStart! })
+  assert.deepEqual([last.content, last.nextStart], ['😀乙', null])
+  assert.equal((await client.fetch({ url })).content, body)
+})
+
+test('shared detailed fetch counts U+FEFF at either edge and inside UTF-8 text', async (t) => {
+  const cases = [
+    ['\ufeff甲😀乙', '\ufeff甲😀乙'],
+    ['甲😀乙\ufeff', '甲😀乙\ufeff'],
+    [' \ufeff甲😀乙\ufeff ', '\ufeff甲😀乙\ufeff'],
+    ['甲\ufeff😀乙', '甲\ufeff😀乙'],
+    ['\ufeff\ufeff甲', '\ufeff\ufeff甲'],
+    ['\ufeff', '\ufeff'],
+  ] as const
+  const { client } = offline(t, cases.flatMap(([body]) => [reply(body), reply(body)]))
+  for (const [body, expected] of cases) {
+    const points = Array.from(expected)
+    const first = await client.fetch({ url, detailed: true, maxChars: 2 })
+    assert.equal(first.content, points.slice(0, 2).join(''), body)
+    assert.equal(first.totalChars, points.length)
+    assert.equal(first.nextStart, points.length > 2 ? 2 : null)
+    const rest = await client.fetch({ url, detailed: true, start: first.nextStart ?? first.totalChars })
+    assert.equal(first.content + rest.content, expected)
+    assert.equal(rest.nextStart, null)
+  }
+})
+
+test('shared detailed fetch leaves legacy decoding, HTML and media checks intact', async (t) => {
+  const { client } = offline(t, [
+    reply('\ufeff甲😀乙\ufeff'), reply('\ufeff'), reply('\ufeff<p>甲😀乙</p>', 'text/html'),
+    reply('\ufeff%PDF-1.4'), reply('\ufeff甲\u001f乙'),
+  ])
+  assert.equal((await client.fetch({ url })).content, '甲😀乙\ufeff')
+  await assertRejectsCode(client.fetch({ url }), 'invalid_upstream_response')
+  assert.equal((await client.fetch({ url, detailed: true })).content, '甲😀乙')
+  await assertRejectsCode(client.fetch({ url, detailed: true }), 'unsupported_media_type')
+  await assertRejectsCode(client.fetch({ url, detailed: true }), 'unsupported_media_type')
+})
+
+test('shared detailed fetch uses the declared byte order before counting code points', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'charsets.json')
+  const cases: { charset: string | null, content_type?: string, hex: string, text: string }[] = JSON.parse(readFileSync(path, 'utf8'))
+  const replies = cases.flatMap(({ charset, content_type, hex }) => {
+    const response = reply(Buffer.from(hex, 'hex'), content_type ?? 'text/plain; charset=' + charset)
+    return [response, response]
+  })
+  const { client } = offline(t, replies)
+  for (const { charset, text } of cases) {
+    const first = await client.fetch({ url, detailed: true, maxChars: 3 })
+    assert.equal(first.meta.charset, charset?.toLowerCase() ?? null)
+    assert.equal(first.content, Array.from(text).slice(0, 3).join(''), charset ?? 'no charset')
+    assert.equal(first.totalChars, Array.from(text).length)
+    assert.equal(first.nextStart, 3)
+    const last = await client.fetch({ url, detailed: true, start: first.nextStart })
+    assert.equal(first.content + last.content, text)
+    assert.equal(last.nextStart, null)
+  }
+})
+
+test('shared detailed fetch keeps explicit UTF-16 markers without changing compact mode', async (t) => {
+  const body = reply(Buffer.from('\ufeff甲😀乙', 'utf16le'), 'text/plain; charset=utf-16le')
+  const { client } = offline(t, [body, body])
+  assert.equal((await client.fetch({ url })).content, '甲😀乙')
+  assert.equal((await client.fetch({ url, detailed: true })).content, '\ufeff甲😀乙')
+})
+
+test('shared detailed fetch rejects host context while compact fetch ignores it', async (t) => {
+  const extras = [
+    { requestId: 'ctx' }, { traceId: 'ctx' }, { metadata: { start: 0, tag: 'ctx' } },
+    { requestId: 'ctx', traceId: 'ctx' }, { detailed: false, traceId: 'ctx' }, { clientTag: 'ctx' },
+  ]
+  const { client, calls, lookup } = offline(t, Array.from({ length: extras.length * 2 }, () => reply('abcd')))
+  const input = { url, start: 1, maxChars: 2 }
+  for (const bad of [
+    { detailed: 'true' }, { detaled: false }, { maxChar: 2 }, { max_chars: 2 }, { start: '1' },
+    { openAccess: false }, { open_access: false }, { yearFrom: 2020 }, { language: 'en' },
+  ]) {
+    await assertRejectsCode(client.fetch({ ...input, ...bad } as FetchInput), 'invalid_request')
+  }
+  for (const extra of extras) {
+    await assertRejectsCode(client.fetch({ ...input, ...extra, detailed: true }), 'invalid_request')
+  }
+  assert.equal(lookup.mock.callCount(), 0)
+  for (const reader of [client, new (await import('souwen')).SouWen({ allowPublicFetch: true })]) {
+    for (const extra of extras) {
+      const page = await reader.fetch({ ...input, ...extra })
+      assert.equal(page.content, 'bc')
+      assert.doesNotMatch(JSON.stringify(page), /ctx/)
+    }
+  }
+  assert.equal(calls.length, extras.length * 2)
+  for (const call of calls) assert.doesNotMatch(call.request, /ctx|requestId|traceId|metadata/)
+})
+
+test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rate-limited.json')
+  const fixture = JSON.parse(readFileSync(path, 'utf8'))
+  t.mock.method(Date, 'now', () => Date.parse(fixture.now))
+  const replies = fixture.cases.map(({ header }: { header: string | null }) =>
+    reply('ignored', 'text/plain', header === null ? [] : ['Retry-After: ' + header], 429))
+  const { client, calls } = offline(t, [...replies, ...replies, ...replies, ...replies])
+  const esm = await import('souwen')
+  for (const reader of [client, new esm.SouWen({ allowPublicFetch: true })]) {
+    for (const detailed of [false, true]) {
+      for (const { header, seconds } of fixture.cases) {
+        const error = await assertRejectsCode(reader.fetch({ ...fixture.input, detailed }), fixture.error.code)
+        assert.equal(error.provider, undefined)
+        assert.deepEqual({
+          code: error.code, provider: error.fetchProvider, retryable: error.retryable, failed: error.failures,
+          retry_after_seconds: error.retryAfterSeconds ?? null,
+        }, { ...fixture.error, retry_after_seconds: seconds }, String(header))
+      }
+    }
+  }
+  assert.equal(calls.length, 4 * fixture.cases.length)
+})
+
+test('shared detailed fetch rejects partial pages and names the source of response errors', async (t) => {
+  const path = join(__dirname, '..', '..', 'tests', 'fixtures', 'parity', 'fetch', 'rejected.json')
+  const fixture = JSON.parse(readFileSync(path, 'utf8'))
+  const replies = fixture.cases.map((c: { body?: string, media?: string, headers?: Record<string, string>, status: number }) =>
+    reply(c.body ?? 'X'.repeat(256), c.media ?? 'text/plain',
+      Object.entries(c.headers ?? {}).map(([name, value]) => name + ': ' + value), c.status))
+  const { client, calls } = offline(t, replies)
+  for (const c of fixture.cases) {
+    const error = await assertRejectsCode(client.fetch({ ...fixture.input, detailed: true }), c.code, c.name)
+    assert.equal(error.provider, undefined, c.name)
+    assert.equal(error.fetchProvider, 'builtin-fetch', c.name)
+    assert.equal(error.retryable, c.retryable ?? false, c.name)
+    assert.equal(error.retryAfterSeconds, undefined, c.name)
+  }
+  assert.equal(calls.length, fixture.cases.length)
+})
+
+test('detailed reads distinguish page length from source quality and count Unicode code points', async (t) => {
+  const html = '<html lang="zh"><head><meta name="author" content="Ada"><meta property="og:site_name" content="Test">' +
+    '<meta property="article:published_time" content="2025-04-01"></head><body>甲😀' + '乙'.repeat(198) + '</body></html>'
+  const { client, lookup } = offline(t, [reply(html, 'text/html; charset=UTF-8'), reply('甲😀乙')])
+  await assertRejectsCode(client.fetch({ url, maxChars: 200001, detailed: true }), 'invalid_request')
+  await assertRejectsCode(client.fetch({ url, detailed: true, language: 'en' } as FetchInput), 'invalid_request')
+  assert.equal(lookup.mock.callCount(), 0)
+  const page = await client.fetch({ url, provider: 'builtin-fetch', detailed: true, maxChars: 2 })
+  assert.deepEqual([page.totalChars, page.stats.returnedChars, page.content, page.nextStart], [200, 2, '甲😀', 2])
+  assert.equal(page.meta.quality, 'high')
+  assert.equal(page.meta.cached, false)
+  assert.ok(!page.truncated && !page.meta.partial && !page.meta.archived)
+  assert.equal(page.meta.author, 'Ada')
+  assert.equal(page.meta.language, 'zh')
+  assert.equal(page.meta.siteName, 'Test')
+  assert.equal(page.meta.publishedDate, '2025-04-01')
+  assert.equal(page.meta.mediaType, 'text/html')
+  assert.deepEqual(page.messages.map(m => m.code), ['more_content'])
+  const short = await client.fetch({ url, detailed: true, start: 2 })
+  assert.equal(short.stats.returnedChars, 1)
+  assert.equal(short.meta.charset, null)
+  assert.ok(short.meta.partial && short.meta.quality === 'low')
+  assert.deepEqual(short.messages.map(m => m.code), ['low_quality'])
 })
 
 test('P12 Unicode offsets are independent of UTF-16 and no body is shared across calls', async (t) => {
@@ -345,23 +541,38 @@ test('aborting or expiring during DNS prevents all late connections', async (t) 
     const pending = client.fetch({ url, signal: controller.signal })
     if (code === 'cancelled') controller.abort()
     else t.mock.timers.tick(400)
-    await assertRejectsCode(pending, code)
+    const error = await assertRejectsCode(pending, code)
+    assert.equal(error.fetchProvider, undefined)
+    assert.equal(error.provider, undefined)
     release(answers(address))
     await setImmediate()
   }
   assert.equal(calls.length, 0)
 })
 
-test('caller cancellation closes the pending connection without waiting for headers', async (t) => {
-  const { client, calls } = offline(t, [null])
-  const controller = new AbortController()
-  const pending = client.fetch({ url, signal: controller.signal })
-  await setImmediate()
-  assert.equal(calls.length, 1)
-  controller.abort()
-  await assertRejectsCode(pending, 'cancelled')
-  assert.equal(calls[0]!.socket.destroyed, true)
-})
+for (const code of ['cancelled', 'deadline_exceeded']) {
+  test('shared detailed fetch attributes an in-flight ' + code + ' in both modes', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { client, calls } = offline(t, [null, null], { timeoutMs: 1000 })
+    for (const detailed of [false, true]) {
+      const controller = new AbortController()
+      const pending = client.fetch({ url, detailed, provider: 'builtin-fetch', signal: controller.signal })
+      await setImmediate()
+      const call = calls.at(-1)!
+      assert.match(call.request, /^GET /)
+      assert.equal(call.socket.destroyed, false)
+      if (code === 'cancelled') controller.abort()
+      else t.mock.timers.tick(1000)
+      const error = await assertRejectsCode(pending, code)
+      assert.equal(call.socket.destroyed, true)
+      assert.equal(error.fetchProvider, 'builtin-fetch')
+      assert.equal(error.provider, undefined)
+      assert.equal(error.retryable, code === 'deadline_exceeded')
+      assert.equal(error.retryAfterSeconds, undefined)
+    }
+    assert.equal(calls.length, 2)
+  })
+}
 
 test('P13 fails closed when direct TLS socket control is unavailable', async (t) => {
   const { client, calls, lookup } = offline(t)
@@ -385,7 +596,8 @@ test('P13 all redirect lookups use one monotonic deadline', async (t) => {
     return answers(address)
   })
   const client = new SouWen({ allowPublicFetch: true, timeoutMs: 100 })
-  await assertRejectsCode(client.fetch({ url }), 'deadline_exceeded')
+  const error = await assertRejectsCode(client.fetch({ url }), 'deadline_exceeded')
+  assert.equal(error.fetchProvider, 'builtin-fetch')
   assert.equal(lookup.mock.callCount(), 3)
   assert.equal(calls.length, 2)
 })
@@ -397,7 +609,8 @@ test('P14 aborting during body streaming tears down the socket', async (t) => {
   await setImmediate()
   assert.equal(calls[0]!.socket.destroyed, false)
   controller.abort()
-  await assertRejectsCode(pending, 'cancelled')
+  const error = await assertRejectsCode(pending, 'cancelled')
+  assert.equal(error.fetchProvider, 'builtin-fetch')
   assert.equal(calls[0]!.socket.destroyed, true)
 })
 
@@ -538,7 +751,8 @@ for (const code of ['cancelled', 'deadline_exceeded']) {
     const signal = await started
     if (code === 'cancelled') caller.abort()
     else t.mock.timers.tick(1000)
-    await assertRejectsCode(pending, code)
+    const error = await assertRejectsCode(pending, code)
+    assert.equal(error.fetchProvider, 'builtin-fetch')
     assert.equal(signal.aborted, true)
     finish()
     await setImmediate()

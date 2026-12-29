@@ -1,5 +1,23 @@
 import { InvalidUpstreamError } from './provider.js'
 
+/** 可选元数据不覆盖正文，也不将原始响应对象传给调用方。 */
+export function optionalText(value: unknown, limit = 256): string | null {
+  return typeof value === 'string' ? truncate(value.trim(), limit) || null : null
+}
+
+export function languageTag(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 70) return null
+  const length = Array.from(value).length
+  return length >= 2 && length <= 35 ? value : null
+}
+
+/** 只为校验补齐月和日，对外返回上游提供的精度。 */
+export function publicationDate(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}(-\d{2}){0,2}$/.test(value) || value.startsWith('0000')) return null
+  const full = (value + '-01-01').slice(0, 10)
+  return !Number.isNaN(Date.parse(full)) && new Date(full).toISOString().startsWith(full) ? value : null
+}
+
 /** 只遍历截断范围，避免为长描述构造完整的码点数组。 */
 export function truncate(value: string, max: number): string {
   if (value.length <= max) return value

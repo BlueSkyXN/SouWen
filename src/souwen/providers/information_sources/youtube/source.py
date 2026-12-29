@@ -1,9 +1,4 @@
-"""youtube（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""YouTube 视频检索。"""
 
 from __future__ import annotations
 
@@ -27,6 +22,7 @@ from souwen.platform.provider_spec import (
     ClientTransportDeclaration,
     ClientSearchProvider,
     ClientSearchSpec,
+    provider_manifest,
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
@@ -45,44 +41,11 @@ from typing import Any, Protocol
 from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree
 
-
-from souwen.platform.manifest_registry import ProviderManifest
-
-YOUTUBE_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "youtube",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "youtube-search",
-                "capability": "search",
-                "export": "YouTubeSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "youtube-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": ["YOUTUBE_API_KEY"]},
-        "network": {
-            "egress_hosts": ["www.googleapis.com"],
-            "min_egress": "impersonate",
-            "max_egress": "impersonate",
-            "proxy_supported": False,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": True, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["youtube-provider-config-v1"],
-        },
-    }
+YOUTUBE_PROVIDER_MANIFEST = provider_manifest(
+    "youtube",
+    "YouTubeSearchProvider",
+    ["www.googleapis.com"],
+    required_secrets=("YOUTUBE_API_KEY",),
 )
 
 
@@ -177,35 +140,7 @@ def _parse_iso8601_duration(duration: str) -> int:
 
 
 class YouTubeClient(SouWenHttpClient):
-    """YouTube Data API v3 全功能客户端
-
-    功能：视频搜索（分页、过滤、增强）、热门视频、视频详情、字幕提取。
-    需要 Google Cloud Console 创建的 API Key。
-
-    Example:
-        async with YouTubeClient() as c:
-            # 基础搜索
-            resp = await c.search("python tutorial", max_results=20)
-
-            # 高级搜索：带过滤和统计增强
-            resp = await c.search(
-                "machine learning",
-                max_results=100,
-                order="viewCount",
-                published_after="2024-01-01T00:00:00Z",
-                region_code="US",
-                enrich=True,
-            )
-
-            # 热门视频
-            trending = await c.get_trending(region_code="JP", category_id="20")
-
-            # 视频详情
-            details = await c.get_video_details(["dQw4w9WgXcQ", "jNQXAC9IVRw"])
-
-            # 字幕提取
-            transcript = await c.get_transcript("dQw4w9WgXcQ", lang="en")
-    """
+    """用 YouTube Data API v3 密钥搜索视频、读取趋势与详情。字幕从公开页面提取。"""
 
     ENGINE_NAME = "youtube"
     BASE_URL = "https://www.googleapis.com"
@@ -276,32 +211,7 @@ class YouTubeClient(SouWenHttpClient):
         channel_id: str | None = None,
         enrich: bool = False,
     ) -> WebSearchResponse:
-        """搜索 YouTube 视频
-
-        支持多页分页（max_results > 50 时自动翻页），以及丰富的过滤条件。
-        可选通过 videos.list 增强统计信息（播放量/点赞/评论/时长）。
-
-        Args:
-            query: 搜索关键词
-            max_results: 最大返回数（上限 200，超出截断）
-            order: 排序 - relevance/date/rating/viewCount/title
-            video_type: 类型过滤 - any/episode/movie
-            published_after: 发布时间下限（RFC 3339，如 2024-01-01T00:00:00Z）
-            published_before: 发布时间上限
-            region_code: 地区码（ISO 3166-1 alpha-2，如 US/CN/JP）
-            relevance_language: 相关语言（ISO 639-1，如 en/zh/ja）
-            video_category_id: 视频分类 ID（参见 CATEGORY_IDS）
-            channel_id: 限定频道
-            enrich: 是否增强统计信息（额外 1 单位/50 视频配额）
-
-        Returns:
-            WebSearchResponse
-
-        Raises:
-            ValueError: 参数不合法
-            ParseError: 响应解析失败
-            RateLimitError: 配额超限
-        """
+        """每页 50 条，最多 200 条。时间用 RFC 3339、地区用 ISO 3166-1 alpha-2、语言用 ISO 639-1。enrich 通过 videos.list 每 50 条多消耗 1 单位配额。"""
         if order not in self.VALID_ORDERS:
             raise ValueError(f"无效的 order: {order!r}，可选值: {sorted(self.VALID_ORDERS)}")
         if video_type is not None and video_type not in self.VALID_VIDEO_TYPES:
@@ -402,16 +312,7 @@ class YouTubeClient(SouWenHttpClient):
         category_id: str | None = None,
         max_results: int = 10,
     ) -> WebSearchResponse:
-        """获取热门/流行视频
-
-        Args:
-            region_code: 地区码（ISO 3166-1 alpha-2）
-            category_id: 视频分类 ID（参见 CATEGORY_IDS）
-            max_results: 最大返回数（上限 50）
-
-        Returns:
-            WebSearchResponse（query 格式为 "trending:{region}:{category}"）
-        """
+        """按地区和分类读取最多 50 条热门视频，查询标识为 trending:{region}:{category}。"""
         capped = max(1, min(max_results, _MAX_PER_PAGE))
 
         params: dict[str, Any] = {
@@ -479,14 +380,7 @@ class YouTubeClient(SouWenHttpClient):
     # ------------------------------------------------------------------
 
     async def get_video_details(self, video_ids: list[str]) -> list[VideoDetail]:
-        """批量获取视频详情（含统计信息和时长）
-
-        Args:
-            video_ids: 视频 ID 列表（自动去重，保留顺序）
-
-        Returns:
-            VideoDetail 列表（不存在/私有的视频会被跳过）
-        """
+        """按 ID 去重并保持输入顺序，不存在或私密的视频会跳过。"""
         # 去重并保留顺序
         seen: set[str] = set()
         unique_ids: list[str] = []
@@ -526,18 +420,7 @@ class YouTubeClient(SouWenHttpClient):
         video_id: str,
         lang: str = "en",
     ) -> str | None:
-        """提取视频字幕文本
-
-        通过解析视频页面获取字幕轨道信息，然后下载字幕 XML 并提取纯文本。
-        此功能不消耗 YouTube Data API 配额。
-
-        Args:
-            video_id: 视频 ID
-            lang: 首选语言代码（如 en/zh/ja），找不到时尝试第一个可用轨道
-
-        Returns:
-            字幕全文（各段落以换行分隔），无字幕时返回 None
-        """
+        """读取公开字幕，首选语言不可用时尝试首个轨道。无字幕返回 None，字幕请求不消耗 Data API 配额。"""
         try:
             # 获取视频页面，提取字幕轨道
             caption_url = await self._get_caption_url(video_id, lang)

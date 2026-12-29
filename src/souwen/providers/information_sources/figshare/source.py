@@ -1,9 +1,4 @@
-"""figshare（SPEC 7 单模块形态：声明 + 请求构造 + 解析 + 注册）。
-
-源的全部定义在此：manifest/spec 声明、传输 client、Provider 桥与
-``build_provider`` 注册入口。``server.v2_runtime`` 按目录发现本文件，
-源目录之外没有按源 id 的业务分派。
-"""
+"""Figshare 研究成果检索。"""
 
 from __future__ import annotations
 
@@ -12,7 +7,11 @@ from souwen.common_runtime.channel_overrides import without_source_channel_overr
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.config import SouWenConfig
-from souwen.platform.provider_spec import ClientSearchProviderSpec, ClientTransportDeclaration
+from souwen.platform.provider_spec import (
+    ClientSearchProviderSpec,
+    ClientTransportDeclaration,
+    provider_manifest,
+)
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spec.research_output import ResearchOutputSearchProvider
 from souwen.providers.runtime_clients.models import (
@@ -31,48 +30,9 @@ from souwen.providers.runtime_clients.models import (
 from typing import Any, Protocol
 
 
-from souwen.platform.manifest_registry import ProviderManifest
-
-
-FIGSHARE_PROVIDER_MANIFEST = ProviderManifest.model_validate(
-    {
-        "schema_version": 2,
-        "id": "figshare",
-        "version": "2.0.0rc6",
-        "contract_version": "provider-v2",
-        "capabilities": ["search"],
-        "adapters": [
-            {
-                "id": "figshare-search",
-                "capability": "search",
-                "export": "FigshareSearchProvider",
-                "availability": "configured",
-            }
-        ],
-        "configuration": {
-            "schema_reference": "figshare-provider-config-v1",
-            "unknown_key_policy": "reject",
-            "non_secret_keys": ["enabled"],
-        },
-        "secrets": {"references": []},
-        "network": {
-            "egress_hosts": ["api.figshare.com"],
-            "min_egress": "impersonate",
-            "max_egress": "proxy",
-            "proxy_supported": True,
-            "browser_required": False,
-        },
-        "risk": {"authenticated": False, "costed": False},
-        "observability": {"dimensions": ["provider", "adapter", "capability", "outcome"]},
-        "compatibility": {
-            "contract_versions": ["provider-v2"],
-            "config_schema_versions": ["figshare-provider-config-v1"],
-        },
-    }
+FIGSHARE_PROVIDER_MANIFEST = provider_manifest(
+    "figshare", "FigshareSearchProvider", ["api.figshare.com"], max_egress="proxy"
 )
-
-__all__ = ["FIGSHARE_PROVIDER_MANIFEST"]
-
 
 FIGSHARE_PROVIDER_SPEC = ClientSearchProviderSpec(
     provider_id="figshare",
@@ -90,9 +50,6 @@ FIGSHARE_PROVIDER_SPEC = ClientSearchProviderSpec(
     ),
     configuration_keys=("enabled",),
 )
-
-__all__ = ["FIGSHARE_PROVIDER_SPEC"]
-
 
 _BASE_URL = "https://api.figshare.com/v2"
 
@@ -342,6 +299,7 @@ class FigshareClient:
         return SearchResponse(
             query=normalized_query,
             source="figshare",
+            dropped_records=len(payload) - len(results),
             results=results,
             page=page,
             per_page=page_size,
@@ -366,9 +324,6 @@ class FigshareClientProtocol(Protocol):
 class FigshareSearchProvider(ResearchOutputSearchProvider):
     def __init__(self, client: FigshareClientProtocol, *, enabled: bool = True) -> None:
         super().__init__(client, provider_id="figshare", limit_keyword="page_size", enabled=enabled)
-
-
-__all__ = ["FigshareClientProtocol", "FigshareSearchProvider"]
 
 
 def build_provider(
