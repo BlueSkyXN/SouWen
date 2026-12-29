@@ -295,14 +295,21 @@ async def test_filtered_empty_is_distinct_from_no_results(httpx_mock):
 
 async def test_doi_partial_failure_and_valid_empty(httpx_mock):
     httpx_mock.add_response(
-        url=re.compile("https://api.crossref.org/works/"), json=QUERY["doi"]["crossref"]
+        method="GET",
+        url="https://api.crossref.org/works/10.1234/OPTICS",
+        json=QUERY["doi"]["crossref"],
     )
     httpx_mock.add_response(
-        url=re.compile("https://api.openalex.org/works/"),
+        method="GET",
+        url="https://api.openalex.org/works/https://doi.org/10.1234/OPTICS",
         status_code=429,
         headers={"retry-after": "20"},
     )
-    httpx_mock.add_response(url=re.compile("https://api.datacite.org/dois/"), status_code=404)
+    httpx_mock.add_response(
+        method="GET",
+        url="https://api.datacite.org/dois/10.1234/unseen?affiliation=true&publisher=true",
+        status_code=404,
+    )
     async with SouWen() as client:
         result = await client.search(
             "doi:10.1234/OPTICS", match="doi", providers=["crossref", "openalex"]
