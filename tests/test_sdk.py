@@ -177,6 +177,50 @@ async def test_mcp_can_preview_and_resolve_a_single_rfc(httpx_mock):
         await agent.close()
 
 
+async def test_mcp_validates_raw_search_arguments_before_dispatch(httpx_mock):
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from souwen.server.mcp_server import build_mcp_server
+
+    cfg = get_config()
+    agent = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        async with create_connected_server_and_client_session(
+            build_mcp_server(agent, cfg)
+        ) as session:
+            search = next(t for t in (await session.list_tools()).tools if t.name == "search")
+            args = {"query": "light", "providers": ["openalex"]}
+            for bad in (
+                {"openAccess": True, "year_from": 2020},
+                {"yearFrom": 2020},
+                {"year_form": 2020},
+                {"filters": {"year_from": 2020}},
+                {"year_from": True},
+                {"year_to": "2025"},
+                {"open_access": "false"},
+                {"open_access": 0},
+            ):
+                for explain in (True, False):
+                    result = await session.call_tool("search", {**args, **bad, "explain": explain})
+                    assert result.isError, (bad, explain)
+            assert not httpx_mock.get_requests()
+            schema = search.inputSchema
+            assert schema["additionalProperties"] is False
+            assert {"query", "providers", "year_from", "open_access"} <= schema["properties"].keys()
+            filters = {"year_from": 2020, "open_access": False}
+            preview = await session.call_tool("search", {**args, **filters, "explain": True})
+            assert json.loads(preview.content[0].text)["filters"] == filters
+            assert not httpx_mock.get_requests()
+            httpx_mock.add_response(json=QUERY["filtered"]["response"])
+            result = await session.call_tool("search", {**args, **filters})
+            assert not result.isError and "Verified" in result.content[0].text
+            assert (
+                httpx_mock.get_request().url.params["filter"]
+                == "from_publication_date:2020-01-01,is_oa:false"
+            )
+    finally:
+        await agent.close()
+
+
 async def test_mcp_explains_all_excluded_page(httpx_mock):
     from souwen.server.mcp_server import build_mcp_server
 
