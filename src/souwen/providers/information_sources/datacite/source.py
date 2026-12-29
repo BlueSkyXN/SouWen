@@ -358,7 +358,12 @@ class DataCiteClient:
         payload = response.json()
         if not isinstance(payload, dict):
             raise ParseError("DataCite detail 响应不是对象")
-        return self._parse_record(payload.get("data"))
+        record = payload.get("data")
+        item = self._parse_record(record)
+        primary = _string(record.get("id"))
+        if primary and primary.lower() != item.source_record_id.lower():
+            raise ParseError("DataCite 详情的记录 ID 与 DOI 不一致")
+        return item
 
 
 class DataCiteClientProtocol(Protocol):

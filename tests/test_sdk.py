@@ -314,12 +314,25 @@ async def test_doi_partial_failure_and_valid_empty(httpx_mock):
         assert [m.code for m in empty.messages] == ["no_results"]
 
 
-@pytest.mark.parametrize("same", [False, True])
-async def test_datacite_checks_primary_doi(same, httpx_mock):
-    doi = "10.1234/lens" if same else "10.1234/other"
-    httpx_mock.add_response(
-        json={"data": {"id": doi, "attributes": {"doi": doi, "titles": [{"title": "Lens"}]}}}
-    )
+@pytest.mark.parametrize(
+    "record_id,doi,same",
+    [
+        ("10.1234/lens", "10.1234/lens", True),
+        ("10.1234/LENS", "10.1234/lens", True),
+        ("10.1234/lens", None, True),
+        (None, "10.1234/lens", True),
+        ("10.1234/other", "10.1234/other", False),
+        ("10.1234/other", "10.1234/lens", False),
+        ("10.1234/lens", "10.1234/other", False),
+    ],
+)
+async def test_datacite_checks_primary_doi(record_id, doi, same, httpx_mock):
+    record = {"attributes": {"titles": [{"title": "Lens"}]}}
+    if record_id:
+        record["id"] = record_id
+    if doi:
+        record["attributes"]["doi"] = doi
+    httpx_mock.add_response(json={"data": record})
     async with SouWen() as client:
         if same:
             data = await client.search("10.1234/lens", providers=["datacite"], match="doi")
