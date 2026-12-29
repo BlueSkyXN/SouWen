@@ -103,7 +103,13 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
     query = 'rfc' + Number(value[1])
   }
   if (match === 'doi') {
-    query = query.replace(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)/i, '')
+    // 只解码解析器链接的路径。裸 DOI 中的百分号和分隔符保留原义。
+    const link = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*)/i.exec(query)
+    try {
+      query = link ? decodeURIComponent(link[1]!) : query.replace(/^doi:\s*/i, '')
+    } catch {
+      throw invalidRequest('invalid percent encoding in DOI link')
+    }
     if (!/^10\.[0-9]{4,9}\/[^\s\\\x00-\x1f\x7f]+$/.test(query)
       || Array.from(query).length > 500 || query.split('/').some(s => !s || s === '.' || s === '..')) {
       throw invalidRequest('expected a single DOI')

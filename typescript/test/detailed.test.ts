@@ -34,6 +34,33 @@ test('planning checks source capabilities locally, exact lookup verifies the ret
   await assertRejectsCode(client.search({ query: '10.1234/wrong', match: 'doi', providers: ['crossref'] }), 'invalid_upstream_response')
 })
 
+test('only DOI resolver paths are decoded and link metadata stays out of requests', async () => {
+  for (const [query, doi] of queryCases.doiInputs) {
+    const requests: URL[] = []
+    const client = new SouWen({ apiTransport: async ({ provider, url }) => {
+      requests.push(new URL(url))
+      return jsonReply(provider === 'crossref'
+        ? { message: { DOI: doi, title: ['Lens'] } }
+        : { id: 'https://openalex.org/W1', doi, display_name: 'Lens' })
+    } })
+    const result = await client.search({ query, match: 'doi', detailed: true })
+    assert.equal(result.items[0]?.id, 'doi:' + doi.toLowerCase())
+    assert.equal(result.items[0]?.sources.length, 2)
+    assert.equal(requests.length, 2)
+    for (const url of requests) {
+      const prefix = url.hostname === 'api.openalex.org' ? '/works/https://doi.org/' : '/works/'
+      assert.equal(decodeURIComponent(url.pathname), prefix + doi)
+      assert.equal(url.search + url.hash, '')
+    }
+  }
+  let calls = 0
+  const client = new SouWen({ apiTransport: async () => { calls++; return jsonReply({}) } })
+  for (const query of queryCases.invalidDoiLinks) {
+    await assertRejectsCode(client.search({ query, match: 'doi' }), 'invalid_request')
+  }
+  assert.equal(calls, 0)
+})
+
 test('automatic filters verify missing and conflicting fields before merging', async () => {
   const { filtered } = queryCases
   const calls: string[] = []

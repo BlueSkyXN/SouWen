@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from typing import Annotated, Any, TypeVar
+from urllib.parse import unquote
 
 from pydantic import (
     AnyHttpUrl,
@@ -70,8 +71,16 @@ def _identifier(mode: SearchMatch, value: str) -> str:
             r"(?:[0-9]{4}\.[0-9]{4,5}|[A-Za-z][A-Za-z0-9.-]*/[0-9]{7})(?:v[1-9][0-9]*)?", value
         ):
             return value
-    if mode == "doi" and (doi := paper_doi(value, max_length=500)):
-        if "\\" not in doi and not set(doi.split("/")) & {".", "..", ""}:
+    if mode == "doi":
+        # 仅解析器链接带 URL 语义；裸 DOI 中的百分号、问号和井号是编号的一部分。
+        if link := re.match(r"https?://(?:dx\.)?doi\.org/([^?#]*)", value, re.I):
+            if re.search(r"%(?![0-9a-fA-F]{2})", link[1]):
+                raise ValueError("DOI 链接的百分号编码无效")
+            value = unquote(link[1], errors="strict")
+            if not value.startswith("10.") or value != value.strip():
+                raise ValueError("DOI 链接的路径无效")
+        doi = paper_doi(value, max_length=500)
+        if doi and "\\" not in doi and not set(doi.split("/")) & {".", "..", ""}:
             return doi
     raise ValueError(f"请提供一个有效的 {mode} 编号")
 

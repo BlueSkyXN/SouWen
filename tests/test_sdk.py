@@ -369,6 +369,25 @@ def test_strict_filtered_search(entry, http, capsys, httpx_mock):
     assert data["stats"]["received"] == 1 and data["counts"][0]["matched"] == 5
 
 
+@pytest.mark.parametrize("query,doi", QUERY["doiInputs"])
+async def test_doi_resolver_links_decode_once_and_bare_ids_stay_literal(query, doi, httpx_mock):
+    httpx_mock.add_response(json={"message": {"DOI": doi, "title": ["Lens"]}})
+    async with SouWen() as sdk:
+        result = await sdk.search(query, match="doi", providers=["crossref"])
+    url = httpx_mock.get_request().url
+    assert url.path == "/works/" + doi and not url.query and not url.fragment
+    assert result.items[0].id == "doi:" + doi.lower()
+
+
+@pytest.mark.parametrize("query", QUERY["invalidDoiLinks"])
+async def test_bad_doi_links_rejected_before_search(query, httpx_mock):
+    async with SouWen() as sdk:
+        with pytest.raises(SouWenError) as exc:
+            await sdk.search(query, match="doi", providers=["crossref"])
+    assert exc.value.code == "invalid_request"
+    assert not httpx_mock.get_requests()
+
+
 def test_exact_rfc_and_mismatch(http, httpx_mock, capsys):
     rfc = QUERY["rfc"]
     httpx_mock.add_response(json=rfc["response"])
