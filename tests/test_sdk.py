@@ -461,6 +461,39 @@ def test_filters_reach_supported_provider(entry, httpx_mock, http, capsys):
 
 
 @pytest.mark.parametrize(
+    "extra",
+    [
+        {"traceId": "host-only"},
+        {"metadata": {"tenant": "host-only", "year_from": 1999}},
+        {"requestId": "host-only", "traceId": "host-only"},
+        {"detailed": False, "traceId": "host-only"},
+        {"clientTag": "host-only", "context": {"open_access": True}},
+    ],
+)
+def test_http_host_context_is_ignored_only_in_compact_mode(
+    extra, http, httpx_mock, mock_public_dns
+):
+    search = {"query": "q", "providers": ["openalex"], "open_access": False, "year_from": 2020}
+    page = {"url": URL, "provider": "builtin-fetch", "start": 1, "max_chars": 2}
+    for action, payload in [("/search", search), ("/fetch", page)]:
+        response = http.post(action, json={**payload, **extra, "detailed": True})
+        assert response.status_code == 422
+    assert not httpx_mock.get_requests()
+    httpx_mock.add_response(json={"results": []})
+    httpx_mock.add_response(content=b"abcd", headers={"content-type": "text/plain"})
+    results = http.post("/search", json={**search, "limit": "2.0", "diagnostics": "yes", **extra})
+    fetched = http.post("/fetch", json={**page, "start": "1", "max_chars": "2", **extra})
+    assert results.status_code == fetched.status_code == 200
+    assert results.json()["provider_outcomes"] == {"openalex": 0}
+    assert fetched.json()["content"] == "bc" and fetched.json()["next_start"] == 3
+    query, read = httpx_mock.get_requests()
+    assert query.url.params["filter"] == "from_publication_date:2020-01-01,is_oa:false"
+    for request, response in [(query, results), (read, fetched)]:
+        assert "host-only" not in str(request.url) + str(request.headers) + response.text
+        assert not (extra.keys() & response.json().keys())
+
+
+@pytest.mark.parametrize(
     "diagnostics, enabled",
     [("true", True), ("false", False), ("YES", True), ("no", False), ("1", True), ("0", False)],
 )
@@ -555,7 +588,12 @@ def test_invalid_inputs_rejected_before_execution(http, capsys, monkeypatch):
         {"language": "zh", "providers": ["openalex", "crossref"]},
         {"providers": ["openalex"], "language": "english"},
         {"detailed": True, "diagnostics": True},
-        {"unknown": 1},
+        {"detailed": True, "unknown": 1},
+        {"traceId": "ctx", "providers": ["openalex"], "yearFrom": 2020},
+        {"metadata": {}, "providers": ["openalex"], "resourceType": "article"},
+        {"metadata": {}, "providers": ["openalex"], "open-access": False},
+        {"traceId": "ctx", "providers": ["openalex"], "filters": {"year_from": 2020}},
+        {"provider": "crossref", "metadata": {}},
         {"cursor": "unimplemented"},
     ):
         assert http.post("/search", json={"query": "q", **bad}).status_code == 422
@@ -568,6 +606,9 @@ def test_invalid_inputs_rejected_before_execution(http, capsys, monkeypatch):
         {"detailed": "true"},
         {"detailed": True, "requestId": "ctx"},
         {"requestId": "ctx", "max_char": "2"},
+        {"traceId": "ctx", "maxChars": 2},
+        {"metadata": {}, "openAccess": False},
+        {"open_access": False},
         {"max_chars": True},
         {"max_chars": 200001},
         {"language": "en"},

@@ -22,7 +22,7 @@ module.exports = async function checkHost({ SouWen, SouWenError, createFetchTran
   })
   const client = new SouWen({ apiTransport, htmlExtractor: () => assert.fail('unexpected HTML extraction') })
   assert.deepEqual(client.capabilities.fetch, [])
-  const input = { ...fixture.input, requestId: 'host-only' }
+  const input = { ...fixture.input, requestId: 'host-only', traceId: 'host-only', metadata: { id: 'host-only' } }
   await assert.rejects(client.search({ ...input, detailed: true }), { code: 'invalid_request' })
   assert.deepEqual(await client.search(input), fixture.expected)
   assert.equal(calls.length, 1)

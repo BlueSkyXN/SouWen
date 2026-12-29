@@ -28,9 +28,9 @@
 
 - 增加[原生 Python 客户端](docs/search-fetch.md)，可复用实例执行搜索、抓取、来源查询和统计。原有包根函数仍返回文本。
 - CLI 的 `--detailed`、HTTP 的 `detailed: true` 和 Node SDK 的详细模式提供逐源统计、归并结果、字段来源和附加消息。正文分页、上游截断、低质量提取及历史快照分别标注。
-- 通过来源清单查看筛选能力。明确指定 OpenAlex 时可按文献语言、年份、开放获取状态和类型筛选。请求会校验未知选项、字段类型、来源组合和筛选能力。HTTP 的默认响应和 `diagnostics` 保留原有格式。
+- 通过来源清单查看筛选能力。明确指定 OpenAlex 时可按文献语言、年份、开放获取状态和类型筛选。请求会校验字段类型、来源组合和筛选能力。HTTP 的默认响应和 `diagnostics` 保留原有格式。
 - Zenodo、OSTI、HAL、DOAJ 和 Europe PMC 保留 DOI 和原站编号，跨源合并可区分同名但 DOI 不同的论文。发表日期保留来源精度。PubMed 无摘要记录可以与其他结果一起返回。Europe PMC 未给出开放获取状态时返回 `null`。
-- 普通 HTTP 保留常用的数字和布尔字符串输入，普通 HTTP 和 Node 忽略附带的 `requestId`。详细模式与新增筛选保持严格校验，见[输入兼容范围](docs/search-fetch.md#兼容边界)。
+- 普通 HTTP 保留常用的数字和布尔字符串输入，普通 HTTP 和 Node 忽略附带的 `requestId`、`traceId`、`metadata` 等上下文。详细模式与新增筛选保持严格校验，见[输入兼容范围](docs/search-fetch.md#兼容边界)。
 - 指定 `builtin-fetch` 时，Python 和 Node 都会报告抓取限流的来源和可用的等待时间。Node 用 `SouWenError.fetchProvider` 标明抓取来源，`SouWenError.provider` 保留原搜索源类型。
 - 抓取拒绝 HTTP 206 和带 `Content-Range` 的局部 200，避免缓存残缺正文。内置抓取对目标站拒绝访问、无效响应和不支持的媒体使用一致的错误码和重试标记。
 - 详细搜索区分 Crossref 的创建年和发表年，保留 OpenAIRE 原站编号与 DOI 写法，补充 DataCite 和 Figshare 的发表日期与摘要。新增上游结果不完整和解析丢失提示；多源失败时可查看限流来源的等待秒数。OpenAPI 说明省略领域时的推断规则。

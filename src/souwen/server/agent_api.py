@@ -30,11 +30,18 @@ _PROVIDER_ERROR_STATUS = {
 }
 _TRY_INT = TypeAdapter(Annotated[int | str, Field(union_mode="left_to_right")])
 _TRY_BOOL = TypeAdapter(Annotated[bool | str, Field(union_mode="left_to_right")])
+# 跨入口参数和已知错拼保留原键交给模型报错，不能当作宿主上下文丢弃。
+_OPTIONS = {k.replace("_", "") for k in (*SearchInput.model_fields, *FetchInput.model_fields)}
+_OPTIONS.update({"detailed", "diagnostics", "signal", "cursor", "filter", "filters"})
+_OPTIONS.update({"detaled", "yearform", "maxchar"})
 
 
 def _compact_input(cls, data: Any) -> Any:
     if isinstance(data, dict) and data.get("detailed", False) is False:
-        data = {k: v for k, v in data.items() if k != "requestId"}
+        data = data.copy()
+        for k in data.keys() - cls.model_fields.keys():
+            if isinstance(k, str) and k.replace("_", "").replace("-", "").lower() not in _OPTIONS:
+                del data[k]
         for key in ("limit", "max_chars", "start", "diagnostics"):
             if key in cls.model_fields and isinstance(value := data.get(key), str):
                 data[key] = (_TRY_BOOL if key == "diagnostics" else _TRY_INT).validate_python(value)
@@ -158,7 +165,7 @@ def create_agent_api_router(
         responses=_error_schemas(search=True),
     )
     async def search(payload: SearchPayload):
-        """紧凑模式兼容 limit、diagnostics 的旧字符串写法并忽略 requestId。detailed 包含去重前后条数、逐源命中量、失败与未完成的候选。"""
+        """紧凑模式兼容 limit、diagnostics 的旧字符串写法并忽略宿主上下文。detailed 包含去重前后条数、逐源命中量、失败与未完成的候选。"""
         details: dict[str, int | str] = {}
         try:
             if payload.detailed:
@@ -213,7 +220,7 @@ def create_agent_api_router(
         responses=_error_schemas(),
     )
     async def fetch(payload: FetchPayload):
-        """紧凑模式兼容 start、max_chars 的旧字符串写法并忽略 requestId。detailed 还说明提取质量、存档时间和截断原因。"""
+        """紧凑模式兼容 start、max_chars 的旧字符串写法并忽略宿主上下文。detailed 还说明提取质量、存档时间和截断原因。"""
         try:
             if payload.detailed:
                 return await fetch_result(runtime, payload)

@@ -33,7 +33,7 @@ Python 测试对照全部内置来源，TS 测试对照两种动作的已实现�
 | 指定 `builtin-fetch` 的目标站响应 | 206、带 `Content-Range` 的 200、404 和空正文归为无效响应。401、403 归为策略拒绝，5xx 可重试 | 对照[同一组失败样本](../tests/fixtures/parity/fetch/rejected.json)检查错误码、来源和重试标记。下表中的搜索 API 状态处理只适用于搜索请求 |
 | 指定 `builtin-fetch` 的 429 | `provider` 标明抓取源，`retry_after_seconds` 取目标站的等待时间，未知时为 `None`。未给出正数等待时间时，抓取器可按原有策略在内部重试 | 同一[限流样本](../tests/fixtures/parity/fetch/rate-limited.json)，`fetchProvider` 为 `'builtin-fetch'`，`provider` 为 `undefined`。搜索错误的 `provider` 仍为 `SourceId \| undefined`。`retryAfterSeconds` 未知时为 `undefined`。不自动重试 |
 
-普通搜索和抓取沿用 v3.4.0 对变量中 `requestId` 的处理，运行时忽略它。详细模式拒绝该字段。其他未知选项在两种模式下均报 `invalid_request`。例如误把 HTTP 的 `open_access` 传给 Node 时，请改用 `openAccess`，避免丢失筛选条件。Node 不转换数字或布尔字符串。参见[普通 HTTP 输入兼容范围](../docs/search-fetch.md#兼容边界)。
+普通搜索和抓取沿用 v3.4.0 忽略宿主上下文的行为，如 `requestId`、`traceId` 和 `metadata`。详细模式拒绝未声明的选项。两种模式都拒绝跨入口参数、`cursor`、`filter`、`filters` 和已知错拼（`detaled`、`yearForm`、`maxChar`）。例如误把 HTTP 的 `open_access` 传给 Node 会报 `invalid_request`，请改用 `openAccess`。Node 不转换数字或布尔字符串。参见[普通 HTTP 输入兼容范围](../docs/search-fetch.md#兼容边界)。
 
 ## Crossref 的判断顺序
 

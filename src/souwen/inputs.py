@@ -5,14 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Annotated, Any, TypeVar
 
-from pydantic import (
-    AnyHttpUrl,
-    Field,
-    StrictInt,
-    ValidationError,
-    field_validator,
-    model_validator,
-)
+from pydantic import AnyHttpUrl, Field, StrictInt, ValidationError, field_validator, model_validator
 
 from souwen.modules.fetch.application.reader import DEFAULT_MAX_CHARS
 from souwen.platform.provider_spi import CanonicalModel, SearchDomain, SearchFilters, SearchQuery

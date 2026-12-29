@@ -79,9 +79,9 @@ for (const hit of result.items) {
 
 `stats.received` 是各来源本页解析出的条数之和。`duplicates` 是合并掉的重复数，`unique` 是去重后条数，`omitted` 是超出交付上限的条数，`returned` 是实际返回的条数。另查 `counts` 中各来源报告的命中量。收到 `more_matches` 表示来源报告的命中量超过了本页条数，收到 `result_limit` 表示本次已取得的去重记录还有一部分超出返回上限。
 
-查看 `client.capabilities.searchFilters` 获取支持的条件。当前可以给 `providers: ['openalex']` 添加 `language: 'en'`、`yearFrom: 2020`、`yearTo: 2025`、`openAccess: false` 或 `resourceType: 'article'`。需要显式指定支持全部条件的来源。未知选项或无法兑现的筛选会在请求前报错。
+查看 `client.capabilities.searchFilters` 获取支持的条件。当前可以给 `providers: ['openalex']` 添加 `language: 'en'`、`yearFrom: 2020`、`yearTo: 2025`、`openAccess: false` 或 `resourceType: 'article'`。需要显式指定支持全部条件的来源。无法兑现的筛选会在请求前报错。
 
-普通搜索和抓取允许通过变量夹带 `requestId`，运行时忽略该字段。详细模式拒绝它。请把请求上下文留在宿主，直接写对象字面量时仍只传已声明的选项。两种模式都要求数字、布尔值使用原生类型，筛选字段使用 camelCase。
+普通搜索和抓取会忽略宿主通过变量附带的上下文，如 `requestId`、`traceId` 和 `metadata`。详细模式拒绝未声明的字段。直接写 TypeScript 对象字面量时仍只传已声明的选项。两种模式都要求数字、布尔值使用原生类型，筛选字段使用 camelCase。把 HTTP 的 `open_access` 传给 Node 或把 `yearFrom` 写成 `yearForm` 都会在请求前报错。
 
 在已开启网页读取的实例上使用 `fetch({ url, detailed: true, maxChars: 1000 })`。详细模式的 `maxChars` 范围为 1–200,000。`meta` 包含网页可提供的语言、作者、站点和日期，`stats.returnedChars` 按 Unicode 码点统计本页长度。质量根据整份正文判断，续读查看 `nextStart`。处理附加消息时使用 `messages[].code`。
 

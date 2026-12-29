@@ -1,10 +1,9 @@
 import { SouWenError } from '../errors.js'
+import { hasInvalidOption } from '../options.js'
 import type { DetailedFetchResult, FetchInput, FetchPage, HtmlExtractor, Message } from '../types.js'
 import { extract } from './extract.js'
 import { download } from './request.js'
 import { publicUrl } from './target.js'
-
-const INPUT_KEYS = new Set(['url', 'start', 'maxChars', 'signal', 'provider', 'detailed'])
 
 function invalid(): never {
   throw new SouWenError('invalid_request', 'Check the URL, start, maxChars and cancellation signal.')
@@ -48,7 +47,7 @@ export async function fetchPublicPage(
   if (!input || typeof input !== 'object' || Array.isArray(input)) invalid()
   const { url, start = 0, maxChars = 20_000, signal: caller, detailed = false } = input
   if (typeof detailed !== 'boolean' || (input.provider !== undefined && input.provider !== 'builtin-fetch')) invalid()
-  if (Object.keys(input).some(key => !INPUT_KEYS.has(key) && (detailed || key !== 'requestId'))) invalid()
+  if (hasInvalidOption('fetch', input, detailed)) invalid()
   if (typeof url !== 'string' || !url.trim() || !Number.isSafeInteger(start) || start < 0
     || !Number.isSafeInteger(maxChars) || maxChars < 1
     || (caller !== undefined && !(caller instanceof AbortSignal))) invalid()

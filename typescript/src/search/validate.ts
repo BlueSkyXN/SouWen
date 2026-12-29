@@ -1,4 +1,5 @@
 import { SouWenError } from '../errors.js'
+import { FILTERS, hasInvalidOption } from '../options.js'
 import { getSearchProvider } from '../providers/index.js'
 import type { Domain, SearchFilters, SourceId } from '../types.js'
 
@@ -20,9 +21,6 @@ export interface NormalizedSearchInput extends SearchFilters {
   signal: AbortSignal | undefined
   detailed: boolean
 }
-
-const FILTERS = ['language', 'yearFrom', 'yearTo', 'openAccess', 'resourceType'] as const
-const INPUT_KEYS = new Set(['query', 'providers', 'domain', 'limit', 'signal', 'detailed', ...FILTERS])
 
 function normalizeFilters(raw: Record<string, unknown>, providers: readonly SourceId[] | null): SearchFilters {
   const keys = FILTERS.filter(key => raw[key] !== undefined)
@@ -69,9 +67,7 @@ export function normalizeSearchInput(input: unknown): NormalizedSearchInput {
     throw invalidRequest('detailed must be boolean')
   }
   const detailed = raw.detailed === true
-  if (Object.keys(raw).some(key => !INPUT_KEYS.has(key) && (detailed || key !== 'requestId'))) {
-    throw invalidRequest('unknown search option')
-  }
+  if (hasInvalidOption('search', raw, detailed)) throw invalidRequest('unknown search option')
 
   // 详细模式可从点名源推断领域。没有实现通用网页搜索时不能替调用者改为论文搜索。
   let domain = raw['domain']

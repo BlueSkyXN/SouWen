@@ -347,20 +347,32 @@ test('shared detailed fetch keeps explicit UTF-16 markers without changing compa
   assert.equal((await client.fetch({ url, detailed: true })).content, '\ufeff甲😀乙')
 })
 
-test('shared detailed fetch rejects context while compact fetch ignores only requestId', async (t) => {
-  const { client, calls, lookup } = offline(t, [reply('abcd'), reply('abcd')])
-  const input = { url, requestId: 'context-only', start: 1, maxChars: 2 }
-  for (const bad of [{ detailed: true }, { detailed: 'true' }, { detaled: false }, { maxChar: 2 }, { start: '1' }]) {
+test('shared detailed fetch rejects host context while compact fetch ignores it', async (t) => {
+  const extras = [
+    { requestId: 'ctx' }, { traceId: 'ctx' }, { metadata: { start: 0, tag: 'ctx' } },
+    { requestId: 'ctx', traceId: 'ctx' }, { detailed: false, traceId: 'ctx' }, { clientTag: 'ctx' },
+  ]
+  const { client, calls, lookup } = offline(t, Array.from({ length: extras.length * 2 }, () => reply('abcd')))
+  const input = { url, start: 1, maxChars: 2 }
+  for (const bad of [
+    { detailed: 'true' }, { detaled: false }, { maxChar: 2 }, { max_chars: 2 }, { start: '1' },
+    { openAccess: false }, { open_access: false }, { yearFrom: 2020 }, { language: 'en' },
+  ]) {
     await assertRejectsCode(client.fetch({ ...input, ...bad } as FetchInput), 'invalid_request')
+  }
+  for (const extra of extras) {
+    await assertRejectsCode(client.fetch({ ...input, ...extra, detailed: true }), 'invalid_request')
   }
   assert.equal(lookup.mock.callCount(), 0)
   for (const reader of [client, new (await import('souwen')).SouWen({ allowPublicFetch: true })]) {
-    const page = await reader.fetch(input)
-    assert.equal(page.content, 'bc')
-    assert.ok(!('requestId' in page))
+    for (const extra of extras) {
+      const page = await reader.fetch({ ...input, ...extra })
+      assert.equal(page.content, 'bc')
+      assert.doesNotMatch(JSON.stringify(page), /ctx/)
+    }
   }
-  assert.equal(calls.length, 2)
-  for (const call of calls) assert.doesNotMatch(call.request, /context-only|requestId/)
+  assert.equal(calls.length, extras.length * 2)
+  for (const call of calls) assert.doesNotMatch(call.request, /ctx|requestId|traceId|metadata/)
 })
 
 test('shared detailed fetch rate limits retain the source and Retry-After', async (t) => {

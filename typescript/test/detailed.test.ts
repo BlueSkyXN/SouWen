@@ -3,22 +3,35 @@ import { test } from 'node:test'
 import { SouWen, type SearchInput } from 'souwen'
 import { assertRejectsCode, fixtureTransport, jsonReply, loadSearchCases } from './helpers.js'
 
-test('compact search ignores requestId without dropping filters or spelling errors', async () => {
+test('compact search ignores host context without dropping filters or spelling errors', async () => {
   const urls: URL[] = []
   const client = new SouWen({ apiTransport: async ({ url }) => {
     urls.push(new URL(url))
     return jsonReply({ results: [] })
   } })
-  const input = { domain: 'paper', providers: ['openalex'], query: 'optics', requestId: 'ctx', openAccess: false } as const
+  const input = { domain: 'paper', providers: ['openalex'], query: 'optics', openAccess: false } as const
   for (const bad of [
-    { detailed: true }, { detailed: 'false' }, { detaled: true }, { open_access: false },
+    { detailed: 'false' }, { detaled: true }, { open_access: false }, { year_from: 2020 },
+    { resource_type: 'article' }, { filters: { yearFrom: 2020 } }, { cursor: 'more' }, { provider: 'crossref' },
     { yearForm: 2020 }, { yearFrom: '2020' }, { openAccess: 'false' }, { limit: '2' },
-  ]) await assertRejectsCode(client.search({ ...input, ...bad } as SearchInput), 'invalid_request')
+  ]) {
+    const invalid = { ...input, requestId: 'ctx', ...bad }
+    await assertRejectsCode(client.search(invalid as SearchInput), 'invalid_request')
+  }
   assert.equal(urls.length, 0)
-  const result = await client.search({ ...input, yearFrom: 2020 })
-  assert.equal(urls.length, 1)
-  assert.equal(urls[0]!.searchParams.get('filter'), 'from_publication_date:2020-01-01,is_oa:false')
-  assert.ok(!urls[0]!.href.includes('ctx') && !('requestId' in result))
+  for (const extra of [
+    { requestId: 'ctx' }, { traceId: 'ctx' }, { metadata: { yearFrom: 1999, tag: 'ctx' } },
+    { requestId: 'ctx', traceId: 'ctx' }, { detailed: false, traceId: 'ctx' }, { clientTag: 'ctx' },
+  ]) {
+    const options = { ...input, yearFrom: 2020, ...extra }
+    const before: number = urls.length
+    await assertRejectsCode(client.search({ ...options, detailed: true }), 'invalid_request')
+    assert.equal(urls.length, before)
+    const result = await client.search(options)
+    assert.equal(urls.length, before + 1)
+    assert.equal(urls[before]!.searchParams.get('filter'), 'from_publication_date:2020-01-01,is_oa:false')
+    assert.doesNotMatch(urls[before]!.href + JSON.stringify(result), /ctx/)
+  }
 })
 
 test('search errors keep the search provider in both modes', async () => {
