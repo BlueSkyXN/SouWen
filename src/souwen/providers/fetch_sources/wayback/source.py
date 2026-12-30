@@ -10,7 +10,9 @@ import time
 from hashlib import sha256
 
 import httpx
+from pydantic import ValidationError
 from souwen.common_runtime.egress.httpx_network import network_options
+from souwen.common_runtime.observability import request_context
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from souwen.common_runtime.provider_support.scraper.base import BaseScraper
@@ -110,11 +112,7 @@ def _transient(exc: httpx.HTTPStatusError) -> bool:
 
 
 class WaybackClient(BaseScraper):
-    """Wayback Machine 抓取客户端（无需 API Key）
-
-    继承 BaseScraper 获得 TLS 指纹伪装、WARP 代理、自适应退避等反反爬能力。
-    archive.org 限流 ~1 req/s，故采用较低的礼貌延迟与并发。
-    """
+    """按 Wayback Machine 的限流要求低并发查询和读取公开快照。"""
 
     ENGINE_NAME = "wayback"
     BASE_URL = "https://web.archive.org"
@@ -346,19 +344,15 @@ class WaybackClient(BaseScraper):
 
     async def fetch(self, url: str, timeout: float = 30.0) -> FetchResult:
         """查找最近的可读 HTML 快照，提取正文并保留快照地址和时间。"""
-        from souwen.providers.runtime_clients.web.fetch import validate_fetch_url
+        from souwen.providers.runtime_clients.web.fetch import ssrf_blocked_fetch_result
 
-        valid, reason = validate_fetch_url(url)
-        if not valid:
-            return FetchResult(
-                url=url,
-                final_url=url,
-                source=self.PROVIDER_NAME,
-                error=f"SSRF 校验失败: {reason}",
-                raw={"provider": "wayback", "blocked_by_ssrf": True},
-            )
+        blocked = ssrf_blocked_fetch_result(url, self.PROVIDER_NAME, raw_provider="wayback")
+        if blocked is not None:
+            return blocked
 
+        target = {"url": url, "final_url": url, "source": self.PROVIDER_NAME}
         stage, started = "availability", time.monotonic()
+        request_context.observe_fetch("archive", 1)
         try:
             # Availability 有时返回空记录或网关错误，CDX 仍能查到同一 URL 的成功 HTML。
             try:
@@ -405,25 +399,17 @@ class WaybackClient(BaseScraper):
                 html, recover_short_html(html, extract_from_html(html, url))
             )
             content = extracted.get("content", "") or ""
-            title = extracted.get("title", "") or ""
-            content_format = extracted.get("content_format", "markdown") or "markdown"
-            author = extracted.get("author")
-
-            snippet = content[:500] if content else ""
-            # 优先使用提取器解析的日期，回退到 Wayback 快照时间戳
-            published_date = extracted.get("date") or self._format_published_date(timestamp)
             _trace(url, stage, "content" if content.strip() else "empty", started)
 
+            stage = "response"
             return FetchResult(
-                url=url,
-                final_url=url,
-                title=title,
+                **target,
+                title=extracted.get("title") or "",
                 content=content,
-                content_format=content_format,
-                source=self.PROVIDER_NAME,
-                snippet=snippet,
-                published_date=published_date,
-                author=author,
+                content_format=extracted.get("content_format") or "markdown",
+                snippet=content[:500],
+                published_date=extracted.get("date") or self._format_published_date(timestamp),
+                author=extracted.get("author"),
                 raw={
                     "provider": "wayback",
                     "archive_url": snapshot_url,
@@ -439,17 +425,13 @@ class WaybackClient(BaseScraper):
             _trace(url, stage, "cancelled", started)
             raise
         except Exception as exc:
+            if stage == "response" and isinstance(exc, ValidationError):
+                request_context.observe_archive_rejection(self.PROVIDER_NAME, "response")
             _trace(url, stage, exc, started)
             raw: dict[str, Any] = {"provider": "wayback"}
             if isinstance(exc, RateLimitError):
                 raw.update(status_code=429, retry_after=exc.retry_after)
-            return FetchResult(
-                url=url,
-                final_url=url,
-                source=self.PROVIDER_NAME,
-                error=str(exc),
-                raw=raw,
-            )
+            return FetchResult(**target, error=str(exc), raw=raw)
 
     async def fetch_batch(
         self,
@@ -632,20 +614,30 @@ def _project(
                 provider_id="wayback",
                 retry_after_seconds=raw.get("retry_after"),
             )
-        code = (
-            ProviderErrorCode.POLICY_BLOCKED
-            if isinstance(raw, dict) and raw.get("blocked_by_ssrf")
-            else ProviderErrorCode.PROVIDER_UNAVAILABLE
-        )
-        raise ProviderError(code, provider_id="wayback")
+        if isinstance(raw, dict) and raw.get("blocked_by_ssrf"):
+            raise ProviderError(ProviderErrorCode.POLICY_BLOCKED, provider_id="wayback")
+        raise ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE, provider_id="wayback")
     content = getattr(receipt, "content", None)
     if not isinstance(content, str) or not content.strip():
+        if isinstance(content, str):
+            request_context.observe_archive_rejection("wayback", "empty")
         raise ValueError("invalid Wayback content")
+    try:
+        return _project_content(receipt, request, content)
+    except ValidationError:
+        request_context.observe_archive_rejection("wayback", "projection")
+        raise
+
+
+def _project_content(
+    receipt: Any, request: FetchTargetRequest, content: str
+) -> ProviderFetchResult:
     final = _url(str(getattr(receipt, "final_url", None) or request.target))
     if final != _url(str(request.target)) or not validate_fetch_url(final)[0]:
         raise ProviderError(ProviderErrorCode.POLICY_BLOCKED, provider_id="wayback")
     title = getattr(receipt, "title", None)
     if title is not None and not isinstance(title, str):
+        request_context.observe_archive_rejection("wayback", "projection")
         raise ValueError("invalid Wayback title")
     now = datetime.now(timezone.utc)
     raw = receipt.raw if isinstance(getattr(receipt, "raw", None), dict) else {}

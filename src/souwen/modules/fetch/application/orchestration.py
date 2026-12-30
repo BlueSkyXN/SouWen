@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol
 
 from souwen.common_runtime.content import is_interstitial
+from souwen.common_runtime.observability.request_context import observe_archive_rejection
 from souwen.platform.provider_spi import (
     ErrorDetail,
     ExecutionContext,
@@ -310,6 +311,8 @@ class FetchModuleService:
             and builtin_result.status == "success"
             and is_interstitial(builtin_result.content, builtin_result.title)
         ):
+            if builtin_result.content_metadata and builtin_result.content_metadata.archived:
+                observe_archive_rejection(selection.provider_id, "interstitial")
             builtin_error = ProviderError(
                 ProviderErrorCode.INVALID_UPSTREAM_RESPONSE, provider_id=selection.provider_id
             )
@@ -386,13 +389,32 @@ class FetchModuleService:
         }
 
 
+_FETCH_ERROR_MESSAGES = {
+    ProviderErrorCode.INVALID_REQUEST: "Fetch request is invalid",
+    ProviderErrorCode.RATE_LIMITED: "Fetch provider was rate limited",
+    ProviderErrorCode.POLICY_BLOCKED: "Fetch target was blocked by policy",
+    ProviderErrorCode.PAYLOAD_TOO_LARGE: "Fetch response exceeded the size limit",
+    ProviderErrorCode.UNSUPPORTED_MEDIA_TYPE: "Fetch response media type is unsupported",
+    ProviderErrorCode.WORKER_UNAVAILABLE: "Browser Worker is unavailable",
+    ProviderErrorCode.WORKER_NOT_READY: "Browser Worker is not ready",
+    ProviderErrorCode.WORKER_OVERLOADED: "Browser Worker is overloaded",
+    ProviderErrorCode.WORKER_TIMEOUT: "Browser Worker timed out",
+    ProviderErrorCode.WORKER_PROTOCOL_MISMATCH: "Browser Worker protocol does not match",
+}
+
+
 def _failed_result(
     request: FetchTargetRequest,
     context: RequestContext,
     provider_id: str,
     error: ProviderError,
 ) -> FetchResult:
-    code = _canonical_error_code(error.code)
+    if error.code in (ProviderErrorCode.CANCELLED, ProviderErrorCode.DEADLINE_EXCEEDED):
+        code, message = "provider_timeout", "Fetch provider timed out"
+    elif error.code in _FETCH_ERROR_MESSAGES:
+        code, message = error.code.value, _FETCH_ERROR_MESSAGES[error.code]
+    else:
+        code, message = "provider_unavailable", "Fetch provider is unavailable"
     return FetchResult(
         target=request.target,
         final_url=None,
@@ -400,46 +422,12 @@ def _failed_result(
         provenance=(Provenance(provider=provider_id, outcome="failed"),),
         error=ErrorDetail(
             code=code,
-            message=_safe_error_message(code),
+            message=message,
             retryable=error.retryable,
             request_id=context.request_id,
             provider=provider_id,
         ),
     )
-
-
-def _canonical_error_code(code: ProviderErrorCode) -> str:
-    return {
-        ProviderErrorCode.INVALID_REQUEST: "invalid_request",
-        ProviderErrorCode.CANCELLED: "provider_timeout",
-        ProviderErrorCode.DEADLINE_EXCEEDED: "provider_timeout",
-        ProviderErrorCode.RATE_LIMITED: "rate_limited",
-        ProviderErrorCode.POLICY_BLOCKED: "policy_blocked",
-        ProviderErrorCode.PAYLOAD_TOO_LARGE: "payload_too_large",
-        ProviderErrorCode.UNSUPPORTED_MEDIA_TYPE: "unsupported_media_type",
-        ProviderErrorCode.WORKER_UNAVAILABLE: "worker_unavailable",
-        ProviderErrorCode.WORKER_NOT_READY: "worker_not_ready",
-        ProviderErrorCode.WORKER_OVERLOADED: "worker_overloaded",
-        ProviderErrorCode.WORKER_TIMEOUT: "worker_timeout",
-        ProviderErrorCode.WORKER_PROTOCOL_MISMATCH: "worker_protocol_mismatch",
-    }.get(code, "provider_unavailable")
-
-
-def _safe_error_message(code: str) -> str:
-    return {
-        "invalid_request": "Fetch request is invalid",
-        "provider_timeout": "Fetch provider timed out",
-        "rate_limited": "Fetch provider was rate limited",
-        "policy_blocked": "Fetch target was blocked by policy",
-        "payload_too_large": "Fetch response exceeded the size limit",
-        "unsupported_media_type": "Fetch response media type is unsupported",
-        "worker_unavailable": "Browser Worker is unavailable",
-        "worker_not_ready": "Browser Worker is not ready",
-        "worker_overloaded": "Browser Worker is overloaded",
-        "worker_timeout": "Browser Worker timed out",
-        "worker_protocol_mismatch": "Browser Worker protocol does not match",
-        "provider_unavailable": "Fetch provider is unavailable",
-    }[code]
 
 
 def _all_failed_error(outcomes: list[_TargetOutcome]) -> ProviderError:

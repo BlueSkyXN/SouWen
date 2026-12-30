@@ -1239,6 +1239,196 @@ def test_fetch_retry_after_survives_client_mapping(monkeypatch, mock_public_dns,
         asyncio.run(runtime.close())
 
 
+@pytest.mark.parametrize(
+    "status,render,provider,archive,final,marker",
+    [
+        (401, None, None, None, 403, "403_policy_blocked_static401_browser0_archive0"),
+        (403, None, None, None, 403, "403_policy_blocked_static403_browser0_archive0"),
+        (403, None, "builtin-fetch", None, 403, "403_policy_blocked_static403_browser0_archive0"),
+        (429, None, "builtin-fetch", None, 429, "429_rate_limited_static429_browser0_archive0"),
+        (404, 403, None, None, 403, "403_policy_blocked_static404_browser403_archive0"),
+        (
+            404,
+            404,
+            "builtin-fetch",
+            None,
+            502,
+            "502_invalid_upstream_response_static404_browser404_archive0",
+        ),
+        (404, 404, None, False, 502, "502_provider_unavailable_static404_browser404_archive1"),
+        (404, 404, None, True, 200, None),
+        (200, None, None, None, 200, None),
+    ],
+)
+def test_fetch_probe_observes_failures_without_changing_fallback(
+    status, render, provider, archive, final, marker, monkeypatch, mock_public_dns, caplog
+):
+    import asyncio
+    from hashlib import sha256
+    from unittest.mock import AsyncMock, MagicMock
+
+    import httpx
+    from souwen.agent import AgentRuntime
+    from souwen.common_runtime.provider_support import browser_fetch, browser_pinning_proxy
+    from souwen.common_runtime.provider_support.scraper.base import BaseScraper
+    from souwen.common_runtime.transport import SourceUnavailableError
+    from souwen.providers.fetch_sources.wayback.source import WaybackClient
+
+    url = "https://sample.invalid/doc?topic=privateCanary"
+    body = "bodyCanary " * 80
+    headers = {"Retry-After": "15"} if status == 429 else {}
+    send = AsyncMock(return_value=httpx.Response(status, headers=headers, text=body))
+    monkeypatch.setattr(BaseScraper, "_do_resolved_request", send)
+    monkeypatch.setattr(BaseScraper, "_polite_delay", AsyncMock())
+    proxy = MagicMock(start=AsyncMock(), close=AsyncMock())
+    pool = MagicMock()
+    page = pool.page.return_value.__aenter__.return_value
+    page.route = AsyncMock()
+    page.goto = AsyncMock(return_value=MagicMock(status=render))
+    monkeypatch.setattr(browser_pinning_proxy, "PinnedLoopbackProxy", lambda **kw: proxy)
+    monkeypatch.setattr(browser_fetch, "_shared_pool", lambda: pool)
+    monkeypatch.setattr(browser_fetch, "chromium_available", lambda: True)
+    match = {"available": True, "url": f"https://web.archive.org/web/20250101/{url}"}
+    lookup = AsyncMock(return_value={"archived_snapshots": {"closest": match}})
+    snapshot = AsyncMock(return_value=httpx.Response(200, text=f"<article>{body}</article>"))
+    if archive is False:
+        snapshot.side_effect = SourceUnavailableError("secretCanary")
+    monkeypatch.setattr(WaybackClient, "_check_availability", lookup)
+    monkeypatch.setattr(WaybackClient, "_fetch", snapshot)
+    caplog.set_level("INFO")
+    cfg = SouWenConfig()
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        with _app(runtime) as client:
+            payload = {"url": url, "max_chars": 200_000}
+            if provider:
+                payload["provider"] = provider
+            reply = client.post("/fetch", json=payload, headers={"User-Agent": "SouWen-Census/1"})
+            assert reply.status_code == final
+            if final == 200:
+                assert reply.json()["sources"] == (["wayback"] if archive else ["builtin-fetch"])
+            if final == 429:
+                assert reply.headers["retry-after"] == "15"
+            send.assert_awaited_once()
+            assert page.goto.await_count == int(render is not None)
+            assert lookup.await_count == snapshot.await_count == int(archive is not None)
+            if status == 401:
+                assert client.post("/fetch", json=payload).status_code == final
+    finally:
+        asyncio.run(runtime.close())
+    events = [r.getMessage() for r in caplog.records if " stage=fetch " in r.getMessage()]
+    assert len(events) == int(marker is not None)
+    if marker:
+        key = sha256(url.encode()).hexdigest()[:12]
+        assert events[0].startswith(f"archive_fetch key={key} stage=fetch result={marker} ms=")
+        assert url not in events[0] and "Canary" not in events[0]
+
+
+@pytest.mark.parametrize(
+    "fields,reason,cause",
+    [
+        ({"content": " "}, "invalid_upstream_response", "empty"),
+        ({"content_format": "badCanary"}, "provider_unavailable", "response"),
+        ({"title": "T" * 2049}, "invalid_upstream_response", "projection"),
+        ({"title": "Just a moment..."}, "invalid_upstream_response", "interstitial"),
+        ({"content": "Verify you are human " * 60}, "invalid_upstream_response", "interstitial"),
+        ({"title": "T" * 2048}, "", ""),
+    ],
+)
+def test_archive_rejection_is_bound_to_the_census_failure(
+    fields, reason, cause, monkeypatch, mock_public_dns, caplog
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from souwen.agent import AgentRuntime
+    from souwen.providers.fetch_sources.wayback import source
+
+    url = "https://sample.invalid/targetCanary"
+    match = {"available": True, "url": f"https://web.archive.org/web/20250101/{url}"}
+    lookup = AsyncMock(return_value={"archived_snapshots": {"closest": match}})
+    snapshot = AsyncMock(return_value=httpx.Response(200, text="<article>bodyCanary</article>"))
+    monkeypatch.setattr(source.WaybackClient, "_check_availability", lookup)
+    monkeypatch.setattr(source.WaybackClient, "_fetch", snapshot)
+    extracted = {"title": "titleCanary", "content": "bodyCanary " * 80, **fields}
+    monkeypatch.setattr(source, "with_page_metadata", lambda *_: extracted)
+    cfg = SouWenConfig()
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    caplog.set_level("INFO")
+    try:
+        with _app(runtime) as client:
+            payload = {"url": url, "provider": "wayback"}
+            reply = client.post("/fetch", json=payload, headers={"User-Agent": "SouWen-Census/1"})
+            normal = client.post("/fetch", json=payload)
+    finally:
+        asyncio.run(runtime.close())
+    assert reply.status_code == normal.status_code == (502 if cause else 200)
+    assert reply.json() == normal.json()
+    assert lookup.await_count == snapshot.await_count == (2 if cause else 1)
+    records = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("archive_fetch ")
+    ]
+    assert all("Canary" not in row and url not in row for row in records)
+    terminal = [row for row in records if " stage=fetch " in row]
+    assert len(terminal) == int(bool(cause))
+    if cause:
+        assert f"result=502_{reason}_static0_browser0_archive1_{cause} ms=" in terminal[0]
+
+
+async def test_concurrent_fetch_diagnostics_keep_each_requests_own_evidence(caplog):
+    import asyncio
+
+    import httpx
+    from souwen.common_runtime.observability.request_context import (
+        fetch_stages,
+        observe_archive_rejection,
+        observe_fetch,
+    )
+
+    class Runtime:
+        async def fetch(self, url, **kwargs):
+            if url.endswith("/timeout"):
+                observe_fetch("static", 503)
+                observe_fetch("archive", 1)
+                await asyncio.sleep(0)
+                raise ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED)
+            if url.endswith("/fallback"):
+                observe_fetch("archive", 1)
+                observe_archive_rejection("wayback", "projection")
+                await asyncio.sleep(0)
+                raise ProviderError(
+                    ProviderErrorCode.INVALID_UPSTREAM_RESPONSE, provider_id="later"
+                )
+            await asyncio.sleep(0)
+            raise ProviderError(ProviderErrorCode.POLICY_BLOCKED)
+
+    app = FastAPI()
+    app.include_router(
+        create_agent_api_router(Runtime(), require_user=lambda: None, rate_limit=lambda: None)
+    )
+    caplog.set_level("INFO")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+        headers={"User-Agent": "SouWen-Census/1"},
+    ) as client:
+
+        async def run(path):
+            reply = await client.post("/fetch", json={"url": f"https://sample.invalid/{path}"})
+            assert fetch_stages.get() is None
+            return reply.status_code
+
+        assert await asyncio.gather(run("timeout"), run("policy"), run("fallback")) == [
+            504,
+            403,
+            502,
+        ]
+    assert "504_deadline_exceeded_static503_browser0_archive1" in caplog.text
+    assert "403_policy_blocked_static0_browser0_archive0" in caplog.text
+    assert "502_invalid_upstream_response_static0_browser0_archive1 ms=" in caplog.text
+
+
 def test_search_probe_opt_in_shows_counts_and_failure_codes_without_changing_default():
     from unittest.mock import AsyncMock
 

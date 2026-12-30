@@ -238,3 +238,208 @@ def test_archive_records_match_only_known_samples_and_never_change_the_score(tmp
     }
     md = (tmp_path / "step.md").read_text(encoding="utf-8")
     assert "retry http_503 (1300 ms)" in md and "ignored" not in md and "unsafe-detail" not in md
+
+
+def test_fetch_failures_separate_final_http_from_stage_evidence(tmp_path):
+    from hashlib import sha256
+
+    folder = _leg(tmp_path, "on", pages=23)
+    _leg(tmp_path, "off", pages=24)
+    path = folder / "fetch.json"
+    report = json.loads(path.read_text())
+    misses = report["probes"][23:]
+    for p, status in zip(misses, (403, 403, 502, 504, 403, 502, 403), strict=True):
+        p["http_status"] = status
+    _write(path, report)
+
+    def stage(i, name, result):
+        key = sha256(misses[i]["query"].encode()).hexdigest()[:12]
+        return f"archive_fetch key={key} stage={name} result={result} ms=42\n"
+
+    (folder / "archive-stages.txt").write_text(
+        stage(0, "fetch", "403_policy_blocked_static401_browser0_archive0")
+        + stage(1, "fetch", "403_policy_blocked_static404_browser403_archive0")
+        + stage(2, "snapshot", "SourceUnavailableError")
+        + stage(3, "fetch", "429_rate_limited_static429_browser0_archive0")
+        + stage(3, "snapshot", "cancelled")
+        + stage(3, "fetch", "504_deadline_exceeded_static0_browser0_archive1")
+        + stage(4, "fetch", "403_policy_blocked_static0_browser0_archive0")
+        + stage(5, "availability", "http_403")
+        + stage(6, "fetch", "403_secretCanary_static403_browser0_archive0")
+        + stage(6, "snapshot", "secretCanary")
+        + stage(6, "fetch", "403_policy_blocked_static403_browser0_archive0?unsafe=1")
+    )
+    summary = _run(tmp_path, 0)
+    on, off = (summary["legs"][k] for k in ("on", "off"))
+    assert (on["fetch"], on["outcome"], off["fetch"], off["outcome"]) == (23, "FAIL", 24, "PASS")
+    rows = on["fetch_failures"]
+    assert list(rows) == [p["label"] for p in misses]
+    static, browser, upstream, timeout, policy, archive, missing = rows.values()
+    assert static == {
+        "final_http": 403,
+        "reason": "policy_blocked",
+        "cause": "unknown",
+        "static_http": 401,
+        "browser_http": "unknown",
+        "archive": "not_started",
+    }
+    assert (browser["static_http"], browser["browser_http"]) == (404, 403)
+    assert upstream["reason"] == "bad_gateway" and upstream["archive"] == "started"
+    assert timeout["final_http"] == 504 and timeout["reason"] == "deadline_exceeded"
+    assert timeout["static_http"] == "unknown" and timeout["archive"] == "started"
+    assert policy["static_http"] == policy["browser_http"] == "unknown"
+    assert archive["static_http"] == "unknown" and archive["archive"] == "started"
+    assert missing["reason"] == "forbidden" and missing["archive"] == "unknown"
+    assert all(row["archive"] == "unknown" for row in off["fetch_failures"].values())
+    text = (tmp_path / "out/summary.md").read_text()
+    assert "policy_blocked" in text and "not_started" in text and "unknown" in text
+    for hidden in ("secretCanary", "unsafe", *(p["query"] for p in report["probes"])):
+        assert hidden not in text and hidden not in json.dumps(summary)
+
+
+def test_ambiguous_attempts_and_probe_timeout_never_invent_an_origin(tmp_path):
+    from hashlib import sha256
+
+    probe = {"label": "js[0]", "valid": False, "query": "synthetic", "http_status": 429}
+    key = sha256(probe["query"].encode()).hexdigest()[:12]
+    (tmp_path / "archive-stages.txt").write_text(
+        f"archive_fetch key={key} stage=fetch result=429_rate_limited_static429_browser0_archive0 ms=1\n"
+        f"archive_fetch key={key} stage=fetch result=429_rate_limited_static404_browser0_archive1 ms=9\n"
+    )
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [probe]})
+    row = failures["js[0]"]
+    assert row["static_http"] == row["browser_http"] == "unknown"
+    assert row["archive"] == "started"
+    probe.update(http_status=None, error="request timed out")
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [probe]})
+    row = failures["js[0]"]
+    assert row["final_http"] == row["static_http"] == "unknown"
+    assert row["reason"] == "client_timeout"
+    assert row["cause"] == "unknown"
+    probe.update(http_status=200, error="verification or error page", result_count=550)
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [probe]})
+    assert failures["js[0]"]["cause"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "attempts,expected",
+    [
+        (["denied"], (403, 401, "unknown", "not_started")),
+        (["archive", "service"], (429, "unknown", "unknown", "started")),
+        (["static", "service"], (429, "unknown", "unknown", "unknown")),
+        (["service", "archive"], (429, "unknown", "unknown", "started")),
+        (["archive", "static"], (429, "unknown", "unknown", "started")),
+        (["archive", "denied"], (403, 401, "unknown", "started")),
+    ],
+)
+def test_fetch_retry_attributes_only_proven_final_stages(tmp_path, monkeypatch, attempts, expected):
+    from dataclasses import asdict
+    from hashlib import sha256
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    url = "https://sample.invalid/document"
+    key = sha256(url.encode()).hexdigest()[:12]
+    log = []
+    calls = []
+    waits = []
+
+    def respond(request, timeout):
+        kind = attempts[len(calls)]
+        calls.append(kind)
+        # 服务入口限流不会进入抓取处理器，因此没有这一次的阶段记录。
+        if kind != "service":
+            event = {
+                "denied": "403_policy_blocked_static401_browser0_archive0",
+                "archive": "429_rate_limited_static404_browser404_archive1",
+                "static": "429_rate_limited_static429_browser0_archive0",
+            }[kind]
+            log.append(f"archive_fetch key={key} stage=fetch result={event} ms=5")
+        code = 403 if kind == "denied" else 429
+        raise HTTPError(request.full_url, code, "", {"Retry-After": "1"}, BytesIO(b"{}"))
+
+    monkeypatch.setattr(census.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(census.time, "sleep", waits.append)
+    client = census.Client(
+        "http://testserver", edge_token=None, app_token=None, timeout=90, min_interval=0
+    )
+    probe = census.run_fetch_probe(client, url=url, provider=None, min_chars=500)
+    probe.label = "js[0]"
+    assert calls == attempts and waits == [1] * (len(attempts) - 1)
+    (tmp_path / "archive-stages.txt").write_text("\n".join(log), encoding="utf-8")
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [asdict(probe)]})
+    row = failures[probe.label]
+    assert (row["final_http"], row["static_http"], row["browser_http"], row["archive"]) == expected
+    assert row["reason"] == ("policy_blocked" if expected[0] == 403 else "rate_limited")
+
+
+def test_rejection_requires_an_unambiguous_matching_terminal_event(tmp_path):
+    from hashlib import sha256
+
+    folder = _leg(tmp_path, "on", pages=18)
+    _leg(tmp_path, "off", pages=24)
+    path = folder / "fetch.json"
+    data = json.loads(path.read_text())
+    invalid = "502_invalid_upstream_response_static429_browser0_archive1"
+    limited = "429_rate_limited_static429_browser0_archive1"
+    projection = f"{invalid}_projection"
+    notice = f"{invalid}_interstitial"
+    cases = [
+        (502, [invalid], "unknown"),
+        (502, [projection], "archive_projection"),
+        (502, [limited, notice], "archive_interstitial"),
+        (502, [f"{invalid}_empty"], "archive_empty"),
+        (502, ["502_provider_unavailable_static0_browser0_archive1_response"], "archive_response"),
+        (502, [notice, projection], "unknown"),
+        (502, [notice, invalid], "unknown"),
+        (502, [f"{invalid}_secretCanary"], "unknown"),
+        (502, [projection.replace("archive1", "archive0")], "unknown"),
+        (502, [notice.replace("invalid_upstream_response", "provider_unavailable")], "unknown"),
+        (429, [limited, notice], "unknown"),
+        (502, [], "unknown"),
+    ]
+    lines = []
+    for probe, (status, events, _) in zip(data["probes"][18:], cases, strict=True):
+        probe["http_status"] = status
+        key = sha256(probe["query"].encode()).hexdigest()[:12]
+        lines.append(f"archive_fetch key={key} stage=extract result=content ms=3")
+        lines.extend(f"archive_fetch key={key} stage=fetch result={event} ms=5" for event in events)
+    _write(path, data)
+    (folder / "archive-stages.txt").write_text("\n".join(lines), encoding="utf-8")
+    result = _run(tmp_path, 0)
+    leg = result["legs"]["on"]
+    assert (leg["outcome"], leg["fetch"], leg["wayback"]) == ("FAIL", 18, 1)
+    assert [row["cause"] for row in leg["fetch_failures"].values()] == [c[2] for c in cases]
+    markdown = (tmp_path / "step.md").read_text()
+    assert "archive_projection" in markdown and "archive_interstitial" in markdown
+    assert "secretCanary" not in markdown + json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "payload,expected",
+    [
+        (None, "invalid_payload"),
+        ({"content": 1000}, "invalid_payload"),
+        ({"content": "x" * 499}, "below_min_chars"),
+        ({"content": " " * 5 + "x" * 499}, "below_min_chars"),
+        ({"content": "x" * 500, "title": "Just a moment..."}, "verification_marker"),
+        ({"content": "Article about CAPTCHA. " * 40}, "verification_marker"),
+        ({"content": "x" * 500}, ""),
+        ({"content": "x" * 4000 + "captcha"}, ""),
+    ],
+)
+def test_200_reports_only_the_failed_probe_check(tmp_path, payload, expected):
+    from dataclasses import asdict
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.json_request.return_value = 200, payload
+    probe = census.run_fetch_probe(client, url="synthetic", provider=None, min_chars=500)
+    assert probe.valid is (not expected)
+    assert probe.valid == census.fetch_content_success(payload, min_chars=500)
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [asdict(probe)]})
+    if expected:
+        assert failures[""]["cause"] == expected
+        assert failures[""]["reason"] == "invalid_content"
+    else:
+        assert failures == {}
