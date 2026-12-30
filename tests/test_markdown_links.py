@@ -5,7 +5,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from tools.check_markdown_links import check_markdown_links
+import pytest
+
+from tools.check_markdown_links import check_markdown_links, main
 
 
 def test_markdown_link_checker_validates_paths_anchors_and_code_fences(tmp_path: Path) -> None:
@@ -61,3 +63,17 @@ def test_markdown_link_cli_writes_machine_readable_report(tmp_path: Path) -> Non
     assert payload["overall"] == "PASS"
     assert payload["file_count"] >= 1
     assert payload["issues"] == []
+
+
+def test_markdown_link_cli_rejects_empty_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = tmp_path / "links.json"
+    monkeypatch.setattr("tools.check_markdown_links._tracked_markdown_files", lambda root: [])
+    monkeypatch.setattr(sys, "argv", ["check_markdown_links", "--json-report", str(report)])
+
+    assert main() == 1
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["overall"] == "FAIL"
+    assert payload["file_count"] == payload["link_count"] == 0
+    assert "No Markdown files" in payload["issues"][0]["reason"]
