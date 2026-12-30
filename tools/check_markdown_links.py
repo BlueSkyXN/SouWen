@@ -215,6 +215,16 @@ def main() -> int:
 
     files = _tracked_markdown_files(REPO_ROOT)
     issues, link_count = check_markdown_links(REPO_ROOT, files)
+    # A snapshot in an ignored directory can inherit the parent Git repository's empty list.
+    if not files:
+        issues.append(
+            LinkIssue(
+                source=".",
+                line=0,
+                target="*.md",
+                reason="No Markdown files found. Run the checker in a Git checkout containing docs.",
+            )
+        )
     payload = {
         "schema_version": 1,
         "script": "check_markdown_links",
