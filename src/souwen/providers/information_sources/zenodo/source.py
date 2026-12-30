@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence, Mapping
+from collections.abc import Mapping
 from souwen.common_runtime.provider_support.exceptions import ParseError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.provider_support.rate_limiter import TokenBucketLimiter
@@ -22,15 +22,12 @@ from souwen.platform.provider_spec import (
 )
 from souwen.platform.provider_spec.models import AuthDeclaration, HttpOperation
 from souwen.platform.provider_spi import (
-    PageInfo,
     Provenance,
-    RequestContext,
     SearchAttributes,
     SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page
 from souwen.providers.runtime_clients.metrics import QueryMetric, SourceMetrics, reported_count
 from souwen.providers.runtime_clients.models import (
     Author,
@@ -88,7 +85,7 @@ _DEFAULT_RPS = 5.0
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
-class ZenodoClient:
+class ZenodoClient(PaperClient):
     """Zenodo 开放科学仓库出版物搜索客户端。
 
     特点:
@@ -121,26 +118,6 @@ class ZenodoClient:
             source_name="zenodo",
         )
         self._limiter = TokenBucketLimiter(rate=_DEFAULT_RPS, burst=_DEFAULT_RPS)
-
-    # ------------------------------------------------------------------
-    # async context manager
-    # ------------------------------------------------------------------
-
-    async def __aenter__(self) -> ZenodoClient:
-        await self._client.__aenter__()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        await self._client.__aexit__(exc_type, exc_val, exc_tb)
-
-    # ------------------------------------------------------------------
-    # 内部工具
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _strip_html(text: str) -> str:
@@ -266,10 +243,6 @@ class ZenodoClient:
         except Exception as exc:
             raise ParseError(f"解析 Zenodo record 失败: {exc}") from exc
 
-    # ------------------------------------------------------------------
-    # 公开方法
-    # ------------------------------------------------------------------
-
     async def search(
         self,
         query: str,
@@ -343,30 +316,6 @@ async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
     return await client.search(request.query, size=limit)
 
 
-def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    results, total = getattr(response, "results", None), getattr(response, "total_results", None)
-    if (
-        getattr(response, "source", None) != "zenodo"
-        or getattr(response, "page", None) != 1
-        or getattr(response, "per_page", None) != limit
-        or not isinstance(results, Sequence)
-        or isinstance(results, (str, bytes))
-        or len(results) > limit
-        or (total is not None and (reported_count(total) is None or total < len(results)))
-    ):
-        raise ValueError("invalid Zenodo response")
-    return SearchPage(
-        items=tuple(_item(item, rank) for rank, item in enumerate(results, 1)),
-        page=PageInfo(
-            limit=limit,
-            total=total,
-            total_relation=getattr(response, "total_relation", None) if total is not None else None,
-        ),
-        meta=SearchMeta(requested=("zenodo",), succeeded=("zenodo",)),
-        context=context,
-    )
-
-
 def _item(paper: Any, rank: int) -> SearchItem:
     identifier = str(getattr(paper, "raw", {}).get("zenodo_id", ""))
     if (
@@ -416,7 +365,7 @@ def _authors(paper: Any) -> tuple[str, ...]:
     return tuple(value for value in values if value is not None)
 
 
-_SPEC = ClientSearchSpec("zenodo", "paper", _invoke, _project)
+_SPEC = ClientSearchSpec("zenodo", "paper", _invoke, paper_page("zenodo", _item, relation=True))
 
 
 def build_provider(

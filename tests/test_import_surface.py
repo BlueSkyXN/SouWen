@@ -23,6 +23,7 @@ def test_new_public_import_surface():
         "SouWenError",
         "SouWenConfig",
         "SearchResult",
+        "SearchPlan",
         "FetchResult",
         "SearchHit",
         "Message",

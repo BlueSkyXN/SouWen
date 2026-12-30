@@ -156,6 +156,7 @@ async def _search(agent: AgentRuntime, args: argparse.Namespace) -> int:
     request = parse_input(
         SearchInput,
         query=args.query,
+        match=args.match,
         limit=args.limit,
         providers=tuple(key.strip() for group in args.provider or [] for key in group.split(","))
         or None,
@@ -166,7 +167,11 @@ async def _search(agent: AgentRuntime, args: argparse.Namespace) -> int:
         resource_type=args.resource_type,
         **({"domain": args.domain} if args.domain is not None else {}),
     )
-    if args.detailed:
+    if args.explain:
+        if args.detailed or args.stats:
+            raise InputError("--explain 只预览计划，请去掉 --detailed 或 --stats")
+        print(agent.explain(request).model_dump_json(indent=None if args.json else 2))
+    elif args.detailed:
         emit((await search_result(agent, request)).model_dump(mode="json"), "", True)
     else:
         run = await search_run(agent, request)
@@ -273,6 +278,8 @@ async def _sources(agent: AgentRuntime, args: argparse.Namespace) -> int:
             line += "  可筛选 " + " ".join(
                 "--" + key.replace("_", "-") for key in item.search_filters
             )
+        if item.search_matches:
+            line += "  精确查询 " + " ".join(item.search_matches)
         rows.append(row)
         lines.append(line)
     emit({"sources": rows, "returned": len(rows)}, "\n".join(lines), args.json)
@@ -323,7 +330,7 @@ def run(args: argparse.Namespace) -> int:
             if any(value is not None for value in (args.only, args.level, args.json_file)):
                 raise ConfigurationError("--only、--level 和 --json-file 需要同时指定 --live")
         cfg = config.get_config()
-        if args.command != "sources" or args.stats:
+        if not getattr(args, "explain", False) and (args.command != "sources" or args.stats):
             _check_binding(cfg)
         if args.command == "serve":
             import uvicorn

@@ -99,7 +99,7 @@ common_runtime/（transport、egress 阶梯、SSRF、限流、WARP 支持）
 
 ## 4. MCP 与 HTTP API
 
-[MCP 服务](../src/souwen/server/mcp_server.py)提供 `search(query, domain, limit)` 和 `fetch(url, max_chars, start)` 两个工具。`souwen://sources` 资源报告当前配置下的来源可用性。`souwen mcp` 使用 stdio，由宿主启动本地进程。`souwen serve` 在同一进程中提供 HTTP API 和 MCP Streamable HTTP，浏览器渲染也由该进程按需调用。
+[MCP 服务](../src/souwen/server/mcp_server.py)提供 `search` 和 `fetch` 两个工具。搜索可选领域、来源、匹配方式和筛选条件，传 `explain=true` 只预览计划。`souwen://sources` 资源报告当前配置下的来源可用性。`souwen mcp` 使用 stdio，由宿主启动本地进程。`souwen serve` 在同一进程中提供 HTTP API 和 MCP Streamable HTTP，浏览器渲染也由该进程按需调用。
 
 | 入口 | 实现与访问范围 |
 |---|---|

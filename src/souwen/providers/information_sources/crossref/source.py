@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import logging
+from urllib.parse import quote
 import re
-from collections.abc import Sequence, Mapping
+from collections.abc import Mapping
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
 from souwen.common_runtime.provider_support.http_client import SouWenHttpClient
 from souwen.common_runtime.provider_support.rate_limiter import TokenBucketLimiter
@@ -17,23 +20,20 @@ from souwen.platform.provider_spec import (
 )
 from souwen.platform.provider_spec.models import HttpOperation
 from souwen.platform.provider_spi import (
-    PageInfo,
     Provenance,
-    RequestContext,
     SearchAttributes,
     SearchIdentifier,
     SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page, doi_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
     SourceMetrics,
     reported_count,
 )
-from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse, doi_url
 from typing import Any, Protocol
 
 
@@ -73,7 +73,7 @@ _BASE_URL = "https://api.crossref.org"
 _DEFAULT_RPS = 10.0
 
 
-class CrossrefClient:
+class CrossrefClient(PaperClient):
     """Crossref 论文元数据客户端。
 
     Attributes:
@@ -95,26 +95,6 @@ class CrossrefClient:
 
         self._client = SouWenHttpClient(base_url=_BASE_URL, headers=headers, source_name="crossref")
         self._limiter = TokenBucketLimiter(rate=_DEFAULT_RPS, burst=_DEFAULT_RPS)
-
-    # ------------------------------------------------------------------
-    # async context manager
-    # ------------------------------------------------------------------
-
-    async def __aenter__(self) -> CrossrefClient:
-        await self._client.__aenter__()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        await self._client.__aexit__(exc_type, exc_val, exc_tb)
-
-    # ------------------------------------------------------------------
-    # 内部工具
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _extract_publication_date(
@@ -207,7 +187,7 @@ class CrossrefClient:
                 year=year,
                 publication_date=raw_pub_date,
                 source="crossref",
-                source_url=f"https://doi.org/{doi}" if doi else "",
+                source_url=doi_url(doi) if doi else "",
                 pdf_url=pdf_url,
                 citation_count=item.get("is-referenced-by-count"),
                 journal=container_title,
@@ -225,10 +205,6 @@ class CrossrefClient:
             )
         except Exception as exc:
             raise ParseError(f"解析 Crossref item 失败: {exc}") from exc
-
-    # ------------------------------------------------------------------
-    # 公开方法
-    # ------------------------------------------------------------------
 
     async def search(
         self,
@@ -290,7 +266,7 @@ class CrossrefClient:
         if self.mailto:
             params["mailto"] = self.mailto
 
-        resp = await self._client.get(f"/works/{doi}", params=params)
+        resp = await self._client.get(f"/works/{quote(doi)}", params=params)
 
         if resp.status_code == 404:
             raise NotFoundError(f"Crossref 未找到 DOI: {doi}")
@@ -307,6 +283,8 @@ class CrossrefClientProtocol(Protocol):
 
 
 class CrossrefSearchProvider(ClientSearchProvider):
+    matches = {"doi": partial(doi_page, "crossref")}
+
     def __init__(self, client: CrossrefClientProtocol, *, enabled: bool = True) -> None:
         super().__init__(client, _SPEC, enabled=enabled)
 
@@ -315,35 +293,13 @@ async def _invoke(client: Any, request: SearchRequest, limit: int) -> Any:
     return await client.search(request.query, rows=limit, offset=0)
 
 
-def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    results = getattr(response, "results", None)
-    total = getattr(response, "total_results", None)
-    if (
-        getattr(response, "source", None) != "crossref"
-        or getattr(response, "page", None) != 1
-        or getattr(response, "per_page", None) != limit
-        or not isinstance(results, Sequence)
-        or isinstance(results, (str, bytes))
-        or (total is not None and (reported_count(total) is None or total < len(results)))
-        or len(results) > limit
-    ):
-        raise ValueError("invalid Crossref response")
-    return SearchPage(
-        items=tuple(_item(paper, index) for index, paper in enumerate(results, 1)),
-        page=PageInfo(limit=limit, total=total),
-        dropped_records=getattr(response, "dropped_records", 0),
-        meta=SearchMeta(requested=("crossref",), succeeded=("crossref",)),
-        context=context,
-    )
-
-
 def _item(paper: Any, rank: int) -> SearchItem:
     doi = getattr(paper, "doi", None)
     if (
         getattr(paper, "source", None) != "crossref"
         or not isinstance(doi, str)
         or _DOI.fullmatch(doi) is None
-        or getattr(paper, "source_url", None) != f"https://doi.org/{doi}"
+        or getattr(paper, "source_url", None) != doi_url(doi)
         or not isinstance(getattr(paper, "title", None), str)
         or not paper.title.strip()
     ):
@@ -372,7 +328,7 @@ def _item(paper: Any, rank: int) -> SearchItem:
     )
 
 
-_SPEC = ClientSearchSpec("crossref", "paper", _invoke, _project)
+_SPEC = ClientSearchSpec("crossref", "paper", _invoke, paper_page("crossref", _item))
 
 
 def build_provider(

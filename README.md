@@ -94,7 +94,7 @@ codex mcp add souwen -- uvx --from "souwen[mcp,tls,web] @ https://github.com/Blu
 
 从源码使用时，在仓库根目录执行 `python -m pip install ".[mcp,tls,web]"`，再让宿主运行该环境的 `souwen mcp`。连接已部署的服务时，使用 [Streamable HTTP 端点 `/mcp`](#http-api)。
 
-MCP 提供两个工具。
+MCP 提供两个工具。当前源码的搜索还可传入 `providers`、`match` 和文献筛选条件。试用前可用 `souwen search "RFC 8200" --match rfc --explain --json` 查看候选来源，详见[查询预览与精确匹配](docs/search-fetch.md#查一个编号或先预览选源)。这些选项尚未进入 v3.4.0。
 
 - `search(query, domain="web", limit=8)` —— 返回编号结果（标题、URL、摘要；论文带年份作者）。
 - `fetch(url, max_chars=20000, start=0)` —— 返回元信息和正文。有下一页时，末行提示续读所需的 `start`。

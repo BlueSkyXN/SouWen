@@ -132,6 +132,8 @@ def _project(response: Any, limit: int, context: RequestContext) -> SearchPage:
 
 
 class IetfSearchProvider(ClientSearchProvider):
+    matches = {"rfc": _invoke}
+
     def __init__(self, client: IetfClient, *, enabled: bool = True):
         super().__init__(
             client, ClientSearchSpec("ietf", "paper", _invoke, _project), enabled=enabled

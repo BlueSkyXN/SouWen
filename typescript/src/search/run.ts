@@ -1,5 +1,4 @@
 import { allFailedMessage, singleSourceMessage, SouWenError } from '../errors.js'
-import { defaultSearchOrder, getSearchProvider } from '../providers/index.js'
 import {
   InvalidUpstreamError,
   type ApiRequestSpec,
@@ -8,14 +7,14 @@ import {
 } from '../providers/provider.js'
 import { parseRetryAfter, replyHeaders } from '../transport/headers.js'
 import { mergeProviderPages, uniqueCount, type MergePage, type MergedItem } from './merge.js'
-import { normalizeSearchInput, type NormalizedSearchInput } from './validate.js'
+import { resolveSearch, normalizeSearchInput, type NormalizedSearchInput } from './validate.js'
 import type {
   ApiRequest,
   ApiReply,
   ApiTransport,
   DetailedSearchInput,
   DetailedSearchResult,
-  Domain,
+  IdentifierInput,
   ErrorCode,
   Failure,
   Message,
@@ -117,36 +116,6 @@ function canonicalFailureCode(code: ErrorCode): ErrorCode {
     default:
       return 'provider_unavailable'
   }
-}
-
-function resolveExplicit(
-  providers: readonly SourceId[],
-  domain: Domain,
-): SearchProviderDeclaration[] {
-  const resolved: SearchProviderDeclaration[] = []
-  for (const id of providers) {
-    const provider = getSearchProvider(id)
-    if (provider === undefined) {
-      // 未实现的来源：出网前整体拒绝。
-      throw new SouWenError('unsupported_capability', 'source is not implemented by this build')
-    }
-    if (!provider.domains.includes(domain)) {
-      throw new SouWenError('invalid_request', 'source does not serve the requested domain')
-    }
-    resolved.push(provider)
-  }
-  return resolved
-}
-
-function resolveDefault(domain: Domain): SearchProviderDeclaration[] {
-  const order = defaultSearchOrder(domain)
-  if (order.length === 0) {
-    throw new SouWenError(
-      'unsupported_capability',
-      'domain has no implemented search sources in this build',
-    )
-  }
-  return order
 }
 
 /** Python `_all_fail_error` 的镜像；单源保留原始分类，不携带失败列表。 */
@@ -290,6 +259,37 @@ async function executeSelection(
   return outcome
 }
 
+function verifiedPage(input: NormalizedSearchInput, page: ProviderPage): ProviderPage {
+  const { match, query, yearFrom, yearTo, language, openAccess, resourceType } = input
+  if (match !== 'text') {
+    const scheme = match === 'rfc' ? 'ietf' : 'doi'
+    const first = page.items[0]
+    const valid = first
+      ? page.items.length === 1 && (page.total === null || page.total === 1) && first.identifiers.some(key =>
+        key.scheme === scheme && key.value.toLowerCase() === query.toLowerCase())
+      : !page.total && !page.droppedRecords && !page.incompleteResults
+    if (!valid) throw new InvalidUpstreamError('identifier does not match the requested record')
+    return page
+  }
+  if ([yearFrom, yearTo, language, openAccess, resourceType].every(v => v === undefined)) return page
+  const exclusions: NonNullable<ProviderPage['exclusions']> = {}
+  const items = page.items.filter(({ year, metadata }) => {
+    const checks = [
+      [yearFrom, year, yearFrom === undefined || (year !== null && year >= yearFrom)],
+      [yearTo, year, yearTo === undefined || (year !== null && year <= yearTo)],
+      [language, metadata?.language, language === metadata?.language?.toLowerCase()],
+      [resourceType, metadata?.resourceType, resourceType === metadata?.resourceType],
+      [openAccess, metadata?.openAccess, openAccess === metadata?.openAccess],
+    ].filter(([expected]) => expected !== undefined)
+    const mismatch = checks.some(([, actual, ok]) => actual != null && !ok)
+    if (!mismatch && checks.every(([, actual]) => actual != null)) return true
+    const code = mismatch ? 'filter_mismatch' : 'filter_unverified'
+    exclusions[code] = (exclusions[code] ?? 0) + 1
+    return false
+  })
+  return { ...page, items, exclusions }
+}
+
 function parseResponse(provider: SearchProviderDeclaration, ctx: BatchContext, reply: ApiReply): Outcome {
   // Python HttpTransport._check_response 的状态映射；404 与 Python 一致地继续解析。
   if (reply.status === 429 || reply.status === 403) {
@@ -314,6 +314,9 @@ function parseResponse(provider: SearchProviderDeclaration, ctx: BatchContext, r
     return { provider, error: { code: 'invalid_upstream_response' } }
   }
 
+  if (ctx.input.match === 'doi' && reply.status === 404) {
+    return { provider, page: { items: [], total: null, totalRelation: null } }
+  }
   // 媒体类型与大小在运行时层复核，注入式传输与默认传输行为一致。
   const contentType = reply.headers['content-type']
   const mediaType = contentType === undefined ? '' : contentType.split(';')[0]!.trim().toLowerCase()
@@ -325,8 +328,8 @@ function parseResponse(provider: SearchProviderDeclaration, ctx: BatchContext, r
   }
 
   try {
-    const page = provider.parseReply(reply, ctx.input.limit, ctx.input.query)
-    return { provider, page }
+    const page = provider.parseReply(reply, ctx.input.limit, ctx.input.query, ctx.input.match)
+    return { provider, page: verifiedPage(ctx.input, page) }
   } catch (error) {
     if (error instanceof InvalidUpstreamError) {
       return { provider, error: { code: 'invalid_upstream_response' } }
@@ -494,7 +497,7 @@ function sanitizeUrl(url: string | null): string | null {
 }
 
 export async function runSearch(
-  input: SearchInput | DetailedSearchInput,
+  input: SearchInput | DetailedSearchInput | IdentifierInput,
   config: SearchRunConfig & { state: ProviderHealthState },
 ): Promise<SearchResult> {
   return runNormalized(normalizeSearchInput(input), config)
@@ -509,11 +512,8 @@ export async function runNormalized(
   }
 
   // 默认按领域顺序；显式数组保持调用顺序（Python select_explicit 语义）。
-  const selections =
-    input.providers === null
-      ? resolveDefault(input.domain)
-      : resolveExplicit(input.providers, input.domain)
-  const requested: SourceId[] = selections.map((selection) => selection.id)
+  const { plan: { eligible: requested }, selections } = resolveSearch(input)
+  if (!requested.length) throw new SouWenError('unsupported_capability', 'no eligible provider')
 
   // 降级源排在健康源后面，仍共用每批的并发名额。
   const now = config.now()
@@ -641,13 +641,25 @@ export async function runNormalized(
       messages.push({ code: 'records_dropped', level: 'warning', message: `${id} 有 ${page.droppedRecords} 条记录未能解析。` })
     }
   }
-  if (counts.some((row, i) => row.matched !== null && row.matched > row.returned + (successes[i]!.page.droppedRecords ?? 0))) {
+  for (const { selection: { id }, page } of successes) {
+    for (const code of ['filter_mismatch', 'filter_unverified'] as const) {
+      const count = page.exclusions?.[code]
+      if (!count) continue
+      const why = code === 'filter_mismatch' ? '不符合筛选条件' : '缺少核对筛选条件的字段'
+      messages.push({ code, provider: id, count, level: 'warning', message: `${id} 有 ${count} 条记录${why}，已排除。` })
+    }
+  }
+  if (counts.some((row, i) => {
+    const { droppedRecords, exclusions } = successes[i]!.page
+    const excluded = (exclusions?.filter_mismatch ?? 0) + (exclusions?.filter_unverified ?? 0)
+    return row.matched !== null && row.matched > row.returned + (droppedRecords ?? 0) + excluded
+  })) {
     messages.push({ code: 'more_matches', level: 'info', message: '有来源报告的命中量高于本页取得的条数，请查看 counts。' })
   }
   if (merged.length > delivered.length) {
     messages.push({ code: 'result_limit', level: 'info', message: '部分去重后的记录超出本次返回上限。' })
   }
-  if (!delivered.length && !successes.some(({ page }) => page.incompleteResults || page.droppedRecords)) {
+  if (!delivered.length && !successes.some(({ page }) => page.incompleteResults || page.droppedRecords || Object.keys(page.exclusions ?? {}).length)) {
     messages.push({ code: 'no_results', level: 'info', message: '成功响应的来源未返回记录。' })
   }
   const result: DetailedSearchResult = {

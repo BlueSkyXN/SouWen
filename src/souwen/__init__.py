@@ -12,6 +12,7 @@ __all__ = [
     "SouWenError",
     "SouWenConfig",
     "SearchResult",
+    "SearchPlan",
     "FetchResult",
     "SearchHit",
     "Message",
@@ -22,6 +23,7 @@ __all__ = [
 if TYPE_CHECKING:
     from souwen.agent import AgentSourceStatus, fetch, get_agent_runtime, search
     from souwen.config import SouWenConfig
+    from souwen.inputs import SearchPlan
     from souwen.results import FetchResult, Message, SearchHit, SearchResult
     from souwen.sdk import SouWen, SouWenError
     from souwen.stats import SourceStat
@@ -35,6 +37,8 @@ def __getattr__(name: str):
         from souwen import sdk as module
     elif name in {"SearchResult", "FetchResult", "SearchHit", "Message"}:
         from souwen import results as module
+    elif name == "SearchPlan":
+        from souwen import inputs as module
     elif name == "SouWenConfig":
         from souwen import config as module
     elif name == "SourceStat":

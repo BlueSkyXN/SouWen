@@ -74,7 +74,7 @@ def search_output(run: SearchRun, *, domain: str, stats: bool, as_json: bool) ->
             payload["stats"] = [asdict(count) for count in run.counts]
         emit(payload, "", True)
         return
-    print(format_search_summary(summary))
+    print(format_search_summary(summary, exclusions=run.exclusions))
     if stats:
         print(f"合并后返回 {len(page.items)} 条")
         for count in run.counts:

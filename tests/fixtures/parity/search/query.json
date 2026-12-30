@@ -1,0 +1,58 @@
+{
+  "synthetic": true,
+  "doiRoundTrips": [
+    ["10.4321/id?x#y", "10.4321/id?x#y", "https://doi.org/10.4321/id%3Fx%23y"],
+    ["10.4321/id%2Fv2", "10.4321/id%2Fv2", "https://doi.org/10.4321/id%252Fv2"],
+    ["https://doi.org/10.4321/id%3Fx%23y?via=test#part", "10.4321/id?x#y", "https://doi.org/10.4321/id%3Fx%23y"],
+    ["https://doi.org/10.4321/A%28B%29?src=test#title", "10.4321/A(B)", "https://doi.org/10.4321/A(B)"],
+    ["10.4321/x+y/a%25?q#b", "10.4321/x+y/a%25?q#b", "https://doi.org/10.4321/x+y/a%2525%3Fq%23b"]
+  ],
+  "doiInputs": [
+    ["https://doi.org/10.1234/Blue%28A%29?ref=source#abstract", "10.1234/Blue(A)"],
+    ["HTTP://DX.DOI.ORG/10.1234/s%3A1%2Fsub#fragment", "10.1234/s:1/sub"],
+    ["https://doi.org/10.1234/part%252Ftwo+value", "10.1234/part%2Ftwo+value"],
+    ["https://doi.org/10.1234/id%3Fx%23y", "10.1234/id?x#y"],
+    ["doi:10.1234/id?x#y", "10.1234/id?x#y"],
+    ["10.1234/part%28two%29", "10.1234/part%28two%29"]
+  ],
+  "invalidDoiLinks": [
+    "https://doi.org/10.1234/%2e%2e/x",
+    "https://doi.org/10.1234/a%20b",
+    "https://doi.org/10.1234/a%FF",
+    "https://doi.org/10.1234/a%2",
+    "https://doi.org/10.1234/?ref=missing"
+  ],
+  "openalexExtra": {
+    "meta": {"count": 2},
+    "results": [
+      {"id": "https://openalex.org/W1", "display_name": "First", "publication_year": 2010},
+      {"id": "https://openalex.org/W2", "display_name": "Second", "publication_year": 2025}
+    ]
+  },
+  "doi": {
+    "query": "https://doi.org/10.1234/Optics",
+    "crossref": {"message": {"DOI": "10.1234/optics", "title": ["Lens"], "is-referenced-by-count": 0}},
+    "openalex": {"id": "https://openalex.org/W8", "doi": "https://doi.org/10.1234/Optics", "display_name": "Lens II", "publication_year": 2024},
+    "id": "doi:10.1234/optics"
+  },
+  "rfc": {
+    "query": "RFC-08200",
+    "response": {"objects": [{"name": "rfc8200", "type": "/api/v1/name/doctypename/rfc/", "title": "Internet Protocol"}], "meta": {"total_count": 1}},
+    "id": "ietf:rfc8200"
+  },
+  "filtered": {
+    "query": "optics",
+    "response": {
+      "meta": {"count": 5},
+      "results": [
+        {"id": "https://openalex.org/W1", "display_name": "Wrong", "publication_year": 2019, "language": "en", "open_access": {"is_oa": false}},
+        {"id": "https://openalex.org/W2", "display_name": "Unknown", "publication_year": 2024, "language": "en"},
+        {"id": "https://openalex.org/W3", "display_name": "Conflict and unknown", "language": "zh"},
+        {"id": "https://openalex.org/W5", "display_name": "Null", "language": null, "open_access": null},
+        {"id": "https://openalex.org/W4", "display_name": "Verified", "publication_year": 2020, "language": "en", "open_access": {"is_oa": false}}
+      ]
+    },
+    "titles": ["Verified"],
+    "counts": {"filter_mismatch": 2, "filter_unverified": 2}
+  }
+}

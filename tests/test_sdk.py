@@ -45,6 +45,7 @@ from souwen.server.agent_api import create_agent_api_router
 from souwen.server.middleware import RequestIDMiddleware
 
 FIXTURE = Path(__file__).parent / "fixtures/parity/search/detailed.json"
+QUERY = json.loads(FIXTURE.with_name("query.json").read_text(encoding="utf-8"))
 LIMITED = json.loads((FIXTURE.parents[1] / "fetch/rate-limited.json").read_text(encoding="utf-8"))
 REJECTED = json.loads((FIXTURE.parents[1] / "fetch/rejected.json").read_text(encoding="utf-8"))
 CHARSETS = json.loads((FIXTURE.parents[1] / "fetch/charsets.json").read_text(encoding="utf-8"))
@@ -87,6 +88,475 @@ def from_cli(capsys, *args):
 def stable(data):
     assert data["stats"].pop("duration_ms") >= 0
     return data
+
+
+def test_plan_without_dispatch(http, capsys, httpx_mock):
+    catalog = http.get("/sources?detailed=true").json()["sources"]
+    assert {s["id"]: s["search_matches"] for s in catalog if s["search_matches"]} == {
+        "arxiv": ["arxiv"],
+        "crossref": ["doi"],
+        "datacite": ["doi"],
+        "openalex": ["doi"],
+        "ietf": ["rfc"],
+    }
+    assert cli.main(["sources", "ietf", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["sources"][0]["search_matches"] == ["rfc"]
+    request = {"query": "optics", "domain": "paper", "open_access": False}
+    response = http.post("/search", json={**request, "explain": True})
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["eligible"] == ["openalex"]
+    assert plan["excluded"]["crossref"] == "unsupported_filter"
+    assert plan["filters"] == {"open_access": False}
+    assert (
+        cli.main(
+            ["search", "optics", "--domain", "paper", "--no-open-access", "--explain", "--json"]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == plan
+    assert (
+        http.post("/search", json={"query": "q", "domain": "patent", "explain": True}).json()[
+            "eligible"
+        ]
+        == []
+    )
+    for data in (
+        {"match": "doi"},
+        {"match": "rfc", "domain": "web"},
+        {"match": "rfc", "providers": ["crossref"]},
+        {"match": "rfc", "year_from": 2025},
+        {"explain": True, "detailed": True},
+    ):
+        assert http.post("/search", json={"query": "RFC 8200", **data}).status_code == 422
+    assert not httpx_mock.get_requests()
+
+
+async def test_explain_respects_user_defaults_and_source_readiness(httpx_mock):
+    from souwen import SouWenConfig
+
+    defaults = {**SouWenConfig().search_defaults, "paper": ("crossref",)}
+    async with SouWen(SouWenConfig(search_defaults=defaults)) as client:
+        assert client.explain("RFC 8200").domain == "web"
+        assert client.explain("RFC 8200", match="rfc").eligible == ("ietf",)
+        assert client.explain("10.1234/lens", match="doi").eligible == ("crossref",)
+        plan = client.explain("optics", domain="paper", year_from=2024)
+        assert plan.eligible == () and plan.excluded["openalex"] == "not_default"
+        assert client.explain("optics", providers=["openalex"], year_from=2024).eligible == (
+            "openalex",
+        )
+        assert client.explain("video", providers=["youtube"]).excluded == {
+            "youtube": "missing_configuration"
+        }
+        with pytest.raises(SouWenError) as exc:
+            await client.search("optics", domain="paper", year_from=2024)
+        assert exc.value.code == "provider_unavailable"
+    assert not httpx_mock.get_requests()
+
+
+async def test_mcp_can_preview_and_resolve_a_single_rfc(httpx_mock):
+    from souwen.server.mcp_server import build_mcp_server
+
+    cfg = get_config()
+    agent = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        mcp = build_mcp_server(agent, cfg)
+        (resource,) = await mcp.read_resource("souwen://sources")
+        lines = resource.content.splitlines()
+        assert "matches=rfc" in next(line for line in lines if line.startswith("ietf:"))
+        assert "year_from" in next(line for line in lines if line.startswith("openalex:"))
+        rfc = QUERY["rfc"]
+        args = {"query": rfc["query"], "match": "rfc", "providers": ["ietf"]}
+        out, _ = await mcp.call_tool("search", {**args, "explain": True})
+        assert json.loads(out[0].text)["eligible"] == ["ietf"]
+        assert not httpx_mock.get_requests()
+        httpx_mock.add_response(json=rfc["response"])
+        out, _ = await mcp.call_tool("search", args)
+        assert "rfc8200.txt" in out[0].text
+    finally:
+        await agent.close()
+
+
+async def test_mcp_validates_raw_search_arguments_before_dispatch(httpx_mock):
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from souwen.server.mcp_server import build_mcp_server
+
+    cfg = get_config()
+    agent = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        async with create_connected_server_and_client_session(
+            build_mcp_server(agent, cfg)
+        ) as session:
+            search = next(t for t in (await session.list_tools()).tools if t.name == "search")
+            args = {"query": "light", "providers": ["openalex"]}
+            for bad in (
+                {"openAccess": True, "year_from": 2020},
+                {"yearFrom": 2020},
+                {"year_form": 2020},
+                {"filters": {"year_from": 2020}},
+                {"year_from": True},
+                {"year_to": "2025"},
+                {"open_access": "false"},
+                {"open_access": 0},
+            ):
+                for explain in (True, False):
+                    result = await session.call_tool("search", {**args, **bad, "explain": explain})
+                    assert result.isError, (bad, explain)
+            assert not httpx_mock.get_requests()
+            schema = search.inputSchema
+            assert schema["additionalProperties"] is False
+            assert {"query", "providers", "year_from", "open_access"} <= schema["properties"].keys()
+            filters = {"year_from": 2020, "open_access": False}
+            preview = await session.call_tool("search", {**args, **filters, "explain": True})
+            assert json.loads(preview.content[0].text)["filters"] == filters
+            assert not httpx_mock.get_requests()
+            httpx_mock.add_response(json=QUERY["filtered"]["response"])
+            result = await session.call_tool("search", {**args, **filters})
+            assert not result.isError and "Verified" in result.content[0].text
+            assert (
+                httpx_mock.get_request().url.params["filter"]
+                == "from_publication_date:2020-01-01,is_oa:false"
+            )
+    finally:
+        await agent.close()
+
+
+async def test_mcp_explains_all_excluded_page(httpx_mock):
+    from souwen.server.mcp_server import build_mcp_server
+
+    cfg = get_config()
+    agent = AgentRuntime(build_target_runtime(cfg), cfg)
+    try:
+        mcp = build_mcp_server(agent, cfg)
+        httpx_mock.add_response(json=QUERY["filtered"]["response"])
+        out, _ = await mcp.call_tool("search", {"query": "q", "domain": "paper", "year_to": 2018})
+        assert "No records on this page passed" in out[0].text
+        assert "openalex excluded 3 for conflicting values and 2 for missing fields" in out[0].text
+    finally:
+        await agent.close()
+
+
+def test_cli_explains_filtered_records(capsys, httpx_mock):
+    httpx_mock.add_response(json=QUERY["filtered"]["response"])
+    assert cli.main(["search", "q", "--domain", "paper", "--year-to", "2018"]) == 0
+    text = capsys.readouterr().out
+    assert "openalex excluded 3 for conflicting values and 2 for missing fields" in text
+
+
+def test_query_options_compact_and_strict(http, httpx_mock):
+    data = {"query": "RFC 8200", "match": "rfc"}
+    for bad in (
+        {"page": 2},
+        {"match": "other"},
+        {"match": "doi"},
+        {"explain": "true"},
+        {"explain": True, "traceId": "context"},
+        {"diagnostics": True, "explain": True},
+    ):
+        assert http.post("/search", json={**data, **bad}).status_code == 422
+    assert not httpx_mock.get_requests()
+    httpx_mock.add_response(json=QUERY["rfc"]["response"])
+    res = http.post(
+        "/search", json={**data, "traceId": "context", "limit": "1", "diagnostics": "yes"}
+    )
+    assert res.status_code == 200 and res.json()["provider_outcomes"] == {"ietf": 1}
+    assert httpx_mock.get_request().url.params["name"] == "rfc8200"
+    assert "context" not in res.text
+
+
+@pytest.mark.parametrize(
+    "identifier", ["RFC 0", "RFC8200 IP", "10.1234/../x", "10.1234/", "arXiv:bad", "1706.03762v0"]
+)
+async def test_invalid_identifier_never_falls_back_to_keywords(identifier, httpx_mock):
+    mode = (
+        "rfc"
+        if identifier.startswith("RFC")
+        else "doi"
+        if identifier.startswith("10.")
+        else "arxiv"
+    )
+    async with SouWen() as client:
+        with pytest.raises(SouWenError) as exc:
+            await client.search(identifier, match=mode)
+        assert exc.value.code == "invalid_request"
+    assert not httpx_mock.get_requests()
+
+
+async def test_filtered_empty_is_distinct_from_no_results(httpx_mock):
+    httpx_mock.add_response(json=QUERY["filtered"]["response"])
+    async with SouWen() as client:
+        result = await client.search("q", providers=["openalex"], year_to=2018)
+    assert not result.items and not result.meta.partial
+    assert {m.code: m.count for m in result.messages} == {
+        "filter_mismatch": 3,
+        "filter_unverified": 2,
+    }
+
+
+async def test_doi_partial_failure_and_valid_empty(httpx_mock):
+    httpx_mock.add_response(
+        method="GET",
+        url="https://api.crossref.org/works/10.1234/OPTICS",
+        json=QUERY["doi"]["crossref"],
+    )
+    httpx_mock.add_response(
+        method="GET",
+        url="https://api.openalex.org/works/https://doi.org/10.1234/OPTICS",
+        status_code=429,
+        headers={"retry-after": "20"},
+    )
+    httpx_mock.add_response(
+        method="GET",
+        url="https://api.datacite.org/dois/10.1234/unseen?affiliation=true&publisher=true",
+        status_code=404,
+    )
+    async with SouWen() as client:
+        result = await client.search(
+            "doi:10.1234/OPTICS", match="doi", providers=["crossref", "openalex"]
+        )
+        assert result.meta.partial and result.meta.failed[0].code == "rate_limited"
+        assert result.items[0].id == QUERY["doi"]["id"]
+        empty = await client.search("10.1234/unseen", match="doi", providers=["datacite"])
+        assert empty.meta.succeeded == ("datacite",) and not empty.items
+        assert [m.code for m in empty.messages] == ["no_results"]
+
+
+@pytest.mark.parametrize(
+    "record_id,doi,same",
+    [
+        ("10.1234/lens", "10.1234/lens", True),
+        ("10.1234/LENS", "10.1234/lens", True),
+        ("10.1234/lens", None, True),
+        (None, "10.1234/lens", True),
+        ("10.1234/other", "10.1234/other", False),
+        ("10.1234/other", "10.1234/lens", False),
+        ("10.1234/lens", "10.1234/other", False),
+    ],
+)
+async def test_datacite_checks_primary_doi(record_id, doi, same, httpx_mock):
+    record = {"attributes": {"titles": [{"title": "Lens"}]}}
+    if record_id:
+        record["id"] = record_id
+    if doi:
+        record["attributes"]["doi"] = doi
+    httpx_mock.add_response(json={"data": record})
+    async with SouWen() as client:
+        if same:
+            data = await client.search("10.1234/lens", providers=["datacite"], match="doi")
+            assert data.items[0].id == "datacite:10.1234/lens"
+        else:
+            with pytest.raises(SouWenError) as exc:
+                await client.search("10.1234/lens", providers=["datacite"], match="doi")
+            assert exc.value.code == "invalid_upstream_response"
+
+
+@pytest.mark.parametrize("entry", ["sdk", "cli", "http"])
+def test_strict_filtered_search(entry, http, capsys, httpx_mock):
+    sample = QUERY["filtered"]
+    request = dict(
+        query=sample["query"], domain="paper", language="EN", open_access=False, year_from=2020
+    )
+    httpx_mock.add_response(json=sample["response"])
+
+    async def run():
+        async with SouWen() as client:
+            assert client.explain(**request).eligible == ("openalex",)
+            return (await client.search(**request)).model_dump(mode="json")
+
+    if entry == "sdk":
+        data = asyncio.run(run())
+    elif entry == "cli":
+        data = from_cli(
+            capsys,
+            "search",
+            "optics",
+            "--domain",
+            "paper",
+            "--language",
+            "EN",
+            "--no-open-access",
+            "--year-from",
+            "2020",
+        )
+    else:
+        response = http.post("/search", json={**request, "detailed": True})
+        assert response.status_code == 200
+        data = response.json()
+    assert httpx_mock.get_request().url.host == "api.openalex.org"
+    assert [hit["title"] for hit in data["items"]] == sample["titles"]
+    assert {m["code"]: m["count"] for m in data["messages"]} == sample["counts"]
+    assert all(m["provider"] == "openalex" for m in data["messages"])
+    assert data["stats"]["received"] == 1 and data["counts"][0]["matched"] == 5
+
+
+@pytest.mark.parametrize("entry", ["cli", "http"])
+def test_openalex_extra_rows_are_merged_before_limit(entry, http, httpx_mock, capsys):
+    httpx_mock.add_response(json=QUERY["openalexExtra"])
+    if entry == "cli":
+        data = from_cli(capsys, "search", "light", "--provider", "openalex", "--limit", "1")
+    else:
+        response = http.post(
+            "/search",
+            json={"query": "light", "providers": ["openalex"], "limit": 1, "detailed": True},
+        )
+        assert response.status_code == 200
+        data = response.json()
+    assert [row["title"] for row in data["items"]] == ["First"]
+    assert data["stats"]["received"] == 2 and data["stats"]["omitted"] == 1
+    assert data["counts"][0]["matched"] == 2
+    assert [m["code"] for m in data["messages"]] == ["result_limit"]
+
+
+async def test_openalex_extra_rows_keep_filters_and_other_page_guards(httpx_mock):
+    page = QUERY["openalexExtra"]
+    httpx_mock.add_response(json=page)
+    httpx_mock.add_response(json={**page, "meta": {"count": 1}})
+    rows = [{"DOI": f"10.1234/{n}", "title": [str(n)]} for n in (1, 2)]
+    httpx_mock.add_response(json={"message": {"items": rows, "total-results": 2}})
+    async with SouWen() as sdk:
+        result = await sdk.search("light", providers=["openalex"], limit=1, year_from=2020)
+        assert [item.title for item in result.items] == ["Second"]
+        for provider in ("openalex", "crossref"):
+            with pytest.raises(SouWenError) as exc:
+                await sdk.search("light", providers=[provider], limit=1)
+            assert exc.value.code == "invalid_upstream_response"
+
+
+@pytest.mark.parametrize("query,doi", QUERY["doiInputs"])
+async def test_doi_resolver_links_decode_once_and_bare_ids_stay_literal(query, doi, httpx_mock):
+    httpx_mock.add_response(json={"message": {"DOI": doi, "title": ["Lens"]}})
+    async with SouWen() as sdk:
+        result = await sdk.search(query, match="doi", providers=["crossref"])
+    url = httpx_mock.get_request().url
+    assert url.path == "/works/" + doi and not url.query and not url.fragment
+    assert result.items[0].id == "doi:" + doi.lower()
+
+
+@pytest.mark.parametrize("query,doi,link", QUERY["doiRoundTrips"])
+@pytest.mark.parametrize("provider", ["crossref", "openalex", "datacite"])
+@pytest.mark.parametrize("entry", ["sdk", "cli", "http"])
+def test_generated_doi_link_round_trip(query, doi, link, provider, entry, httpx_mock, http, capsys):
+    payload = {
+        "crossref": {"message": {"DOI": doi, "title": ["Lens"]}},
+        "openalex": {"id": "https://openalex.org/W1", "doi": doi, "display_name": "Lens"},
+        "datacite": {
+            "data": {"id": doi, "attributes": {"doi": doi, "titles": [{"title": "Lens"}]}}
+        },
+    }[provider]
+    httpx_mock.add_response(json=payload, is_reusable=True)
+    options = {"match": "doi", "providers": [provider]}
+
+    async def sdk_hit(value):
+        async with SouWen() as sdk:
+            return (await sdk.search(value, **options)).items[0].model_dump(mode="json")
+
+    def lookup(value):
+        if entry == "sdk":
+            return asyncio.run(sdk_hit(value))
+        if entry == "cli":
+            return from_cli(capsys, "search", value, "--match", "doi", "--provider", provider)[
+                "items"
+            ][0]
+        response = http.post("/search", json={"query": value, **options, "detailed": True})
+        assert response.status_code == 200
+        return response.json()["items"][0]
+
+    first = lookup(query)
+    again = lookup(first["url"])
+    assert first["url"] == again["url"] == link
+    assert first["id"] == again["id"]
+    assert {"scheme": "doi", "value": doi} in again["identifiers"]
+    original, replay = httpx_mock.get_requests()
+    assert original.url == replay.url and replay.url.path.endswith("/" + doi)
+
+
+async def test_doi_links_preserve_upstream_url_semantics(httpx_mock):
+    landing = "https://example.org/papers/A%2FB?ref=1%23a#part"
+    doi = "10.4321/id?x#y"
+    link = "https://doi.org/10.4321/id%3Fx%23y"
+    httpx_mock.add_response(
+        json={"data": {"id": doi, "attributes": {"url": landing, "titles": [{"title": "Lens"}]}}}
+    )
+    httpx_mock.add_response(
+        json={
+            "id": "https://openalex.org/W1",
+            "doi": link + "?ref=index#part",
+            "display_name": "Lens",
+        }
+    )
+    async with SouWen() as sdk:
+        data = await sdk.search(doi, match="doi", providers=["datacite"])
+        assert data.items[0].url == landing
+        article = await sdk.search(doi, match="doi", providers=["openalex"])
+        assert article.items[0].url == link
+
+
+@pytest.mark.parametrize("query", QUERY["invalidDoiLinks"])
+async def test_bad_doi_links_rejected_before_search(query, httpx_mock):
+    async with SouWen() as sdk:
+        with pytest.raises(SouWenError) as exc:
+            await sdk.search(query, match="doi", providers=["crossref"])
+    assert exc.value.code == "invalid_request"
+    assert not httpx_mock.get_requests()
+
+
+def test_exact_rfc_and_mismatch(http, httpx_mock, capsys):
+    rfc = QUERY["rfc"]
+    httpx_mock.add_response(json=rfc["response"])
+    result = from_cli(capsys, "search", rfc["query"], "--match", "rfc")
+    assert [r["id"] for r in result["items"]] == [rfc["id"]]
+    assert httpx_mock.get_request().url.params["name"] == "rfc8200"
+    httpx_mock.add_response(json=rfc["response"])
+    res = http.post("/search", json={"query": "RFC 123", "match": "rfc", "detailed": True})
+    assert res.status_code == 502 and res.json()["code"] == "invalid_upstream_response"
+
+
+async def test_exact_doi_merges_verified_records(httpx_mock):
+    case = QUERY["doi"]
+    httpx_mock.add_response(
+        url="https://api.crossref.org/works/10.1234/Optics", json=case["crossref"]
+    )
+    httpx_mock.add_response(
+        url="https://api.openalex.org/works/https://doi.org/10.1234/Optics", json=case["openalex"]
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"https://api\.datacite\.org/dois/10.1234/Optics\?"), status_code=404
+    )
+    async with SouWen() as sdk:
+        result = await sdk.search(case["query"], match="doi")
+    assert not result.meta.failed
+    assert result.stats.received == 2 and result.stats.duplicates == 1
+    assert [r.id for r in result.items] == [case["id"]]
+    assert result.items[0].sources == ("crossref", "openalex")
+    assert result.items[0].field_sources["year"] == "openalex"
+
+
+@pytest.mark.parametrize(
+    "query,response_id,ok",
+    [
+        ("1706.03762", "1706.03762v2", True),
+        ("arXiv:1706.03762v2", "1706.03762v2", True),
+        ("1706.03762v1", "1706.03762v2", False),
+        ("hep-th/9901001", "hep-th/9901001v2", True),
+    ],
+)
+async def test_arxiv_exact_version(query, response_id, ok, httpx_mock):
+    httpx_mock.add_response(
+        text=f"""<feed xmlns="http://www.w3.org/2005/Atom">
+        <entry><title>Optics</title><summary>Abstract</summary>
+        <id>https://arxiv.org/abs/{response_id}</id>
+        <published>2024-01-02T00:00:00Z</published></entry></feed>"""
+    )
+    async with SouWen() as sdk:
+        if ok:
+            result = await sdk.search(query, match="arxiv")
+            assert result.items[0].id == f"arxiv:{response_id}"
+        else:
+            with pytest.raises(SouWenError) as exc:
+                await sdk.search(query, match="arxiv")
+            assert exc.value.code == "invalid_upstream_response"
+    params = httpx_mock.get_request().url.params
+    assert params["id_list"] == query.removeprefix("arXiv:") and "search_query" not in params
 
 
 @pytest.mark.parametrize("entry", ["sdk", "cli", "http"])

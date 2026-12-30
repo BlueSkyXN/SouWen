@@ -14,7 +14,15 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from souwen.config import SouWenConfig, get_config
-from souwen.inputs import InputError, check_filters, supported_filters
+from souwen.inputs import (
+    InputError,
+    SearchInput,
+    SearchPlan,
+    check_filters,
+    supported_filters,
+    supported_matches,
+)
+from souwen.platform.provider_spi.dto import SearchMatch
 from souwen.modules.fetch.application.reader import (
     DEFAULT_MAX_CHARS,
     FetchReaderService,
@@ -58,6 +66,7 @@ class AgentSourceStatus:
     supports_stats: bool = False
     stats_modes: tuple[str, ...] = ()
     search_filters: tuple[str, ...] = ()
+    search_matches: tuple[str, ...] = ()
 
 
 class AgentRuntime:
@@ -101,10 +110,11 @@ class AgentRuntime:
         limit: int = 8,
         providers: tuple[str, ...] | None = None,
         filters: SearchFilters | None = None,
+        match: SearchMatch = "text",
     ) -> SearchRun:
         """一次搜索保留每条结果的来源、标识符和各源计数。"""
         return await self._runtime.services.search.search_with_counts(
-            self._search_request(query, domain, limit, providers, filters),
+            self._search_request(query, domain, limit, providers, filters, match),
             self._context(),
             ExecutionContext.with_timeout(_AGENT_EXECUTION_TIMEOUT_SECONDS),
         )
@@ -116,6 +126,7 @@ class AgentRuntime:
         limit: int,
         providers: tuple[str, ...] | None,
         filters: SearchFilters | None = None,
+        match: SearchMatch = "text",
     ) -> SearchRequest:
         try:
             if filters is not None:
@@ -123,6 +134,7 @@ class AgentRuntime:
                 check_filters(providers, filters)
             return SearchRequest(
                 query=query,
+                match=match,
                 domains=(domain,),
                 filters=filters,
                 page=SearchPageRequest(limit=limit),
@@ -169,9 +181,38 @@ class AgentRuntime:
                     supports_stats=bool(metrics and metrics.modes),
                     stats_modes=metrics.modes if metrics else (),
                     search_filters=supported_filters(item.provider),
+                    search_matches=supported_matches(item.provider),
                 )
             )
         return tuple(items)
+
+    def explain(self, request: SearchInput) -> SearchPlan:
+        available = {s.id: s for s in self.sources() if s.domain == request.domain}
+        defaults = self._config.search_defaults.get(request.domain, ())
+        filters = request.filters
+        fields = filters.model_dump(exclude_none=True) if filters else {}
+        eligible, excluded = [], {}
+        for key in request.providers or dict.fromkeys((*defaults, *available)):
+            source = available[key]
+            if request.match != "text" and request.match not in source.search_matches:
+                excluded[key] = "unsupported_match"
+            elif not fields.keys() <= set(source.search_filters):
+                excluded[key] = "unsupported_filter"
+            elif source.reason != "available":
+                excluded[key] = source.reason
+            # RFC 明确指定标准类型，允许选择仅点名时使用的来源。其余查询遵守用户的候选表。
+            elif not request.providers and key not in defaults and request.match != "rfc":
+                excluded[key] = "not_default"
+            else:
+                eligible.append(key)
+        return SearchPlan(
+            domain=request.domain,
+            match=request.match,
+            limit=request.limit,
+            filters=fields,
+            eligible=tuple(eligible),
+            excluded=excluded,
+        )
 
     async def stats(
         self,

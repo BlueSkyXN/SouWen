@@ -70,10 +70,12 @@ def project_search_page(page: SearchPage) -> CompactSearchSummary:
     )
 
 
-def format_search_summary(summary: CompactSearchSummary) -> str:
+def format_search_summary(
+    summary: CompactSearchSummary, *, exclusions: dict[str, dict[str, int]] | None = None
+) -> str:
     """Render the compact multi-line text MCP and CLI return for ``search``."""
 
-    if not summary.results:
+    if not summary.results and not exclusions:
         if summary.partial:
             return "No results. Some sources failed. Retry later or choose another domain."
         return "No results. Try a broader query or another domain."
@@ -93,9 +95,16 @@ def format_search_summary(summary: CompactSearchSummary) -> str:
             snippet = item.snippet[:_SNIPPET_CHARS]
             lines.append(f"   {snippet}")
     sources_line = "results from: " + (", ".join(summary.sources) or "none")
+    if not summary.results:
+        sources_line = "No records on this page passed your filters."
     if summary.partial:
         sources_line += " (partial: some sources failed)"
     lines.append(sources_line)
+    for provider, reasons in (exclusions or {}).items():
+        lines.append(
+            f"{provider} excluded {reasons.get('filter_mismatch', 0)} for conflicting values "
+            f"and {reasons.get('filter_unverified', 0)} for missing fields."
+        )
     return "\n".join(lines)
 
 

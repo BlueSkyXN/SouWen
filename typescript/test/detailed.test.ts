@@ -1,7 +1,147 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { SouWen, type SearchInput } from 'souwen'
 import { assertRejectsCode, fixtureTransport, jsonReply, loadSearchCases } from './helpers.js'
+
+const queryCases = JSON.parse(readFileSync(join(__dirname, '../../tests/fixtures/parity/search/query.json'), 'utf8'))
+
+test('planning checks source capabilities locally, exact lookup verifies the returned identifier', async () => {
+  const { doi, rfc } = queryCases
+  const calls: URL[] = []
+  const client = new SouWen({ apiTransport: async ({ provider, url }) => {
+    calls.push(new URL(url))
+    return jsonReply(provider === 'ietf' ? rfc.response : doi[provider])
+  } })
+  assert.deepEqual(client.capabilities.searchMatches.ietf, ['rfc'])
+  assert.deepEqual(client.explain({ query: rfc.query, match: 'rfc' }).eligible, ['ietf'])
+  assert.deepEqual(client.explain({ query: doi.query, match: 'doi' }).eligible, ['crossref', 'openalex'])
+  assert.throws(() => client.explain({ query: 'q', match: 'doi' }))
+  assert.throws(() => client.explain({ query: doi.query, match: 'doi', openAccess: true }))
+  assert.throws(() => client.explain({ query: rfc.query, match: 'rfc', providers: ['crossref'] }))
+  assert.equal(calls.length, 0)
+  const result = await client.search({ query: doi.query, match: 'doi', detailed: true })
+  assert.equal(result.items[0]?.id, doi.id)
+  assert.deepEqual(result.items[0]?.sources, ['crossref', 'openalex'])
+  assert.equal(result.items[0]?.fieldSources.year, 'openalex')
+  assert.equal(result.stats.duplicates, 1)
+  assert.deepEqual(calls.map(u => u.pathname).sort(), ['/works/10.1234/Optics', '/works/https://doi.org/10.1234/Optics'])
+  const doc = await client.search({ query: rfc.query, match: 'rfc' })
+  assert.equal(doc.items[0]?.id, rfc.id)
+  assert.equal(calls.at(-1)?.searchParams.get('name'), 'rfc8200')
+  await assertRejectsCode(client.search({ query: 'RFC 123', match: 'rfc' }), 'invalid_upstream_response')
+  await assertRejectsCode(client.search({ query: '10.1234/wrong', match: 'doi', providers: ['crossref'] }), 'invalid_upstream_response')
+})
+
+test('only DOI resolver paths are decoded and link metadata stays out of requests', async () => {
+  for (const [query, doi] of queryCases.doiInputs) {
+    const requests: URL[] = []
+    const client = new SouWen({ apiTransport: async ({ provider, url }) => {
+      requests.push(new URL(url))
+      return jsonReply(provider === 'crossref'
+        ? { message: { DOI: doi, title: ['Lens'] } }
+        : { id: 'https://openalex.org/W1', doi, display_name: 'Lens' })
+    } })
+    const result = await client.search({ query, match: 'doi', detailed: true })
+    assert.equal(result.items[0]?.id, 'doi:' + doi.toLowerCase())
+    assert.equal(result.items[0]?.sources.length, 2)
+    assert.equal(requests.length, 2)
+    for (const url of requests) {
+      const prefix = url.hostname === 'api.openalex.org' ? '/works/https://doi.org/' : '/works/'
+      assert.equal(decodeURIComponent(url.pathname), prefix + doi)
+      assert.equal(url.search + url.hash, '')
+    }
+  }
+  let calls = 0
+  const client = new SouWen({ apiTransport: async () => { calls++; return jsonReply({}) } })
+  for (const query of queryCases.invalidDoiLinks) {
+    await assertRejectsCode(client.search({ query, match: 'doi' }), 'invalid_request')
+  }
+  assert.equal(calls, 0)
+})
+
+test('generated DOI links round trip without changing the identifier or request', async () => {
+  for (const provider of ['crossref', 'openalex'] as const) {
+    for (const [query, doi, link] of queryCases.doiRoundTrips) {
+      const calls: string[] = []
+      const client = new SouWen({ apiTransport: async ({ url }) => {
+        calls.push(url)
+        return jsonReply(provider === 'crossref'
+          ? { message: { DOI: doi, title: ['Lens'] } }
+          : { id: 'https://openalex.org/W1', doi, display_name: 'Lens' })
+      } })
+      const input = { providers: [provider], match: 'doi' } as const
+      const first = (await client.search({ ...input, query })).items[0]!
+      const again = (await client.search({ ...input, query: first.url!, detailed: true })).items[0]!
+      assert.equal(first.url, link)
+      assert.equal(again.url, link)
+      assert.equal(again.id, first.id)
+      assert.ok(again.identifiers.some(key => key.scheme === 'doi' && key.value === doi))
+      assert.equal(calls.length, 2)
+      assert.equal(calls[0], calls[1])
+    }
+  }
+})
+
+test('OpenAlex resolver metadata is decoded once before generating the public link', async () => {
+  const link = 'https://doi.org/10.4321/id%3Fx%23y'
+  const client = new SouWen({ apiTransport: async () => jsonReply({
+    id: 'https://openalex.org/W1', doi: link + '?ref=index#part', display_name: 'Lens',
+  }) })
+  const result = await client.search({ providers: ['openalex'], query: '10.4321/id?x#y', match: 'doi' })
+  assert.equal(result.items[0]?.url, link)
+})
+
+test('extra OpenAlex rows count before limiting and can satisfy a filter', async () => {
+  const client = new SouWen({ apiTransport: async () => jsonReply(queryCases.openalexExtra) })
+  const input = { query: 'light', providers: ['openalex'], detailed: true, limit: 1 } as const
+  const result = await client.search(input)
+  assert.deepEqual(result.items.map(x => x.title), ['First'])
+  assert.equal(result.stats.received, 2)
+  assert.equal(result.stats.omitted, 1)
+  assert.deepEqual(result.messages.map(m => m.code), ['result_limit'])
+  assert.deepEqual((await client.search({ ...input, yearFrom: 2020 })).items.map(x => x.title), ['Second'])
+})
+
+test('automatic filters verify missing and conflicting fields before merging', async () => {
+  const { filtered } = queryCases
+  const calls: string[] = []
+  const client = new SouWen({ apiTransport: async ({ provider }) => {
+    calls.push(provider)
+    return jsonReply(filtered.response)
+  } })
+  const input = { query: filtered.query, domain: 'paper', language: 'EN', openAccess: false, yearFrom: 2020, detailed: true } as const
+  const plan = client.explain(input)
+  assert.equal(plan.excluded.crossref, 'unsupported_filter')
+  assert.deepEqual(plan.eligible, ['openalex'])
+  assert.deepEqual(plan.filters, { language: 'en', openAccess: false, yearFrom: 2020 })
+  assert.equal(calls.length, 0)
+  const result = await client.search(input)
+  assert.deepEqual(calls, plan.eligible)
+  assert.deepEqual(result.items.map(x => x.title), filtered.titles)
+  assert.equal(result.stats.received, 1)
+  assert.equal(result.counts[0]?.matched, 5)
+  assert.deepEqual(Object.fromEntries(result.messages.map(m => [m.code, m.count])), filtered.counts)
+})
+
+test('precise lookup distinguishes a valid miss from a partial failure', async () => {
+  const client = new SouWen({ apiTransport: async ({provider, url}) => {
+    if (url.endsWith('unseen')) return jsonReply({}, 404)
+    if (provider === 'openalex') return jsonReply({}, 429, { 'retry-after': '20' })
+    return jsonReply(queryCases.doi.crossref)
+  } })
+  const result = await client.search({ query: 'doi:10.1234/OPTICS', match: 'doi', detailed: true })
+  assert.equal(result.meta.partial, true)
+  assert.equal(result.meta.failed[0]?.code, 'rate_limited')
+  assert.equal(result.items[0]?.id, queryCases.doi.id)
+  const empty = await client.search({ query: '10.1234/unseen', match: 'doi', providers: ['crossref'], detailed: true })
+  assert.deepEqual(empty.items, [])
+  assert.deepEqual(empty.messages.map(m => m.code), ['no_results'])
+  for (const invalid of ['10.1234/', '10.1234/../x', '10.1234/extra words']) {
+    assert.throws(() => client.explain({ query: invalid, match: 'doi' }))
+  }
+})
 
 test('compact search ignores host context without dropping filters or spelling errors', async () => {
   const urls: URL[] = []
@@ -56,7 +196,7 @@ test('filters are validated before dispatch and map to the selected source', asy
   assert.ok(client.capabilities.searchFilters.openalex?.includes('language'))
   for (const bad of [
     { yearFrom: 2025, yearTo: 2020 }, { language: 'English' }, { openAccess: 1 },
-    { providers: ['openalex', 'crossref'], language: 'en' }, { language: 'en', providers: undefined },
+    { providers: ['openalex', 'crossref'], language: 'en' }, { language: 'en', providers: undefined, domain: 'code' },
     { yearFrom: 0 }, { resourceType: 'article,is_oa:true' }, { detailed: 'true' },
     { limit: 51 }, { cursor: 'unimplemented' },
   ]) await assertRejectsCode(client.search({ ...input, ...bad } as SearchInput), 'invalid_request')

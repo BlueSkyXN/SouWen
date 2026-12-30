@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -24,6 +25,7 @@ from souwen.platform.provider_spi import (
     Provenance,
     RequestContext,
     SearchAttributes,
+    SearchFilters,
     SearchItem,
     SearchMeta,
     SearchPage,
@@ -78,6 +80,7 @@ class SearchRun:
     attempted: tuple[str, ...] = ()
     incomplete_sources: tuple[str, ...] = ()
     dropped_records: dict[str, int] = field(default_factory=dict)
+    exclusions: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
 class SearchProviderSelector(Protocol):
@@ -358,6 +361,7 @@ class SearchModuleService:
             tuple(attempted),
             tuple(s.provider.id for s, p in successes if p.incomplete_results),
             {s.provider.id: p.dropped_records for s, p in successes if p.dropped_records},
+            {s.provider.id: p.exclusions for s, p in successes if p.exclusions},
         )
 
     async def _run_batch(
@@ -464,6 +468,8 @@ class SearchModuleService:
         execution.raise_if_cancelled_or_expired()
         try:
             page = await self._manager.execute(selection.adapter_id, request, context, execution)
+            if request.filters:
+                page = _filter_page(page, request.filters)
         except ProviderError as error:
             delay = error.retry_after_seconds
             if error.code is ProviderErrorCode.RATE_LIMITED and delay and math.isfinite(delay):
@@ -520,6 +526,36 @@ class SearchModuleService:
         if len(selections) != len(expected) or set(selected) != set(expected):
             raise ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE)
         return selections
+
+
+def _filter_page(page: SearchPage, filters: SearchFilters) -> SearchPage:
+    """先核验各来源的记录，避免其他来源补齐字段后看起来符合筛选。"""
+    kept = []
+    excluded: Counter[str] = Counter()
+    for item in page.items:
+        attrs = item.attributes or SearchAttributes()
+        conditions = (
+            (filters.year_from, attrs.year, lambda x, y: x >= y),
+            (filters.year_to, attrs.year, lambda x, y: x <= y),
+            (filters.language, attrs.language, lambda x, y: x.lower() == y),
+            (filters.open_access, attrs.open_access, lambda x, y: x == y),
+            (filters.resource_type, attrs.resource_type, lambda x, y: x == y),
+        )
+        unknown = False
+        for expected, actual, accepts in conditions:
+            if expected is None:
+                continue
+            if actual is None:
+                unknown = True
+            elif not accepts(actual, expected):
+                excluded["filter_mismatch"] += 1
+                break
+        else:
+            if unknown:
+                excluded["filter_unverified"] += 1
+            else:
+                kept.append(item)
+    return page.model_copy(update={"items": tuple(kept), "exclusions": dict(excluded)})
 
 
 def _successful_pages(

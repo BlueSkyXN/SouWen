@@ -29,6 +29,8 @@ MessageCode = Literal[
     "partial_results",
     "incomplete_results",
     "records_dropped",
+    "filter_mismatch",
+    "filter_unverified",
     "early_stop",
     "more_matches",
     "result_limit",
@@ -46,6 +48,11 @@ class Message(CanonicalModel):
     code: MessageCode
     level: Literal["info", "warning"]
     message: str
+
+
+class FilterNotice(Message):
+    provider: str
+    count: int
 
 
 def _info(code: MessageCode, text: str) -> Message:
@@ -138,7 +145,7 @@ class SearchResult(CanonicalModel):
     meta: SearchInfo
     counts: tuple[ProviderCount, ...]
     stats: SearchStats
-    messages: tuple[Message, ...]
+    messages: tuple[FilterNotice | Message, ...]
 
 
 class FetchInfo(CanonicalModel):
@@ -190,12 +197,18 @@ class FetchResult(PageContent):
 
 
 async def search_run(agent: AgentRuntime, request: SearchInput) -> SearchRun:
+    providers = request.providers
+    if not providers and (request.match != "text" or request.filters):
+        providers = agent.explain(request).eligible
+        if not providers:
+            raise ProviderError(ProviderErrorCode.PROVIDER_UNAVAILABLE)
     return await agent.search_detailed(
         request.query,
         domain=request.domain,
         limit=request.limit,
-        providers=request.providers,
+        providers=providers,
         filters=request.filters,
+        **({"match": request.match} if request.match != "text" else {}),
     )
 
 
@@ -218,9 +231,24 @@ async def search_result(agent: AgentRuntime, request: SearchInput) -> SearchResu
         messages.append(_warning("incomplete_results", f"{provider} 明确报告检索结果不完整。"))
     for provider, count in run.dropped_records.items():
         messages.append(_warning("records_dropped", f"{provider} 有 {count} 条记录未能解析。"))
+    for provider, reasons in run.exclusions.items():
+        for code, count in reasons.items():
+            why = "不符合筛选条件" if code == "filter_mismatch" else "缺少核对筛选条件的字段"
+            messages.append(
+                FilterNotice(
+                    code=code,
+                    level="warning",
+                    message=f"{provider} 有 {count} 条记录{why}，已排除。",
+                    provider=provider,
+                    count=count,
+                )
+            )
     if any(
         row.matched is not None
-        and row.matched > row.returned + run.dropped_records.get(row.provider, 0)
+        and row.matched
+        > row.returned
+        + run.dropped_records.get(row.provider, 0)
+        + sum(run.exclusions.get(row.provider, {}).values())
         for row in run.counts
     ):
         messages.append(
@@ -228,7 +256,7 @@ async def search_result(agent: AgentRuntime, request: SearchInput) -> SearchResu
         )
     if unique > returned:
         messages.append(_info("result_limit", "部分去重后的记录超出本次返回上限。"))
-    if not returned and not (run.incomplete_sources or run.dropped_records):
+    if not returned and not (run.incomplete_sources or run.dropped_records or run.exclusions):
         messages.append(_info("no_results", "成功响应的来源未返回记录。"))
     return SearchResult(
         items=tuple(SearchHit.from_item(item, rank) for rank, item in enumerate(page.items, 1)),

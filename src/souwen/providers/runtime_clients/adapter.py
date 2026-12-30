@@ -15,6 +15,9 @@ class _RuntimeClientAdapter:
     async def search(self, *args, **kwargs):
         return await self._client.search(*args, **kwargs)
 
+    async def get_by_doi(self, doi: str):
+        return await self._client.get_by_doi(doi)
+
     async def search_patents(self, *args, **kwargs):
         return await self._client.search_patents(*args, **kwargs)
 

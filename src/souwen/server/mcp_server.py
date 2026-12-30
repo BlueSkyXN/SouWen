@@ -11,9 +11,13 @@ from __future__ import annotations
 import os
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import Field, StrictBool, ValidationError
 
 from souwen.agent import AgentRuntime
+from souwen.inputs import SearchInput
+from souwen.results import search_run
 from souwen.config.loader import get_config
 from souwen.config.models import SouWenConfig
 from souwen.modules.fetch.application.reader import (
@@ -22,10 +26,11 @@ from souwen.modules.fetch.application.reader import (
     format_fetch_page,
 )
 from souwen.modules.search.application.projection import (
+    project_search_page,
     format_search_error,
     format_search_summary,
 )
-from souwen.platform.provider_spi import ProviderError, SearchDomain
+from souwen.platform.provider_spi import ProviderError
 
 _SEARCH_TOOL_DESCRIPTION = """Search free web sources for a query.
 
@@ -40,8 +45,8 @@ Pick the domain that matches the question:
 - wiki: encyclopedia articles
 - videos: video search (requires a configured provider)
 
-The tool runs several free sources with automatic fallback; you do not pick
-sources. Results are numbered: title, URL, snippet.
+Leave providers unset for automatic selection or specify sources from one domain.
+Use match for a single DOI, RFC or arXiv ID. Set explain to preview without searching.
 """
 
 _FETCH_TOOL_DESCRIPTION = """Fetch one URL and return its main content as text.
@@ -105,13 +110,43 @@ def _resolve_transport_security(config: SouWenConfig) -> TransportSecuritySettin
     )
 
 
+class _SearchArguments(SearchInput):
+    # 保留 MCP 原有 limit 的整数转换，筛选字段沿用共享模型的严格类型。
+    limit: int = Field(8, ge=1, le=50)
+    explain: StrictBool = False
+
+
+class _SouWenMCP(FastMCP):
+    """对外保持平铺参数，在 FastMCP 丢弃额外键或转换字段类型前校验原始搜索请求。"""
+
+    async def list_tools(self):
+        tools = await super().list_tools()
+        for tool in tools:
+            if tool.name == "search":
+                tool.inputSchema = _SearchArguments.model_json_schema()
+        return tools
+
+    async def call_tool(self, name, arguments):
+        if name == "search":
+            values = dict(arguments)
+            if values.get("domain") is None:
+                values.pop("domain", None)
+            try:
+                arguments = {"request": _SearchArguments.model_validate(values)}
+            except ValidationError as exc:
+                issue = exc.errors(include_input=False, include_context=False)[0]
+                field = ".".join(map(str, issue["loc"])) or "request"
+                raise ToolError(f"Invalid search: {field}: {issue['msg']}") from None
+        return await super().call_tool(name, arguments)
+
+
 def build_mcp_server(runtime: AgentRuntime, config: SouWenConfig | None = None) -> FastMCP:
     # FastMCP 默认 host="127.0.0.1"，mcp>=1.30 据此自动开启 DNS-rebinding 防护并把
     # allowed_hosts 限定为 localhost。反代后 Host 是部署域名（如 *.hf.space），POST /mcp
     # 曾拿到 421 Invalid Host header。这里不整体关闭防护（那会放行任意 Host/Origin），
     # 而是按配置合成精确的允许列表：loopback + SPACE_HOST（HF 平台变量）或用户显式
     # 配置。鉴权仍由 McpAuthMiddleware（fail-closed）独立承担，三层语义互不替代。
-    mcp: FastMCP = FastMCP(
+    mcp = _SouWenMCP(
         "souwen",
         instructions=_MCP_INSTRUCTIONS,
         transport_security=_resolve_transport_security(
@@ -120,10 +155,19 @@ def build_mcp_server(runtime: AgentRuntime, config: SouWenConfig | None = None) 
     )
 
     @mcp.tool(description=_SEARCH_TOOL_DESCRIPTION)
-    async def search(query: str, domain: SearchDomain = "web", limit: int = 8) -> str:
-        """Search free sources in one domain; returns numbered results as text."""
+    async def search(request: _SearchArguments) -> str:
+        """按领域检索，返回编号结果或候选计划。"""
         try:
-            summary = await runtime.search(query, domain=domain, limit=limit)
+            if request.explain:
+                return runtime.explain(request).model_dump_json()
+            if request.providers or request.filters or request.match != "text":
+                run = await search_run(runtime, request)
+                return format_search_summary(
+                    project_search_page(run.page), exclusions=run.exclusions
+                )
+            summary = await runtime.search(
+                request.query, domain=request.domain, limit=request.limit
+            )
         except ProviderError as exc:
             return format_search_error(exc)
         except Exception as exc:
@@ -147,6 +191,8 @@ def build_mcp_server(runtime: AgentRuntime, config: SouWenConfig | None = None) 
         lines = [
             f"{item.id}: kind={item.kind} domain={item.domain or '-'} "
             f"availability={item.availability} reason={item.reason}"
+            + (f" matches={','.join(item.search_matches)}" if item.search_matches else "")
+            + (f" filters={','.join(item.search_filters)}" if item.search_filters else "")
             for item in runtime.sources()
         ]
         return "\n".join(lines)

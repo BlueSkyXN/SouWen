@@ -97,6 +97,30 @@ test('the fetch adapter rejects invalid and pre-aborted requests before calling 
   assert.equal(calls, 0)
 })
 
+test('the fetch adapter accepts only provider-built DOI detail paths', async () => {
+  const calls: string[] = []
+  const transport = createFetchTransport(async url => {
+    calls.push(url)
+    return new Response(null, { status: 404 })
+  })
+  const client = new SouWen({ apiTransport: transport })
+  const query = 'https://doi.org/10.1234/Optics/part%3Fitem%252Fv2?ref=test#section'
+  assert.deepEqual((await client.search({ query, match: 'doi' })).items, [])
+  assert.deepEqual(calls.sort(), [
+    'https://api.crossref.org/works/10.1234/Optics/part%3Fitem%252Fv2',
+    'https://api.openalex.org/works/https://doi.org/10.1234/Optics/part%3Fitem%252Fv2',
+  ])
+  for (const url of [
+    'https://api.crossref.org/other/10.1234/example',
+    'https://api.openalex.org/works/https://doi.org/10.1234/example',
+    'https://api.crossref.org/works/10.1234/../example',
+    'https://api.crossref.org/works/10.1234/example?extra=1',
+    'https://api.crossref.org/works/10.1234/%2e%2e/example',
+    'https://api.crossref.org/works/10.1234/%FF',
+  ]) await assertRejectsCode(transport(baseRequest({ url })), 'policy_blocked')
+  assert.equal(calls.length, 2)
+})
+
 test('the fetch adapter accepts each declared endpoint and GitHub follow-up', async () => {
   const checked = new Set<string>()
   for (const fixture of loadSearchCases()) {

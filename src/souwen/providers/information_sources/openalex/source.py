@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import logging
 from collections.abc import Mapping, Sequence
 from souwen.common_runtime.provider_support.exceptions import NotFoundError, ParseError
@@ -16,16 +18,13 @@ from souwen.platform.provider_spec import (
     ClientSearchSpec,
 )
 from souwen.platform.provider_spi import (
-    PageInfo,
     Provenance,
-    RequestContext,
     SearchAttributes,
     SearchIdentifier,
     SearchItem,
-    SearchMeta,
-    SearchPage,
     SearchRequest,
 )
+from souwen.providers.runtime_clients.academic import PaperClient, paper_page, doi_page
 from souwen.providers.runtime_clients.metrics import (
     CorpusMetric,
     QueryMetric,
@@ -33,8 +32,9 @@ from souwen.providers.runtime_clients.metrics import (
     reported_count,
 )
 from souwen.providers.runtime_clients.models import Author, PaperResult, SearchResponse
+from souwen.providers.runtime_clients.models import decode_doi_link, doi_url
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 from souwen.platform.provider_spec import search_manifest
@@ -75,9 +75,10 @@ logger = logging.getLogger(__name__)
 _BASE_URL = "https://api.openalex.org"
 
 _DEFAULT_RPS = 10.0
+_MAX_PAGE = 200
 
 
-class OpenAlexClient:
+class OpenAlexClient(PaperClient):
     """OpenAlex 论文搜索客户端。
 
     Attributes:
@@ -97,26 +98,6 @@ class OpenAlexClient:
         self.mailto: str | None = mailto or cfg.openalex_email
         self._client = SouWenHttpClient(base_url=_BASE_URL, source_name="openalex")
         self._limiter = TokenBucketLimiter(rate=_DEFAULT_RPS, burst=_DEFAULT_RPS)
-
-    # ------------------------------------------------------------------
-    # async context manager
-    # ------------------------------------------------------------------
-
-    async def __aenter__(self) -> OpenAlexClient:
-        await self._client.__aenter__()
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        await self._client.__aexit__(exc_type, exc_val, exc_tb)
-
-    # ------------------------------------------------------------------
-    # 内部工具
-    # ------------------------------------------------------------------
 
     def _common_params(self) -> dict[str, str]:
         """构建公共请求参数。
@@ -164,12 +145,8 @@ class OpenAlexClient:
                     )
                 )
 
-            # 提取 DOI 并去除 URL 前缀（OpenAlex 返回完整 DOI URL）
-            raw_doi: str | None = work.get("doi")
-            doi: str | None = None
-            if raw_doi:
-                # 去除常见的 DOI URL 前缀，提取纯 DOI
-                doi = raw_doi.replace("https://doi.org/", "").replace("http://doi.org/", "")
+            raw_doi = work.get("doi")
+            doi = decode_doi_link(raw_doi.strip()) if raw_doi else None
 
             # 从倒排索引重建摘要
             abstract = self._reconstruct_abstract(work.get("abstract_inverted_index"))
@@ -186,6 +163,7 @@ class OpenAlexClient:
             primary_loc = work.get("primary_location") or {}
             source_info = primary_loc.get("source") or {}
             journal_name: str | None = source_info.get("display_name") or None
+            access = work.get("open_access")
 
             return PaperResult(
                 title=work.get("display_name", work.get("title", "")),
@@ -203,17 +181,13 @@ class OpenAlexClient:
                     "type": work.get("type"),
                     "language": work.get("language"),
                     "publication_date": work.get("publication_date"),
-                    "is_oa": work.get("open_access", {}).get("is_oa"),
+                    "is_oa": access.get("is_oa") if access is not None else None,
                     # 取前 5 个主要研究概念
                     "concepts": [c.get("display_name") for c in work.get("concepts", [])[:5]],
                 },
             )
         except Exception as exc:
             raise ParseError(f"解析 OpenAlex work 失败: {exc}") from exc
-
-    # ------------------------------------------------------------------
-    # 公开方法
-    # ------------------------------------------------------------------
 
     async def search(
         self,
@@ -229,7 +203,7 @@ class OpenAlexClient:
         params = self._common_params()
         params["search"] = query
         params["page"] = str(page)
-        params["per_page"] = str(min(per_page, 200))
+        params["per_page"] = str(min(per_page, _MAX_PAGE))
 
         if filters:
             filter_parts = [f"{k}:{v}" for k, v in filters.items()]
@@ -259,7 +233,7 @@ class OpenAlexClient:
         await self._limiter.acquire()
         params = self._common_params()
 
-        resp = await self._client.get(f"/works/https://doi.org/{doi}", params=params)
+        resp = await self._client.get(f"/works/https://doi.org/{quote(doi)}", params=params)
         if resp.status_code == 404:
             raise NotFoundError(f"OpenAlex 未找到 DOI: {doi}")
 
@@ -301,6 +275,8 @@ class OpenAlexClientProtocol(Protocol):
 
 
 class OpenAlexSearchProvider(ClientSearchProvider):
+    matches = {"doi": partial(doi_page, "openalex")}
+
     """Search-only provider that preserves existing OpenAlex query behavior behind the SPI."""
 
     capability = "search"
@@ -327,33 +303,7 @@ def _existing_filters(request: SearchRequest) -> dict[str, str] | None:
     return filters or None
 
 
-def _to_search_page(response: Any, *, limit: int, context: RequestContext) -> SearchPage:
-    """Strictly transform existing ``SearchResponse`` / ``PaperResult`` data to canonical DTOs."""
-    if getattr(response, "source", None) != _PROVIDER_ID:
-        raise ValueError("unexpected existing response source")
-    results = getattr(response, "results", None)
-    total = getattr(response, "total_results", None)
-    response_page = getattr(response, "page", None)
-    response_limit = getattr(response, "per_page", None)
-    if not isinstance(results, Sequence) or isinstance(results, (str, bytes)):
-        raise ValueError("invalid existing search results")
-    if total is not None and (reported_count(total) is None or total < len(results)):
-        raise ValueError("invalid existing result total")
-    if response_page != 1 or response_limit != limit:
-        raise ValueError("existing page does not match canonical request")
-
-    items = tuple(
-        _to_search_item(paper, rank=index) for index, paper in enumerate(results, start=1)
-    )
-    return SearchPage(
-        items=items,
-        page=PageInfo(limit=limit, next_cursor=None, total=total),
-        meta=SearchMeta(requested=(_PROVIDER_ID,), succeeded=(_PROVIDER_ID,)),
-        context=context,
-    )
-
-
-def _to_search_item(paper: Any, *, rank: int) -> SearchItem:
+def _to_search_item(paper: Any, rank: int) -> SearchItem:
     """Map one normalized existing paper while retaining only canonical public metadata."""
     if getattr(paper, "source", None) != _PROVIDER_ID:
         raise ValueError("unexpected existing paper source")
@@ -369,7 +319,7 @@ def _to_search_item(paper: Any, *, rank: int) -> SearchItem:
     if source_url is not None:
         identifiers.append(SearchIdentifier(scheme="openalex", value=source_url))
     item_id = f"doi:{doi.lower()}" if doi is not None else f"openalex:{source_url}"
-    canonical_url = f"https://doi.org/{doi}" if doi is not None else source_url
+    canonical_url = doi_url(doi) if doi is not None else source_url
     raw = getattr(paper, "raw", {})
     if not isinstance(raw, Mapping):
         raise ValueError("invalid existing paper attributes")
@@ -420,11 +370,7 @@ def _normalise_doi(value: Any) -> str | None:
     doi = _optional_text(value)
     if doi is None:
         return None
-    for prefix in ("https://doi.org/", "http://doi.org/"):
-        if doi.lower().startswith(prefix):
-            doi = doi[len(prefix) :]
-            break
-    doi = _required_text(doi)
+    doi = decode_doi_link(doi)
     prefix, separator, suffix = doi.partition("/")
     if not separator or not prefix.startswith("10.") or not prefix[3:].isdigit() or not suffix:
         raise ValueError("invalid DOI")
@@ -482,12 +428,13 @@ async def _bridge_invoke(client: Any, request: SearchRequest, limit: int) -> Any
     )
 
 
-def _bridge_project(response: Any, limit: int, context: RequestContext) -> SearchPage:
-    return _to_search_page(response, limit=limit, context=context)
-
-
 _OPENALEX_BRIDGE_SPEC = ClientSearchSpec(
-    "openalex", "paper", _bridge_invoke, _bridge_project, accepts_filters=True
+    "openalex",
+    "paper",
+    _bridge_invoke,
+    # 允许来源在单页范围内多返回记录，校验和归并后再按调用者的 limit 截断。
+    paper_page("openalex", _to_search_item, max_rows=_MAX_PAGE),
+    accepts_filters=True,
 )
 
 

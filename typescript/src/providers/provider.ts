@@ -1,4 +1,4 @@
-import type { ApiReply, Domain, SearchFilters, SearchMetadata, SourceId } from '../types.js'
+import type { ApiReply, Domain, SearchFilters, SearchMatch, SearchMetadata, SourceId } from '../types.js'
 
 /** 来源适配器解析出的规范化条目；合并前的内部形态。 */
 export interface ProviderItem {
@@ -19,6 +19,7 @@ export interface ProviderItem {
 }
 
 export interface ProviderPage {
+  exclusions?: Partial<Record<'filter_mismatch' | 'filter_unverified', number>>
   items: ProviderItem[]
   /** 有依据的上游命中总量；无字段或字段非法时为 null（表现为 unknown）。 */
   total: number | null
@@ -30,6 +31,7 @@ export interface ProviderPage {
 }
 
 export interface ProviderQueryInput extends SearchFilters {
+  match?: SearchMatch
   query: string
   limit: number
 }
@@ -55,9 +57,10 @@ export interface SearchProviderDeclaration {
   /** 上游是否声明可采信的命中总量字段。 */
   readonly reportsTotals: boolean
   readonly searchFilters?: readonly (keyof SearchFilters)[]
+  readonly searchMatches?: readonly SearchMatch[]
   buildRequest(input: ProviderQueryInput): ApiRequestSpec
   /** 解析响应并投影为内部条目；结构畸形时抛出 InvalidUpstreamError。 */
-  parseReply(reply: ApiReply, limit: number, query?: string): ProviderPage
+  parseReply(reply: ApiReply, limit: number, query?: string, match?: SearchMatch): ProviderPage
   /** 识别来源特有的限流信号。返回 undefined 时继续使用通用 HTTP 分类。 */
   rateLimit?(
     reply: ApiReply,
