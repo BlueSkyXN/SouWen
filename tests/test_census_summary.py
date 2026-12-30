@@ -278,6 +278,7 @@ def test_fetch_failures_separate_final_http_from_stage_evidence(tmp_path):
     assert static == {
         "final_http": 403,
         "reason": "policy_blocked",
+        "cause": "unknown",
         "static_http": 401,
         "browser_http": "unknown",
         "archive": "not_started",
@@ -314,6 +315,10 @@ def test_ambiguous_attempts_and_probe_timeout_never_invent_an_origin(tmp_path):
     row = failures["js[0]"]
     assert row["final_http"] == row["static_http"] == "unknown"
     assert row["reason"] == "client_timeout"
+    assert row["cause"] == "unknown"
+    probe.update(http_status=200, error="verification or error page", result_count=550)
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [probe]})
+    assert failures["js[0]"]["cause"] == "unknown"
 
 
 @pytest.mark.parametrize(
@@ -366,3 +371,75 @@ def test_fetch_retry_attributes_only_proven_final_stages(tmp_path, monkeypatch, 
     row = failures[probe.label]
     assert (row["final_http"], row["static_http"], row["browser_http"], row["archive"]) == expected
     assert row["reason"] == ("policy_blocked" if expected[0] == 403 else "rate_limited")
+
+
+def test_rejection_requires_an_unambiguous_matching_terminal_event(tmp_path):
+    from hashlib import sha256
+
+    folder = _leg(tmp_path, "on", pages=18)
+    _leg(tmp_path, "off", pages=24)
+    path = folder / "fetch.json"
+    data = json.loads(path.read_text())
+    invalid = "502_invalid_upstream_response_static429_browser0_archive1"
+    limited = "429_rate_limited_static429_browser0_archive1"
+    projection = f"{invalid}_projection"
+    notice = f"{invalid}_interstitial"
+    cases = [
+        (502, [invalid], "unknown"),
+        (502, [projection], "archive_projection"),
+        (502, [limited, notice], "archive_interstitial"),
+        (502, [f"{invalid}_empty"], "archive_empty"),
+        (502, ["502_provider_unavailable_static0_browser0_archive1_response"], "archive_response"),
+        (502, [notice, projection], "unknown"),
+        (502, [notice, invalid], "unknown"),
+        (502, [f"{invalid}_secretCanary"], "unknown"),
+        (502, [projection.replace("archive1", "archive0")], "unknown"),
+        (502, [notice.replace("invalid_upstream_response", "provider_unavailable")], "unknown"),
+        (429, [limited, notice], "unknown"),
+        (502, [], "unknown"),
+    ]
+    lines = []
+    for probe, (status, events, _) in zip(data["probes"][18:], cases, strict=True):
+        probe["http_status"] = status
+        key = sha256(probe["query"].encode()).hexdigest()[:12]
+        lines.append(f"archive_fetch key={key} stage=extract result=content ms=3")
+        lines.extend(f"archive_fetch key={key} stage=fetch result={event} ms=5" for event in events)
+    _write(path, data)
+    (folder / "archive-stages.txt").write_text("\n".join(lines), encoding="utf-8")
+    result = _run(tmp_path, 0)
+    leg = result["legs"]["on"]
+    assert (leg["outcome"], leg["fetch"], leg["wayback"]) == ("FAIL", 18, 1)
+    assert [row["cause"] for row in leg["fetch_failures"].values()] == [c[2] for c in cases]
+    markdown = (tmp_path / "step.md").read_text()
+    assert "archive_projection" in markdown and "archive_interstitial" in markdown
+    assert "secretCanary" not in markdown + json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "payload,expected",
+    [
+        (None, "invalid_payload"),
+        ({"content": 1000}, "invalid_payload"),
+        ({"content": "x" * 499}, "below_min_chars"),
+        ({"content": " " * 5 + "x" * 499}, "below_min_chars"),
+        ({"content": "x" * 500, "title": "Just a moment..."}, "verification_marker"),
+        ({"content": "Article about CAPTCHA. " * 40}, "verification_marker"),
+        ({"content": "x" * 500}, ""),
+        ({"content": "x" * 4000 + "captcha"}, ""),
+    ],
+)
+def test_200_reports_only_the_failed_probe_check(tmp_path, payload, expected):
+    from dataclasses import asdict
+    from unittest.mock import Mock
+
+    client = Mock()
+    client.json_request.return_value = 200, payload
+    probe = census.run_fetch_probe(client, url="synthetic", provider=None, min_chars=500)
+    assert probe.valid is (not expected)
+    assert probe.valid == census.fetch_content_success(payload, min_chars=500)
+    _, failures = census_summary._fetch_evidence(tmp_path, {"probes": [asdict(probe)]})
+    if expected:
+        assert failures[""]["cause"] == expected
+        assert failures[""]["reason"] == "invalid_content"
+    else:
+        assert failures == {}

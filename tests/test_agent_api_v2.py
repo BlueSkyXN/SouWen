@@ -1324,11 +1324,67 @@ def test_fetch_probe_observes_failures_without_changing_fallback(
         assert url not in events[0] and "Canary" not in events[0]
 
 
+@pytest.mark.parametrize(
+    "fields,reason,cause",
+    [
+        ({"content": " "}, "invalid_upstream_response", "empty"),
+        ({"content_format": "badCanary"}, "provider_unavailable", "response"),
+        ({"title": "T" * 2049}, "invalid_upstream_response", "projection"),
+        ({"title": "Just a moment..."}, "invalid_upstream_response", "interstitial"),
+        ({"content": "Verify you are human " * 60}, "invalid_upstream_response", "interstitial"),
+        ({"title": "T" * 2048}, "", ""),
+    ],
+)
+def test_archive_rejection_is_bound_to_the_census_failure(
+    fields, reason, cause, monkeypatch, mock_public_dns, caplog
+):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from souwen.agent import AgentRuntime
+    from souwen.providers.fetch_sources.wayback import source
+
+    url = "https://sample.invalid/targetCanary"
+    match = {"available": True, "url": f"https://web.archive.org/web/20250101/{url}"}
+    lookup = AsyncMock(return_value={"archived_snapshots": {"closest": match}})
+    snapshot = AsyncMock(return_value=httpx.Response(200, text="<article>bodyCanary</article>"))
+    monkeypatch.setattr(source.WaybackClient, "_check_availability", lookup)
+    monkeypatch.setattr(source.WaybackClient, "_fetch", snapshot)
+    extracted = {"title": "titleCanary", "content": "bodyCanary " * 80, **fields}
+    monkeypatch.setattr(source, "with_page_metadata", lambda *_: extracted)
+    cfg = SouWenConfig()
+    runtime = AgentRuntime(build_target_runtime(cfg), cfg)
+    caplog.set_level("INFO")
+    try:
+        with _app(runtime) as client:
+            payload = {"url": url, "provider": "wayback"}
+            reply = client.post("/fetch", json=payload, headers={"User-Agent": "SouWen-Census/1"})
+            normal = client.post("/fetch", json=payload)
+    finally:
+        asyncio.run(runtime.close())
+    assert reply.status_code == normal.status_code == (502 if cause else 200)
+    assert reply.json() == normal.json()
+    assert lookup.await_count == snapshot.await_count == (2 if cause else 1)
+    records = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("archive_fetch ")
+    ]
+    assert all("Canary" not in row and url not in row for row in records)
+    terminal = [row for row in records if " stage=fetch " in row]
+    assert len(terminal) == int(bool(cause))
+    if cause:
+        assert f"result=502_{reason}_static0_browser0_archive1_{cause} ms=" in terminal[0]
+
+
 async def test_concurrent_fetch_diagnostics_keep_each_requests_own_evidence(caplog):
     import asyncio
 
     import httpx
-    from souwen.common_runtime.observability.request_context import fetch_stages, observe_fetch
+    from souwen.common_runtime.observability.request_context import (
+        fetch_stages,
+        observe_archive_rejection,
+        observe_fetch,
+    )
 
     class Runtime:
         async def fetch(self, url, **kwargs):
@@ -1337,6 +1393,13 @@ async def test_concurrent_fetch_diagnostics_keep_each_requests_own_evidence(capl
                 observe_fetch("archive", 1)
                 await asyncio.sleep(0)
                 raise ProviderError(ProviderErrorCode.DEADLINE_EXCEEDED)
+            if url.endswith("/fallback"):
+                observe_fetch("archive", 1)
+                observe_archive_rejection("wayback", "projection")
+                await asyncio.sleep(0)
+                raise ProviderError(
+                    ProviderErrorCode.INVALID_UPSTREAM_RESPONSE, provider_id="later"
+                )
             await asyncio.sleep(0)
             raise ProviderError(ProviderErrorCode.POLICY_BLOCKED)
 
@@ -1356,9 +1419,14 @@ async def test_concurrent_fetch_diagnostics_keep_each_requests_own_evidence(capl
             assert fetch_stages.get() is None
             return reply.status_code
 
-        assert await asyncio.gather(run("timeout"), run("policy")) == [504, 403]
+        assert await asyncio.gather(run("timeout"), run("policy"), run("fallback")) == [
+            504,
+            403,
+            502,
+        ]
     assert "504_deadline_exceeded_static503_browser0_archive1" in caplog.text
     assert "403_policy_blocked_static0_browser0_archive0" in caplog.text
+    assert "502_invalid_upstream_response_static0_browser0_archive1 ms=" in caplog.text
 
 
 def test_search_probe_opt_in_shows_counts_and_failure_codes_without_changing_default():

@@ -58,6 +58,10 @@ _ARCHIVE_RESULTS = frozenset(
     JSONDecodeError TimeoutError TimeoutException ConnectTimeout ReadTimeout WriteTimeout PoolTimeout
     NetworkError ConnectError ReadError WriteError RemoteProtocolError ProxyError""".split()
 )
+_ARCHIVE_REJECTIONS = {
+    "invalid_upstream_response": ("empty", "projection", "interstitial"),
+    "provider_unavailable": ("response",),
+}
 
 
 def _fetch_failure(probe: dict, events: list[re.Match], has_archive_stages: bool) -> dict:
@@ -72,6 +76,13 @@ def _fetch_failure(probe: dict, events: list[re.Match], has_archive_stages: bool
         502: "bad_gateway",
         504: "gateway_timeout",
     }.get(status, "unknown")
+    cause = "unknown"
+    if status == 200 and probe.get("error") in (
+        "invalid_payload",
+        "below_min_chars",
+        "verification_marker",
+    ):
+        cause = probe["error"]
     if status == "unknown" and probe.get("error") in (
         "request timed out",
         "request failed: TimeoutError",
@@ -87,12 +98,15 @@ def _fetch_failure(probe: dict, events: list[re.Match], has_archive_stages: bool
         browser = int(event["browser"]) or "unknown"
         if event["archive"] == "0":
             archive = "not_started"
+        elif status == 502 and event["cause"] in _ARCHIVE_REJECTIONS.get(reason, ()):
+            cause = f"archive_{event['cause']}"
     # 任一次启动过存档查询，整笔样本就有存档活动。
     if has_archive_stages or any(e["archive"] == "1" for e in events):
         archive = "started"
     return {
         "final_http": status,
         "reason": reason,
+        "cause": cause,
         "static_http": static,
         "browser_http": browser,
         "archive": archive,
@@ -118,7 +132,8 @@ def _fetch_evidence(folder: Path, fetch: dict) -> tuple[dict, dict]:
         if match[2] == "fetch":
             event = re.fullmatch(
                 r"(?P<final>[45][0-9]{2})_(?P<reason>[a-z_]+)_static(?P<static>0|[1-5][0-9]{2})"
-                r"_browser(?P<browser>0|[1-5][0-9]{2})_archive(?P<archive>[01])",
+                r"_browser(?P<browser>0|[1-5][0-9]{2})_archive(?P<archive>[01])"
+                r"(?:_(?P<cause>[a-zA-Z0-9_]+))?",
                 result,
             )
             if event and event["reason"] in census.PROVIDER_ERROR_CODES:
@@ -223,12 +238,13 @@ def render(summary: dict) -> str:
                 "",
                 f"<details><summary>{label} 抓取失败诊断</summary>",
                 "",
-                "| 样本 | 服务 HTTP | 终态 | 静态 HTTP | 浏览器 HTTP | 存档 |",
-                "|---|---|---|---|---|---|",
+                "| 样本 | 服务 HTTP | 终态 | 失败环节 | 静态 HTTP | 浏览器 HTTP | 存档 |",
+                "|---|---|---|---|---|---|---|",
             ]
             for sample, failure in data["fetch_failures"].items():
                 notes.append(
                     f"| `{sample}` | {failure['final_http']} | {failure['reason']} | "
+                    f"{failure.get('cause', 'unknown')} | "
                     f"{failure['static_http']} | {failure['browser_http']} | {failure['archive']} |"
                 )
             notes += ["", "</details>", ""]

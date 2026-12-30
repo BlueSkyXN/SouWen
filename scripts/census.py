@@ -114,13 +114,18 @@ def search_query_valid(payload: Any, *, min_results: int) -> bool:
 def fetch_content_success(payload: Any, *, min_chars: int) -> bool:
     """Judge one agent /fetch payload for a single URL."""
 
-    if not isinstance(payload, dict):
-        return False
-    content = payload.get("content")
-    if not isinstance(content, str) or len(content.strip()) < min_chars:
-        return False
+    return not _fetch_content_issue(payload, min_chars=min_chars)
+
+
+def _fetch_content_issue(payload: Any, *, min_chars: int) -> str:
+    if not isinstance(payload, dict) or not isinstance(content := payload.get("content"), str):
+        return "invalid_payload"
+    if len(content.strip()) < min_chars:
+        return "below_min_chars"
     haystack = f"{payload.get('title') or ''}\n{content[:4000]}".lower()
-    return not any(marker in haystack for marker in VERIFICATION_MARKERS)
+    return (
+        "verification_marker" if any(marker in haystack for marker in VERIFICATION_MARKERS) else ""
+    )
 
 
 def verdict_from_counts(label: str, valid_count: int, total: int, *, detail: str) -> SourceVerdict:
@@ -372,18 +377,13 @@ def run_fetch_probe(
     if status != 200:
         outcome.error = _error_code(payload)
         return outcome
-    outcome.valid = fetch_content_success(payload, min_chars=min_chars)
+    outcome.error = _fetch_content_issue(payload, min_chars=min_chars)
+    outcome.valid = not outcome.error
     if isinstance(payload, dict):
         outcome.egress = str(payload.get("egress") or "")
         outcome.served_by = list(payload.get("sources") or [])
     content = payload.get("content") if isinstance(payload, dict) else None
     outcome.result_count = len(content) if isinstance(content, str) else 0
-    if not outcome.valid and not outcome.error:
-        outcome.error = (
-            f"content {outcome.result_count} chars"
-            if outcome.result_count < min_chars
-            else "verification or error page"
-        )
     return outcome
 
 

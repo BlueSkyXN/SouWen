@@ -14,7 +14,7 @@ from pydantic import Field, StrictBool, TypeAdapter, model_validator
 from typing_extensions import NotRequired, TypedDict
 
 from souwen.agent import AgentRuntime, AgentSourceStatus
-from souwen.common_runtime.observability.request_context import fetch_stages
+from souwen.common_runtime.observability.request_context import FetchStages, fetch_stages
 from souwen.inputs import FetchInput, SearchInput
 from souwen.modules.search.application.projection import project_search_page
 from souwen.platform.provider_spi import ProviderError, ProviderErrorCode
@@ -226,7 +226,7 @@ def create_agent_api_router(
     async def fetch(payload: FetchPayload, request: Request):
         """紧凑模式兼容 start、max_chars 的旧字符串写法并忽略宿主上下文。detailed 还说明提取质量、存档时间和截断原因。"""
         probe = not payload.detailed and request.headers.get("user-agent") == "SouWen-Census/1"
-        stages = {"archive": 0} if probe else None
+        stages: FetchStages | None = {"archive": 0} if probe else None
         token = fetch_stages.set(stages)
         started = time.monotonic() if probe else 0.0
         try:
@@ -239,14 +239,17 @@ def create_agent_api_router(
             error = _http_error(exc)
             if stages is not None:
                 # 沿用存档阶段记录的键和采集格式。0 表示没有观测到该阶段的 HTTP 响应。
+                rejection = stages.get("rejection")
+                suffix = f"_{rejection[1]}" if rejection and rejection[0] == exc.provider_id else ""
                 logging.getLogger(__name__).info(
-                    "archive_fetch key=%s stage=fetch result=%d_%s_static%d_browser%d_archive%d ms=%d",
+                    "archive_fetch key=%s stage=fetch result=%d_%s_static%d_browser%d_archive%d%s ms=%d",
                     sha256(payload.url.encode()).hexdigest()[:12],
                     error.status_code,
                     exc.code.value,
                     stages.get("static", 0),
                     stages.get("browser", 0),
                     stages["archive"],
+                    suffix,
                     (time.monotonic() - started) * 1000,
                 )
             raise error from None
